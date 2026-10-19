@@ -22,10 +22,13 @@ from researchhub_document.views.researchhub_unified_document_views import (
 from user.models import Author
 from user.permissions import DeleteAuthorPermission, IsVerifiedUser, UpdateAuthor
 from user.serializers import AuthorEditableSerializer, AuthorSerializer
+from user.services.author_profile_summary_service import AuthorProfileSummaryService
 from user.services.profile_deletion_service import ProfileDeletionService
 from user.tasks import invalidate_author_profile_caches
 from user.views.follow_view_mixins import FollowViewActionMixin
 from utils.permissions import CreateOrUpdateIfAllowed
+
+PROFILE_SUMMARY_CACHE_TIMEOUT = 60 * 10
 
 
 class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
@@ -172,3 +175,16 @@ class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
             context=context,
         )
         return Response(serializer.data, status=200)
+
+    @action(detail=True, methods=["get"], permission_classes=[AllowAny])
+    def profile_summary(self, request, pk=None):
+        """Public counts and funding totals for the author's profile header."""
+        author = self.get_object()
+
+        cache_key = f"author-{author.id}-profile-summary"
+        summary = cache.get(cache_key)
+        if summary is None:
+            summary = AuthorProfileSummaryService().get_summary(author)
+            cache.set(cache_key, summary, timeout=PROFILE_SUMMARY_CACHE_TIMEOUT)
+
+        return Response(summary, status=status.HTTP_200_OK)

@@ -50,5 +50,6 @@ class ProfileDeletionService:
                 f"author-{author_id}-overview",
                 f"author-{author_id}-profile",
                 f"author-{author_id}-publications",
+                f"author-{author_id}-profile-summary",
             ]
         )
