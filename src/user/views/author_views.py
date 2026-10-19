@@ -178,11 +178,20 @@ class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
 
     @action(detail=True, methods=["get"], permission_classes=[AllowAny])
     def profile_summary(self, request, pk=None):
-        """Public counts and funding totals for the author's profile header."""
+        """Public counts and funding totals for the author's profile header.
+
+        The payload is the same for every viewer and is cached per author.
+        The author's own user always gets fresh figures, which also refresh
+        the cache, so someone who just gave or published sees it on their
+        profile straight away.
+        """
         author = self.get_object()
 
         cache_key = f"author-{author.id}-profile-summary"
-        summary = cache.get(cache_key)
+        is_own_profile = (
+            author.user_id is not None and author.user_id == request.user.id
+        )
+        summary = None if is_own_profile else cache.get(cache_key)
         if summary is None:
             summary = AuthorProfileSummaryService().get_summary(author)
             cache.set(cache_key, summary, timeout=PROFILE_SUMMARY_CACHE_TIMEOUT)
