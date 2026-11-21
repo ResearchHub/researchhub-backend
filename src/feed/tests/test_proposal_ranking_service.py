@@ -244,17 +244,24 @@ class ProposalRankingEndpointTests(APITestCase):
             is_assessed=is_assessed,
         )
 
-    def _funding_feed_ids(self, ordering):
-        response = self.client.get(
-            reverse("funding_feed-list"),
-            {"grant_id": self.grant.id, "ordering": ordering},
-        )
+    def _funding_feed_ids(self, ordering, scoped_to_grant=True):
+        params = {"ordering": ordering}
+        if scoped_to_grant:
+            params["grant_id"] = self.grant.id
+        response = self.client.get(reverse("funding_feed-list"), params)
         self.assertEqual(response.status_code, 200)
         return [r["content_object"]["id"] for r in response.data["results"]]
 
     def test_funding_feed_best_with_grant_id_uses_ranking(self):
         # Act
         ids = self._funding_feed_ids("best")
+
+        # Assert
+        self.assertEqual(ids, self.expected)
+
+    def test_funding_feed_best_without_grant_id_uses_ranking(self):
+        # Act
+        ids = self._funding_feed_ids("best", scoped_to_grant=False)
 
         # Assert
         self.assertEqual(ids, self.expected)
