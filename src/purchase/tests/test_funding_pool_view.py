@@ -143,9 +143,7 @@ class FundingPoolViewTests(APITestCase):
 
         # Assert
         self.assertEqual(response.status_code, 200)
-        pool = response.data["note"]["post"]["unified_document"]["grant"][
-            "funding_pool"
-        ]
+        pool = response.data["grant"]["funding_pool"]
         self.assertEqual(pool["contributors"], {"total": 0, "top": []})
 
     def test_note_serializer_omits_pool_contributors_by_default(self):

@@ -20,10 +20,8 @@ from note.services.note_draft_service import save_note_draft_details
 from organizations.models import NonprofitOrg
 from organizations.serializers import NonprofitOrgSerializer
 from purchase.models import Grant
-from purchase.serializers.funding_pool_serializer import (
-    FUNDING_POOL_WITH_CONTRIBUTORS_CONTEXT,
-)
 from purchase.serializers.grant_serializer import DynamicGrantSerializer
+from purchase.serializers.post_funding_context import post_funding_context
 from researchhub.serializers import DynamicModelFieldSerializer
 from researchhub_access_group.constants import (
     ADMIN,
@@ -348,9 +346,7 @@ class NoteSerializer(ModelSerializer):
             return None
 
         context = {
-            # Propagate the request so DynamicPostSerializer can resolve the
-            # viewer and avoid redacting private posts they are allowed to see.
-            "request": self.context.get("request"),
+            **post_funding_context(self.context),
             "doc_dps_get_authors": {
                 "_include_fields": [
                     "id",
@@ -360,50 +356,7 @@ class NoteSerializer(ModelSerializer):
                 ]
             },
             "doc_dps_get_unified_document": {"_include_fields": ["fundraise", "grant"]},
-            "doc_duds_get_fundraise": {
-                "_include_fields": [
-                    "id",
-                    "status",
-                    "goal_amount",
-                    "goal_currency",
-                    "start_date",
-                    "end_date",
-                    "amount_raised",
-                    "contributors",
-                ]
-            },
-            "doc_duds_get_grant": {
-                "_include_fields": [
-                    "id",
-                    "status",
-                    "amount",
-                    "currency",
-                    "organization",
-                    "description",
-                    "start_date",
-                    "end_date",
-                    "created_by",
-                    "contacts",
-                    "applications",
-                    "application_visibility",
-                    "funding_mechanism",
-                    "funding_pool",
-                ]
-            },
-            "pch_dgs_get_created_by": {
-                "_include_fields": [
-                    "id",
-                    "author_profile",
-                    "first_name",
-                    "last_name",
-                ]
-            },
         }
-        # Pool contributors cost queries per note, so only the caller that
-        # serializes one post (the post detail endpoint) asks for them.
-        for key in FUNDING_POOL_WITH_CONTRIBUTORS_CONTEXT:
-            if key in self.context:
-                context[key] = self.context[key]
         serializer = DynamicPostSerializer(
             note.post,
             context=context,
@@ -530,9 +483,7 @@ class DynamicNoteSerializer(DynamicModelFieldSerializer):
             return serializer.data
 
         context = {
-            # Propagate the request so DynamicPostSerializer can resolve the
-            # viewer and avoid redacting private posts they are allowed to see.
-            "request": self.context.get("request"),
+            **post_funding_context(self.context),
             "doc_dps_get_authors": {
                 "_include_fields": [
                     "id",
@@ -542,50 +493,7 @@ class DynamicNoteSerializer(DynamicModelFieldSerializer):
                 ]
             },
             "doc_dps_get_unified_document": {"_include_fields": ["fundraise", "grant"]},
-            "doc_duds_get_fundraise": {
-                "_include_fields": [
-                    "id",
-                    "status",
-                    "goal_amount",
-                    "goal_currency",
-                    "start_date",
-                    "end_date",
-                    "amount_raised",
-                    "contributors",
-                ]
-            },
-            "doc_duds_get_grant": {
-                "_include_fields": [
-                    "id",
-                    "status",
-                    "amount",
-                    "currency",
-                    "organization",
-                    "description",
-                    "start_date",
-                    "end_date",
-                    "created_by",
-                    "contacts",
-                    "applications",
-                    "application_visibility",
-                    "funding_mechanism",
-                    "funding_pool",
-                ]
-            },
-            "pch_dgs_get_created_by": {
-                "_include_fields": [
-                    "id",
-                    "author_profile",
-                    "first_name",
-                    "last_name",
-                ]
-            },
         }
-        # Pool contributors cost queries per note, so only the caller that
-        # serializes one post (the post detail endpoint) asks for them.
-        for key in FUNDING_POOL_WITH_CONTRIBUTORS_CONTEXT:
-            if key in self.context:
-                context[key] = self.context[key]
         serializer = DynamicPostSerializer(
             note.post,
             context=context,

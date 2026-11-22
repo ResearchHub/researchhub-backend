@@ -1011,8 +1011,8 @@ class NotePostEmbedVisibilityTests(AWSMockTestCase):
         # Assert: redacted to the stub only
         self.assertEqual(data["post"], {"id": self.private_post.id, "is_public": False})
 
-    def test_post_endpoint_returns_full_embedded_post_for_author(self):
-        """End-to-end: GET the post keeps the viewer through post -> note -> post."""
+    def test_post_endpoint_gives_author_the_note_id_not_the_note(self):
+        """The author's private post links to its draft without embedding it."""
         # Arrange
         client = APIClient()
         client.force_authenticate(self.author)
@@ -1022,9 +1022,8 @@ class NotePostEmbedVisibilityTests(AWSMockTestCase):
 
         # Assert
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        embedded = response.data["note"]["post"]
-        self.assertEqual(embedded["id"], self.private_post.id)
-        self.assertIn("document_type", embedded)
+        self.assertNotIn("note", response.data)
+        self.assertEqual(response.data["note_id"], self.note.id)
 
 
 class GrantEnforcedApplicationVisibilityTests(AWSMockTestCase):

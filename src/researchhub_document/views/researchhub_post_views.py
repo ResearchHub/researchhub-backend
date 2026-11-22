@@ -298,20 +298,9 @@ class ResearchhubPostViewSet(
                 .annotate(
                     registered_report_id=Subquery(registered_reports.values("id")[:1])
                 )
-                # ResearchhubPostSerializer embeds the note, so the draft
-                # relations it renders load here instead of once per post.
-                .select_related(
-                    "note__grant_settings",
-                    "note__preregistration_settings__nonprofit",
-                    "note__selected_grant",
-                    "note__selected_grant__funding_pool",
-                    "unified_document",
-                )
+                .select_related("note__organization", "unified_document")
                 .prefetch_related(
                     "author_links",
-                    "note__author_links",
-                    "note__grant_settings__contacts",
-                    "note__selected_grant__unified_document__posts",
                     Prefetch(
                         "grant_applications",
                         queryset=GrantApplication.objects.select_related(

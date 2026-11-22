@@ -22,11 +22,13 @@ from discussion.serializers import (
 )
 from note.models import parse_note_json
 from purchase.models import GrantApplication, Purchase
+from purchase.serializers.post_funding_context import post_funding_context
 from researchhub.serializers import (
     DynamicModelFieldSerializer,
     ModeratedDocumentStatusSerializerMixin,
 )
 from researchhub_document.models import ResearchhubPost
+from researchhub_document.permissions import HasDocumentEditingPermission
 from researchhub_document.related_models.constants.document_type import (
     PREREGISTRATION,
     REGISTERED_REPORT,
@@ -95,6 +97,8 @@ class ResearchhubPostSerializer(
             "doi",
             "editor_type",
             "full_markdown",
+            "fundraise",
+            "grant",
             "grants",
             "id",
             "image",
@@ -102,7 +106,7 @@ class ResearchhubPostSerializer(
             "is_latest_version",
             "is_removed",
             "is_root_version",
-            "note",
+            "note_id",
             "peer_reviews",
             "post_src",
             "preview_img",
@@ -130,7 +134,7 @@ class ResearchhubPostSerializer(
             "image_url",
             "is_latest_version",
             "is_root_version",
-            "note",
+            "note_id",
             "post_src",
             "unified_document_id",
             "version_number",
@@ -146,11 +150,13 @@ class ResearchhubPostSerializer(
     created_by = SerializerMethodField(method_name="get_created_by")
     peer_reviews = SerializerMethodField()
     full_markdown = SerializerMethodField(method_name="get_full_markdown")
+    fundraise = SerializerMethodField()
+    grant = SerializerMethodField()
     grants = SerializerMethodField()
     image = CharField(write_only=True, required=False, allow_null=True)
     image_url = SerializerMethodField()
     is_removed = SerializerMethodField()
-    note = SerializerMethodField()
+    note_id = SerializerMethodField()
     post_src = SerializerMethodField(method_name="get_post_src")
     registered_report_id = SerializerMethodField()
     unified_document = SerializerMethodField()
@@ -182,13 +188,37 @@ class ResearchhubPostSerializer(
         unified_document = instance.unified_document
         return unified_document.is_removed
 
-    def get_note(self, instance):
-        from note.serializers import NoteSerializer
+    def get_note_id(self, post: ResearchhubPost) -> int | None:
+        if post.note_id is None:
+            return None
+        user = get_user_from_request(self.context)
+        if not HasDocumentEditingPermission.can_edit_post(post, user):
+            return None
+        return post.note_id
 
-        note = instance.note
-        if note:
-            return NoteSerializer(instance.note, context=self.context).data
-        return None
+    def get_fundraise(self, post: ResearchhubPost) -> dict | None:
+        return self._get_funding(post).get("fundraise")
+
+    def get_grant(self, post: ResearchhubPost) -> dict | None:
+        return self._get_funding(post).get("grant")
+
+    def _get_funding(self, post: ResearchhubPost) -> dict:
+        """Serialize the post's grant and fundraise once for both fields."""
+        from researchhub_document.serializers import DynamicUnifiedDocumentSerializer
+
+        cache = self.__dict__.setdefault("_funding_by_post_id", {})
+        if post.id not in cache:
+            unified_document = post.unified_document
+            cache[post.id] = (
+                DynamicUnifiedDocumentSerializer(
+                    unified_document,
+                    _include_fields=["fundraise", "grant"],
+                    context=post_funding_context(self.context),
+                ).data
+                if unified_document is not None
+                else {}
+            )
+        return cache[post.id]
 
     def get_registered_report_id(self, post: ResearchhubPost) -> int | None:
         """Return the visible registered report identifier for a proposal."""
@@ -431,7 +461,6 @@ class DynamicPostSerializer(
     created_by = SerializerMethodField()
     discussions = SerializerMethodField()
     discussion_aggregates = SerializerMethodField()
-    note = SerializerMethodField()
     peer_reviews = SerializerMethodField()
     purchases = SerializerMethodField()
     score = SerializerMethodField()
@@ -442,7 +471,7 @@ class DynamicPostSerializer(
 
     class Meta:
         model = ResearchhubPost
-        fields = "__all__"
+        exclude = ["note"]
 
     def to_representation(self, instance):
         """Redact private posts for viewers who are not allowed to see them.
@@ -535,16 +564,6 @@ class DynamicPostSerializer(
 
     def get_discussion_aggregates(self, post):
         return post.rh_threads.get_discussion_aggregates(post)
-
-    def get_note(self, post):
-        from note.serializers import DynamicNoteSerializer
-
-        context = self.context
-        _context_fields = context.get("doc_dps_get_note", {})
-        serializer = DynamicNoteSerializer(
-            post.note, context=context, **_context_fields
-        )
-        return serializer.data
 
     def get_peer_reviews(self, post):
         from review.models import Review
