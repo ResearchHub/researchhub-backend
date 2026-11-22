@@ -134,6 +134,7 @@ class ModeratorUserSerializer(ModelSerializer):
             "research_ai_tier",
             "research_ai_invited_manually",
         ]
+        read_only_fields = fields
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
