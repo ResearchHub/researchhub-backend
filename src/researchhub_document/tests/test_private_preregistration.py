@@ -433,6 +433,25 @@ class VisibleToQuerySetTests(AWSMockTestCase):
         self.assertIn(declined_post.id, self._visible_ids(self.author))
         self.assertIn(declined_post.id, self._visible_ids(moderator))
 
+    def test_unprivileged_moderator_sees_what_a_regular_user_sees(self):
+        """Without privileges, as for delegated OAuth access, a moderator only
+        sees what any other user would."""
+        # Arrange
+        pending_post = self._unmoderated_post(ResearchhubUnifiedDocument.PENDING)
+        moderator = _make_user("moderator", moderator=True)
+
+        # Act
+        ids = set(
+            ResearchhubPost.objects.visible_to(moderator, privileged=False).values_list(
+                "id", flat=True
+            )
+        )
+
+        # Assert
+        self.assertIn(self.public_post.id, ids)
+        self.assertNotIn(self.private_post.id, ids)
+        self.assertNotIn(pending_post.id, ids)
+
     def test_grant_owner_cannot_see_pending_application(self):
         """Grant owners only gain access once an application has cleared
         moderation; a pending application stays limited to its author and
