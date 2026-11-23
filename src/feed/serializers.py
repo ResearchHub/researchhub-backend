@@ -1079,7 +1079,7 @@ class FeedEntrySerializer(serializers.ModelSerializer):
 class UserActivityQuerySerializer(serializers.Serializer):
     """Validate query parameters for the user activity feed."""
 
-    user_id = serializers.IntegerField(min_value=1)
+    user_id = serializers.IntegerField(min_value=1, required=False)
 
 
 class AuthorActivityQuerySerializer(serializers.Serializer):

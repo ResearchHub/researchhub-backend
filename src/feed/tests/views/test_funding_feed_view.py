@@ -1861,8 +1861,8 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(high), result_ids.index(low))
 
-    def test_best_sorting_orders_closed_by_date(self):
-        """Test best sorting: closed items sorted by date descending"""
+    def test_best_sorting_orders_closed_by_amount_raised(self):
+        """Test best sorting: closed items sorted by amount raised, then date"""
         old = self._create_fundraise_post(
             "Old",
             1000,
@@ -1874,7 +1874,7 @@ class FundingFeedViewSetTests(AWSMockTestCase):
         response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
         result_ids = [r["content_object"]["id"] for r in response.data["results"]]
 
-        self.assertLess(result_ids.index(new), result_ids.index(old))
+        self.assertLess(result_ids.index(old), result_ids.index(new))
 
     def test_best_sorting_orders_shows_closed_after_open(self):
         """Test best sorting: all open items appear before closed items"""
@@ -1886,9 +1886,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(open_item), result_ids.index(closed_item))
 
-    def test_best_sorting_ignores_historical_fundraises(self):
+    def test_best_sorting_counts_all_fundraises_raised(self):
         """
-        Test best sorting: only counts open fundraise amount, not historical closed
+        Test best sorting: amount raised includes closed fundraises on the same doc
         """
         # Post with $10k closed + $50 open
         doc = ResearchhubUnifiedDocument.objects.create(document_type=PREREGISTRATION)
@@ -1935,9 +1935,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
         response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
         result_ids = [r["content_object"]["id"] for r in response.data["results"]]
 
-        # $500 open should rank higher than $50 open (ignoring $10k closed)
+        # $10k closed + $50 open outranks $500 open: both are open, all RSC counts
         self.assertLess(
-            result_ids.index(post_current), result_ids.index(post_historical.id)
+            result_ids.index(post_historical.id), result_ids.index(post_current)
         )
 
     def test_upvotes_sorting_fallback_to_score_when_no_document_filter(self):
@@ -2015,8 +2015,8 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             "Post with score=50 should appear before post with score=10",
         )
 
-    def test_best_sorting_uses_amount_raised_when_grant_id_passed(self):
-        """Test that 'best' sorting uses amount raised when grant_id is passed."""
+    def test_best_sorting_with_grant_id_orders_by_amount_raised(self):
+        """Test that 'best' with grant_id ranks open proposals by amount raised."""
         # Arrange
         grant = Grant.objects.create(
             created_by=self.user,

@@ -1,12 +1,24 @@
 from datetime import timedelta
 
+from django.contrib.contenttypes.models import ContentType
 from django.test import override_settings
 from django.utils import timezone
 from oauth2_provider.models import get_access_token_model, get_application_model
 from rest_framework.test import APITestCase
 
+from feed.models import FeedEntry
 from oauth.models import DelegatedAccessToken
-from purchase.models import RscExchangeRate
+from purchase.models import Grant, RscExchangeRate
+from purchase.related_models.grant_application_model import GrantApplication
+from researchhub_document.helpers import create_post
+from researchhub_document.related_models.constants.document_type import (
+    GRANT,
+    PREREGISTRATION,
+)
+from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
+from researchhub_document.related_models.researchhub_unified_document_model import (
+    ResearchhubUnifiedDocument,
+)
 from user.tests.helpers import create_random_authenticated_user
 
 AccessToken = get_access_token_model()
@@ -23,6 +35,7 @@ MCP_RESOURCE = "https://mcp.example.com/v1/mcp"
 )
 class DelegatedTokenAuthenticationTests(APITestCase):
     url = "/api/funder/funding_overview/"
+    user_activity_url = "/api/activity_feed/user_activity/"
 
     def setUp(self):
         self.user = create_random_authenticated_user("oauth_api", moderator=True)
@@ -134,6 +147,75 @@ class DelegatedTokenAuthenticationTests(APITestCase):
         # Assert
         # A moderator's `Token` request with this ID gets a 404
         self.assertEqual(response.status_code, 200)
+
+    def test_api_token_reads_the_user_activity(self):
+        # Act
+        response = self._get("api-token", url=self.user_activity_url)
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+
+    def test_api_token_cannot_read_another_users_activity(self):
+        # Arrange
+        other = create_random_authenticated_user("oauth_api_other")
+
+        # Act
+        response = self._get("api-token", url=self.user_activity_url, user_id=other.id)
+
+        # Assert
+        # A moderator's `Token` request reads it
+        self.assertEqual(response.status_code, 403)
+
+    def test_api_token_does_not_see_what_only_moderators_see(self):
+        # Arrange
+        pending_entry = self._create_pending_application_entry()
+        first_party = self.client.get(
+            self.user_activity_url,
+            HTTP_AUTHORIZATION=f"Token {self.user.auth_token.key}",
+        )
+
+        # Act
+        response = self._get("api-token", url=self.user_activity_url)
+
+        # Assert
+        self.assertIn(pending_entry.id, self._entry_ids(first_party))
+        self.assertNotIn(pending_entry.id, self._entry_ids(response))
+
+    def _create_pending_application_entry(self):
+        """
+        Creates the feed entry of an application to the user's grant that is
+        awaiting moderation, which grant owners only see as moderators.
+        """
+        grant_post = create_post(created_by=self.user, document_type=GRANT)
+        grant = Grant.objects.create(
+            created_by=self.user,
+            unified_document=grant_post.unified_document,
+            amount=1000,
+            currency="USD",
+            status=Grant.OPEN,
+        )
+        applicant = create_random_authenticated_user("oauth_api_applicant")
+        application = create_post(created_by=applicant, document_type=PREREGISTRATION)
+        application.unified_document.status = ResearchhubUnifiedDocument.PENDING
+        application.unified_document.save(update_fields=["status"])
+        GrantApplication.objects.create(
+            grant=grant, preregistration_post=application, applicant=applicant
+        )
+
+        return FeedEntry.objects.create(
+            content_type=ContentType.objects.get_for_model(ResearchhubPost),
+            object_id=application.id,
+            unified_document=application.unified_document,
+            user=applicant,
+            action="PUBLISH",
+            action_date=timezone.now(),
+            content={},
+            metrics={},
+        )
+
+    @staticmethod
+    def _entry_ids(response):
+        return {entry["id"] for entry in response.data["results"]}
 
     @override_settings(OAUTH_ENABLED=False)
     def test_api_tokens_are_rejected_while_oauth_is_disabled(self):

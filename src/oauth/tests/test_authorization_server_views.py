@@ -213,6 +213,56 @@ class OAuthAuthorizeViewTests(APITestCase):
         self.assertNotIn("redirect_url", response.data)
         self.assertFalse(Application.objects.filter(client_id=client_id).exists())
 
+    def test_get_accepts_a_cimd_client_that_also_supports_public_auth(self):
+        # Arrange
+        client_id = "https://client.example.com/oauth/client.json"
+        # ChatGPT's document prefers private_key_jwt but also supports none
+        document = {
+            "client_id": client_id,
+            "redirect_uris": ["https://client.example.com/callback"],
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+            "token_endpoint_auth_signing_alg": "RS256",
+            "jwks_uri": "https://client.example.com/oauth/jwks.json",
+        }
+        params = {
+            **self.params,
+            "client_id": client_id,
+            "redirect_uri": "https://client.example.com/callback",
+        }
+
+        # Act
+        with patch.object(SafeMetadataFetcher, "fetch", return_value=(document, 300)):
+            response = self.client.get(self.url, params)
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["client_name"], "client.example.com")
+
+    def test_get_rejects_a_cimd_client_without_public_auth(self):
+        # Arrange
+        client_id = "https://client.example.com/oauth/client.json"
+        document = {
+            "client_id": client_id,
+            "redirect_uris": ["https://client.example.com/callback"],
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["private_key_jwt"],
+        }
+        params = {
+            **self.params,
+            "client_id": client_id,
+            "redirect_uri": "https://client.example.com/callback",
+        }
+
+        # Act
+        with patch.object(SafeMetadataFetcher, "fetch", return_value=(document, 300)):
+            response = self.client.get(self.url, params)
+
+        # Assert
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn("redirect_url", response.data)
+        self.assertFalse(Application.objects.filter(client_id=client_id).exists())
+
     def test_get_does_not_redirect_for_an_invalid_client_or_redirect_uri(self):
         cases = {
             "unknown client": {"client_id": "unknown"},

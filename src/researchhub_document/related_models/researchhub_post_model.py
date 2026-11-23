@@ -58,13 +58,16 @@ class ResearchhubPostQuerySet(models.QuerySet):
         self,
         user: User | None,
         shared_unified_document_id: int | None = None,
+        *,
+        privileged: bool = True,
     ) -> ResearchhubPostQuerySet:
         """Restrict to posts the given user is allowed to see.
 
         Anonymous users only see public posts that cleared moderation. Authors
         can see their own posts. Grant creators and document-permission users
-        can see private posts after moderation clears; ``NO_ACCESS`` still wins.
-        Moderators and hub editors can see all posts.
+        can see private posts after moderation clears; `NO_ACCESS` still wins.
+        Moderators and hub editors can see all posts, unless `privileged` is
+        False, as for delegated OAuth access, which never carries these privileges.
 
         Grant posts do not use unified-document moderation status. Their backing
         document stays approved, so ``Grant.status`` decides whether they cleared.
@@ -86,7 +89,7 @@ class ResearchhubPostQuerySet(models.QuerySet):
         if user is None or not getattr(user, "is_authenticated", False):
             return self.filter(public | shared)
 
-        if user.is_moderator_or_editor():
+        if privileged and user.is_moderator_or_editor():
             return self
 
         moderation_approved = self._moderation_approved_filter()
