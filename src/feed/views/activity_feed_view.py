@@ -261,13 +261,13 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
     def list_user_activity(self, request: Request) -> Response:
         """Return activity on documents the requested user is involved with.
 
-        Requires ``user_id``. Only that user, a moderator, or a hub editor may
-        read it.
+        ``user_id`` defaults to the requesting user. Only that user, a moderator,
+        or a hub editor may read it.
         Note: Delegated OAuth tokens only read their own user's activity.
         """
         query_serializer = UserActivityQuerySerializer(data=request.query_params)
         query_serializer.is_valid(raise_exception=True)
-        user_id = query_serializer.validated_data["user_id"]
+        user_id = query_serializer.validated_data.get("user_id", request.user.id)
         privileged = request.user.is_moderator_or_editor() and not is_delegated(request)
         if user_id != request.user.id and not privileged:
             raise PermissionDenied("Cannot view another user's activity.")
