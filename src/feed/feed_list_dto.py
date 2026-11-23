@@ -14,7 +14,8 @@ from feed.serializers import (
     SlimAuthorSerializer,
     _grant_amount,
 )
-from purchase.models import Fundraise
+from feed.services.proposal_ranking_service import ProposalRankingService
+from purchase.models import Fundraise, Grant
 from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from researchhub_document.related_models.constants.document_type import (
@@ -29,10 +30,6 @@ from researchhub_document.related_models.researchhub_unified_document_model impo
     ResearchhubUnifiedDocument,
 )
 from user.serializers import DynamicUserSerializer
-
-
-def _assessed_reviews(queryset):
-    return queryset.filter(is_assessed=True, is_removed=False)
 
 
 class SlimReviewSerializer(serializers.Serializer):
@@ -153,7 +150,7 @@ def _serialize_slim_nonprofit(
     return {"id": nonprofit.id, "name": nonprofit.name}
 
 
-def _serialize_slim_application_fundraise(application):
+def _serialize_slim_application_fundraise(application, grant):
     post = application.preregistration_post
     if not post or not hasattr(post, "unified_document") or not post.unified_document:
         return None
@@ -167,23 +164,25 @@ def _serialize_slim_application_fundraise(application):
         return None
     fundraise = fundraises[0]
 
-    usd_goal = float(fundraise.goal_amount)
-    try:
-        rsc_goal = RscExchangeRate.usd_to_rsc(usd_goal)
-    except AttributeError:
-        rsc_goal = None
-
     reviews = [
-        SlimReviewSerializer(r).data for r in _assessed_reviews(ud.reviews.all())
+        SlimReviewSerializer(r).data
+        for r in ud.reviews.all()
+        if r.is_assessed and not r.is_removed
     ]
-
-    return {
+    data = {
         "id": fundraise.id,
         "title": post.title,
-        "goal_amount": {"usd": usd_goal, "rsc": rsc_goal},
         "nonprofit": _serialize_slim_nonprofit(fundraise),
         "reviews": reviews,
     }
+    if grant.funding_mechanism != Grant.AWARD:
+        usd_goal = float(fundraise.goal_amount)
+        try:
+            rsc_goal = RscExchangeRate.usd_to_rsc(usd_goal)
+        except AttributeError:
+            rsc_goal = None
+        data["goal_amount"] = {"usd": usd_goal, "rsc": rsc_goal}
+    return data
 
 
 def _serialize_application_key_insight(application, review_by_ud):
@@ -223,8 +222,11 @@ def serialize_slim_grant_applications(grant, context):
     if include_key_insights:
         review_by_ud = {r.unified_document_id: r for r in grant.proposal_reviews.all()}
 
+    applications = ProposalRankingService().sort_grant_applications(
+        grant.applications.all()
+    )
     application_data = []
-    for application in grant.applications.all():
+    for application in applications:
         author_profile = getattr(application.applicant, "author_profile", None)
         if not author_profile:
             continue
@@ -246,7 +248,7 @@ def serialize_slim_grant_applications(grant, context):
                 if application.preregistration_post
                 else None
             ),
-            "fundraise": _serialize_slim_application_fundraise(application),
+            "fundraise": _serialize_slim_application_fundraise(application, grant),
         }
         if include_key_insights:
             entry["key_insight"] = _serialize_application_key_insight(
@@ -284,6 +286,7 @@ def _serialize_slim_grant(grant, context):
         "short_title": grant.short_title,
         "is_expired": grant.is_expired(),
         "is_active": grant.is_active(),
+        "funding_mechanism": grant.funding_mechanism,
     }
 
     all_applications = serialize_slim_grant_applications(grant, context)
@@ -391,6 +394,10 @@ class FundingFeedPostSerializer(serializers.Serializer):
         ):
             fundraise = post.unified_document.fundraises.first()
             data["fundraise"] = _serialize_slim_fundraise(fundraise, self.context)
+
+        applications = list(post.grant_applications.all())
+        if applications:
+            data["funding_mechanism"] = applications[0].grant.funding_mechanism
 
         return data
 
@@ -627,6 +634,7 @@ class FundingFeedListEntrySerializer(FundFeedListEntrySerializer):
                     "currency": grant.currency,
                     "description": grant.description,
                     "status": grant.status,
+                    "funding_mechanism": grant.funding_mechanism,
                     "image": self._get_grant_image(grant),
                     "num_applicants": num_applicants,
                 }

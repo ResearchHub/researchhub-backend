@@ -2,6 +2,7 @@ import decimal
 import logging
 import os
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import humanize
 from dj_rest_auth.mfa.totp import TOTP
@@ -32,6 +33,7 @@ from reputation.models import Withdrawal
 from reputation.permissions import AllowWithdrawalIfNotSuspecious
 from reputation.related_models.paid_status_mixin import PaidStatusModelMixin
 from reputation.serializers import WithdrawalSerializer
+from reputation.tasks import send_withdrawal_email
 from user.related_models.user_model import User
 from user.related_models.user_verification_model import UserVerification
 from user.serializers import UserSerializer
@@ -153,6 +155,14 @@ class WithdrawalViewSet(viewsets.ModelViewSet):
 
                 self._prepare_withdrawal(withdrawal, amount, transaction_fee)
                 dispatch_withdrawal_broadcast(withdrawal.id)
+                transaction.on_commit(
+                    partial(
+                        send_withdrawal_email.delay,
+                        withdrawal.id,
+                        PaidStatusModelMixin.INITIATED,
+                    ),
+                    robust=True,
+                )
         except Exception:
             logger.exception("Failed to create withdrawal for user %s", user.id)
             return Response("Failed to create withdrawal", status=400)

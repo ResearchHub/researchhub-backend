@@ -1,9 +1,8 @@
-from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
-from django.db.models import Q
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import (
@@ -17,19 +16,14 @@ from hub.mappers.biorxiv_mappings import BIORXIV_MAPPINGS
 from hub.mappers.chemrxiv_mappings import CHEMRXIV_MAPPINGS
 from hub.mappers.medrxiv_mappings import MEDRXIV_MAPPINGS
 from paper.utils import get_cache_key
-from researchhub_access_group.constants import (
-    ASSISTANT_EDITOR,
-    ASSOCIATE_EDITOR,
-    SENIOR_EDITOR,
-)
-from researchhub_access_group.models import Permission
 from user.models import User
 from user.views.follow_view_mixins import FollowViewActionMixin
 
 from .filters import HubFilter
 from .models import Hub
-from .permissions import IsModeratorOrSuperEditor
-from .serializers import HubSerializer
+from .permissions import CanManageEditors
+from .serializers import CreateEditorSerializer, DeleteEditorSerializer, HubSerializer
+from .services.hub_editor_service import HubEditorService
 
 
 class CustomPageLimitPagination(PageNumberPagination):
@@ -66,7 +60,6 @@ class HubViewSet(viewsets.ReadOnlyModelViewSet, FollowViewActionMixin):
             "rag_dps_get_user": {
                 "_include_fields": [
                     "author_profile",
-                    "email",
                     "id",
                 ]
             },
@@ -80,7 +73,7 @@ class HubViewSet(viewsets.ReadOnlyModelViewSet, FollowViewActionMixin):
         # only cache the first page of trending hubs,
         # since it's the most frequently queried
         if ordering == "-paper_count,-discussion_count,id" and page == 1:
-            cache_key = get_cache_key("hubs", "trending")
+            cache_key = get_cache_key("hubs", "trending_v2")
             cache_hit = cache.get(cache_key)
 
             if cache_hit:
@@ -96,48 +89,44 @@ class HubViewSet(viewsets.ReadOnlyModelViewSet, FollowViewActionMixin):
     @action(
         detail=False,
         methods=["POST"],
-        permission_classes=[IsModeratorOrSuperEditor],
+        permission_classes=[CanManageEditors],
     )
     def create_new_editor(self, request, pk=None):
-        try:
-            target_user = User.objects.get(email=request.data.get("editor_email"))
-            Permission.objects.create(
-                access_type=request.data.get("editor_type"),
-                content_type=ContentType.objects.get_for_model(Hub),
-                object_id=request.data.get("selected_hub_id"),
-                user=target_user,
+        serializer = CreateEditorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        target_user = self._get_editor_target(data["editor_email"])
+        if target_user.is_suspended:
+            return Response(
+                {"detail": "Suspended users cannot be made editors."}, status=400
             )
 
-            return Response("OK", status=200)
-        except Exception as e:
-            return Response(str(e), status=500)
+        hub = Hub.objects.get(id=data["selected_hub_id"])
+        HubEditorService().grant(request.user, target_user, hub, data["editor_type"])
+        return Response("OK", status=200)
 
     @action(
         detail=False,
         methods=["POST"],
-        permission_classes=[IsModeratorOrSuperEditor],
+        permission_classes=[CanManageEditors],
     )
     def delete_editor(self, request, pk=None):
-        try:
-            target_user = User.objects.get(email=request.data.get("editor_email"))
+        serializer = DeleteEditorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
 
-            target_editors_permissions = Permission.objects.filter(
-                (
-                    Q(access_type=ASSISTANT_EDITOR)
-                    | Q(access_type=ASSOCIATE_EDITOR)
-                    | Q(access_type=SENIOR_EDITOR)
-                ),
-                content_type=ContentType.objects.get_for_model(Hub),
-                object_id=request.data.get("selected_hub_id"),
-                user=target_user,
-            )
+        target_user = self._get_editor_target(data["editor_email"])
+        HubEditorService().revoke(request.user, target_user, data["selected_hub_id"])
+        return Response("OK", status=200)
 
-            for permission in target_editors_permissions:
-                permission.delete()
-
-            return Response("OK", status=200)
-        except Exception as e:
-            return Response(str(e), status=500)
+    def _get_editor_target(self, email):
+        matches = list(User.objects.filter(email__iexact=email)[:2])
+        if len(matches) != 1:
+            # Also covers the rare case of two accounts whose emails differ
+            # only by case: refuse rather than guess.
+            raise NotFound("User not found.")
+        return matches[0]
 
     @action(detail=False, methods=["GET"], permission_classes=[AllowAny])
     def primary_only(self, request):
@@ -146,7 +135,7 @@ class HubViewSet(viewsets.ReadOnlyModelViewSet, FollowViewActionMixin):
         that appear in the mappings, deduplicated, sorted by paper_count descending.
         """
 
-        cache_key = get_cache_key("hubs", "primary_only")
+        cache_key = get_cache_key("hubs", "primary_only_v2")
         cached_data = cache.get(cache_key)
 
         if cached_data:

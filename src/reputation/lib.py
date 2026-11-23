@@ -4,6 +4,7 @@ import math
 import os
 from datetime import datetime
 from decimal import Decimal
+from functools import partial
 
 import requests
 from django.conf import settings
@@ -555,7 +556,7 @@ def check_pending_withdrawal():
     """
     Re-enqueue stuck broadcasts and promote PENDING withdrawals based on receipts.
     """
-    from reputation.tasks import broadcast_withdrawal
+    from reputation.tasks import broadcast_withdrawal, send_withdrawal_email
 
     # PENDING rows with a nonce but no hash await manual reconciliation
     # (see mark_withdrawal_for_reconciliation) and are not re-broadcast.
@@ -588,6 +589,10 @@ def check_pending_withdrawal():
             withdrawal.paid_status = paid_status
             withdrawal.paid_date = paid_date
             withdrawal.save()
+            if paid_status != PaidStatusModelMixin.PENDING:
+                transaction.on_commit(
+                    partial(send_withdrawal_email.delay, withdrawal.id, paid_status)
+                )
 
 
 def check_hotwallet():
