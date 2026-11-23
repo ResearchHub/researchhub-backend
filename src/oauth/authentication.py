@@ -1,6 +1,7 @@
 from django.conf import settings
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.request import Request
 
 from oauth.services.authorization_server_service import OAuthAuthorizationServerService
 
@@ -32,3 +33,12 @@ class DelegatedTokenAuthentication(BaseAuthentication):
 
     def authenticate_header(self, request):
         return "Bearer"
+
+
+def is_delegated(request: Request) -> bool:
+    """
+    Whether the request authenticated with a delegated API token.
+    Delegated access is limited to the user's own data and
+    never receives moderator or editor permissions.
+    """
+    return isinstance(request.successful_authenticator, DelegatedTokenAuthentication)
