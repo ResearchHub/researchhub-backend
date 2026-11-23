@@ -61,6 +61,7 @@ from review.views.review_availability_view import ReviewAvailabilityView
 from review.views.review_view import ReviewViewSet
 from user.views import author_views, editor_views, moderator_view, persona_webhook_view
 from user.views.custom_verify_email_view import CustomVerifyEmailView
+from user.views.totp_activate_view import TOTPActivateView
 from user_lists.views import ListItemViewSet, ListViewSet
 
 router = routers.DefaultRouter()
@@ -290,6 +291,11 @@ urlpatterns = [
     ),
     re_path(r"api/auth/register/", include("dj_rest_auth.registration.urls")),
     re_path(r"api/auth/login/", MFALoginView.as_view(), name="rest_login"),
+    re_path(
+        r"api/auth/mfa/totp/activate/?$",
+        TOTPActivateView.as_view(),
+        name="mfa_totp_activate",
+    ),
     re_path(r"api/auth/", include("dj_rest_auth.mfa.urls")),
     re_path(r"api/auth/logout/", LogoutView.as_view(), name="rest_logout"),
     re_path(
