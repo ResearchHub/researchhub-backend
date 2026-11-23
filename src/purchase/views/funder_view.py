@@ -4,7 +4,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
 
-from oauth.authentication import DelegatedTokenAuthentication
+from oauth.authentication import DelegatedTokenAuthentication, is_delegated
 from purchase.models import Grant
 from purchase.serializers.funding_impact_serializer import FundingImpactSerializer
 from purchase.serializers.funding_overview_serializer import FundingOverviewSerializer
@@ -26,10 +26,7 @@ def _resolve_funder_user(request) -> User | None:
     grant access to the user's own data.
     """
     user_id = request.query_params.get("user_id")
-    via_oauth = isinstance(
-        request.successful_authenticator, DelegatedTokenAuthentication
-    )
-    if user_id and request.user.moderator and not via_oauth:
+    if user_id and request.user.moderator and not is_delegated(request):
         try:
             return User.objects.get(id=user_id)
         except User.DoesNotExist:
