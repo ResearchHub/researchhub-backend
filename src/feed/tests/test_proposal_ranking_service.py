@@ -18,6 +18,9 @@ from purchase.models import Fundraise, Grant, GrantApplication
 from purchase.related_models.constants.currency import USD
 from purchase.related_models.constants.rsc_exchange_currency import COIN_GECKO
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
+from purchase.related_models.usd_fundraise_contribution_model import (
+    UsdFundraiseContribution,
+)
 from purchase.serializers.grant_serializer import DynamicGrantSerializer
 from reputation.models import Escrow
 from researchhub_comment.constants.rh_comment_content_types import QUILL_EDITOR
@@ -47,10 +50,17 @@ def _review(score, is_assessed=True, is_removed=False):
     return SimpleNamespace(score=score, is_assessed=is_assessed, is_removed=is_removed)
 
 
-def _fundraise(rsc=0, status=Fundraise.OPEN):
+def _fundraise(rsc=0, status=Fundraise.OPEN, usd_cents=(), refunded_cents=()):
+    contributions = [
+        SimpleNamespace(amount_cents=cents, is_refunded=False) for cents in usd_cents
+    ] + [
+        SimpleNamespace(amount_cents=cents, is_refunded=True)
+        for cents in refunded_cents
+    ]
     return SimpleNamespace(
         status=status,
         escrow=SimpleNamespace(amount_holding=Decimal(rsc), amount_paid=Decimal(0)),
+        usd_contributions=_Related(contributions),
     )
 
 
@@ -69,7 +79,7 @@ def _application(name, fundraise=None, reviews=(), score=0, created_days_ago=0):
 
 class ProposalRankingServiceTests(unittest.TestCase):
     def setUp(self):
-        self.service = ProposalRankingService()
+        self.service = ProposalRankingService(usd_per_rsc=Decimal("0.5"))
 
     def test_review_score_without_reviews_is_zero(self):
         # Arrange / Act
@@ -103,6 +113,27 @@ class ProposalRankingServiceTests(unittest.TestCase):
         # Assert
         self.assertEqual(raised, Decimal(120))
 
+    def test_amount_raised_adds_usd_contributions_in_rsc(self):
+        # Arrange
+        fundraises = [_fundraise(rsc=100, usd_cents=[5_000], refunded_cents=[9_900])]
+
+        # Act
+        raised = self.service.amount_raised(fundraises)
+
+        # Assert: 100 RSC + $50 / 0.5 = 200 RSC; the refund is ignored
+        self.assertEqual(raised, Decimal(200))
+
+    def test_amount_raised_skips_usd_without_exchange_rate(self):
+        # Arrange
+        service = ProposalRankingService(usd_per_rsc=None)
+        fundraises = [_fundraise(rsc=100, usd_cents=[5_000])]
+
+        # Act
+        raised = service.amount_raised(fundraises)
+
+        # Assert
+        self.assertEqual(raised, Decimal(100))
+
     def test_status_bucket(self):
         # Arrange
         open_fundraise = _fundraise()
@@ -129,6 +160,7 @@ class ProposalRankingServiceTests(unittest.TestCase):
             ),
             _application("reviewed_four", _fundraise(), [_review(4)], score=50),
             _application("raised", _fundraise(rsc=2)),
+            _application("usd_raised", _fundraise(usd_cents=[5_000])),
         ]
 
         # Act
@@ -138,6 +170,7 @@ class ProposalRankingServiceTests(unittest.TestCase):
         self.assertEqual(
             [a.name for a in ordered],
             [
+                "usd_raised",
                 "raised",
                 "reviewed_four",
                 "reviewed_two",
@@ -173,6 +206,8 @@ class ProposalRankingEndpointTests(APITestCase):
         )
 
         self.closed = self._proposal("closed", rsc=1_000, status=Fundraise.COMPLETED)
+        # $50 at 0.5 USD/RSC = 100 RSC, which beats 20 escrowed RSC
+        self.usd_funded = self._proposal("usd_funded", usd_cents=5_000)
         self.rsc_funded = self._proposal("rsc_funded", rsc=20)
         self.reviewed_four = self._proposal("reviewed_four")
         self._review(self.reviewed_four, 4)
@@ -185,6 +220,7 @@ class ProposalRankingEndpointTests(APITestCase):
 
         # open first; then raised; then review avg; then upvotes; then newest
         self.expected = [
+            self.usd_funded.id,
             self.rsc_funded.id,
             self.reviewed_four.id,
             self.reviewed_two.id,
@@ -196,7 +232,7 @@ class ProposalRankingEndpointTests(APITestCase):
     def tearDown(self):
         cache.clear()
 
-    def _proposal(self, title, rsc=0, status=Fundraise.OPEN):
+    def _proposal(self, title, rsc=0, status=Fundraise.OPEN, usd_cents=0):
         applicant = create_random_authenticated_user(f"ranking_{title}")
         post = create_post(
             created_by=applicant, document_type=PREREGISTRATION, title=title
@@ -208,7 +244,7 @@ class ProposalRankingEndpointTests(APITestCase):
             content_type=ContentType.objects.get_for_model(ResearchhubUnifiedDocument),
             object_id=post.unified_document_id,
         )
-        Fundraise.objects.create(
+        fundraise = Fundraise.objects.create(
             created_by=applicant,
             unified_document=post.unified_document,
             escrow=escrow,
@@ -216,6 +252,10 @@ class ProposalRankingEndpointTests(APITestCase):
             goal_currency=USD,
             status=status,
         )
+        if usd_cents:
+            UsdFundraiseContribution.objects.create(
+                user=applicant, fundraise=fundraise, amount_cents=usd_cents
+            )
         GrantApplication.objects.create(
             grant=self.grant, preregistration_post=post, applicant=applicant
         )
