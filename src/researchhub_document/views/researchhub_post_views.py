@@ -3,7 +3,7 @@ import logging
 from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import OuterRef, Prefetch, Subquery
+from django.db.models import Exists, OuterRef, Prefetch, Subquery
 from django.http import Http404
 from django.utils.text import slugify
 from rest_framework import serializers, status
@@ -296,7 +296,17 @@ class ResearchhubPostViewSet(
                     request.user, shared_unified_document_id
                 )
                 .annotate(
-                    registered_report_id=Subquery(registered_reports.values("id")[:1])
+                    registered_report_id=Subquery(registered_reports.values("id")[:1]),
+                    has_fundraise=Exists(
+                        Fundraise.objects.filter(
+                            unified_document_id=OuterRef("unified_document_id")
+                        )
+                    ),
+                    has_grant=Exists(
+                        Grant.objects.filter(
+                            unified_document_id=OuterRef("unified_document_id")
+                        )
+                    ),
                 )
                 .select_related("note__organization", "unified_document")
                 .prefetch_related(

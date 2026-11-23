@@ -209,13 +209,21 @@ class ResearchhubPostSerializer(
         cache = self.__dict__.setdefault("_funding_by_post_id", {})
         if post.id not in cache:
             unified_document = post.unified_document
+            fields = [
+                field
+                for field, present in (
+                    ("fundraise", getattr(post, "has_fundraise", True)),
+                    ("grant", getattr(post, "has_grant", True)),
+                )
+                if present
+            ]
             cache[post.id] = (
                 DynamicUnifiedDocumentSerializer(
                     unified_document,
-                    _include_fields=["fundraise", "grant"],
+                    _include_fields=fields,
                     context=post_funding_context(self.context),
                 ).data
-                if unified_document is not None
+                if unified_document is not None and fields
                 else {}
             )
         return cache[post.id]
