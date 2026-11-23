@@ -150,9 +150,7 @@ class DelegatedTokenAuthenticationTests(APITestCase):
 
     def test_api_token_reads_the_user_activity(self):
         # Act
-        response = self._get(
-            "api-token", url=self.user_activity_url, user_id=self.user.id
-        )
+        response = self._get("api-token", url=self.user_activity_url)
 
         # Assert
         self.assertEqual(response.status_code, 200)
@@ -173,14 +171,11 @@ class DelegatedTokenAuthenticationTests(APITestCase):
         pending_entry = self._create_pending_application_entry()
         first_party = self.client.get(
             self.user_activity_url,
-            {"user_id": self.user.id},
             HTTP_AUTHORIZATION=f"Token {self.user.auth_token.key}",
         )
 
         # Act
-        response = self._get(
-            "api-token", url=self.user_activity_url, user_id=self.user.id
-        )
+        response = self._get("api-token", url=self.user_activity_url)
 
         # Assert
         self.assertIn(pending_entry.id, self._entry_ids(first_party))
