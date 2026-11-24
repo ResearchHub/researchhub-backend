@@ -267,11 +267,11 @@ class RHCommentFilter(filters.FilterSet):
         if not self._is_on_child_queryset():
             return qs
         offset = int(self.data.get("child_offset", 0))
-        count = offset + int(value)
+        count = offset + value
 
         # Returning the slice qs[offset:count] will cause an error
         # if the queryset has additional filtering
-        sliced_children_ids = qs.values_list("id", flat=True)[offset:count]
+        sliced_children_ids = qs[offset:count].values_list("id")
         return qs.filter(id__in=sliced_children_ids)
 
     def privacy_filter(self, qs, name, value):
