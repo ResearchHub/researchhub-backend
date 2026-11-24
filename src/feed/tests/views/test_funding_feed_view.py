@@ -1861,6 +1861,40 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(high), result_ids.index(low))
 
+    def test_best_sorting_decays_old_open_proposals(self):
+        """Test best sorting: a newer open proposal outranks an older, richer one"""
+        # Arrange: one half-life (14 days) apart at 3 USD/RSC. Older: $3,000,
+        # 1 + ln(31) = 4.4 points, halved to 2.2. Newer: $600, 1 + ln(7) = 2.9
+        now = timezone.now()
+        older_rich = self._create_fundraise_post(
+            "Older rich", 1000, Fundraise.OPEN, now - timezone.timedelta(days=14)
+        )
+        newer_poor = self._create_fundraise_post("Newer poor", 200, Fundraise.OPEN)
+
+        # Act
+        response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
+
+        # Assert
+        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
+        self.assertLess(result_ids.index(newer_poor), result_ids.index(older_rich))
+
+    def test_best_sorting_puts_expired_open_fundraise_after_live_ones(self):
+        """Test best sorting: OPEN past its end date ranks with the closed ones"""
+        # Arrange
+        expired = self._create_fundraise_post("Expired", 1000, Fundraise.OPEN)
+        Fundraise.objects.filter(unified_document__posts__id=expired).update(
+            end_date=timezone.now() - timezone.timedelta(days=1)
+        )
+        live = self._create_fundraise_post("Live", 10, Fundraise.OPEN)
+
+        # Act
+        response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
+
+        # Assert
+        results = response.data["results"]
+        result_ids = [r["content_object"]["id"] for r in results]
+        self.assertLess(result_ids.index(live), result_ids.index(expired))
+
     def test_best_sorting_orders_closed_by_end_date(self):
         """Test best sorting: closed items sorted by when they ended, not amount"""
         # Arrange

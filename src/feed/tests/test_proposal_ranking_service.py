@@ -1,3 +1,4 @@
+import math
 import unittest
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -10,6 +11,7 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from feed.services.proposal_ranking_service import (
+    HALF_LIFE_DAYS,
     STATUS_NOT_OPEN,
     STATUS_OPEN,
     ProposalRankingService,
@@ -89,7 +91,7 @@ def _application(name, fundraise=None, reviews=(), score=0, created_days_ago=0):
 
 class ProposalRankingServiceTests(unittest.TestCase):
     def setUp(self):
-        self.service = ProposalRankingService(usd_per_rsc=Decimal("0.5"))
+        self.service = ProposalRankingService(usd_per_rsc=Decimal("0.5"), now=NOW)
 
     def test_review_score_without_reviews_is_zero(self):
         # Arrange / Act
@@ -113,80 +115,118 @@ class ProposalRankingServiceTests(unittest.TestCase):
         # Assert
         self.assertEqual(score, 4.0)
 
-    def test_amount_raised_sums_escrowed_rsc(self):
+    def test_amount_raised_usd_values_escrowed_rsc_at_rate(self):
         # Arrange
         fundraises = [_fundraise(rsc=100), _fundraise(rsc=20)]
 
         # Act
-        raised = self.service.amount_raised(fundraises)
+        raised = self.service.amount_raised_usd(fundraises)
 
-        # Assert
-        self.assertEqual(raised, Decimal(120))
+        # Assert: 120 RSC * 0.5
+        self.assertEqual(raised, Decimal(60))
 
-    def test_amount_raised_adds_usd_contributions_in_rsc(self):
+    def test_amount_raised_usd_adds_usd_contributions(self):
         # Arrange
         fundraises = [_fundraise(rsc=100, usd_cents=[5_000], refunded_cents=[9_900])]
 
         # Act
-        raised = self.service.amount_raised(fundraises)
+        raised = self.service.amount_raised_usd(fundraises)
 
-        # Assert: 100 RSC + $50 / 0.5 = 200 RSC; the refund is ignored
-        self.assertEqual(raised, Decimal(200))
+        # Assert: 100 RSC * 0.5 + $50 = $100; the refund is ignored
+        self.assertEqual(raised, Decimal(100))
 
-    def test_amount_raised_skips_usd_without_exchange_rate(self):
+    def test_amount_raised_usd_values_rsc_at_one_without_exchange_rate(self):
         # Arrange
-        service = ProposalRankingService(usd_per_rsc=None)
+        service = ProposalRankingService(usd_per_rsc=None, now=NOW)
         fundraises = [_fundraise(rsc=100, usd_cents=[5_000])]
 
         # Act
-        raised = service.amount_raised(fundraises)
+        raised = service.amount_raised_usd(fundraises)
 
         # Assert
-        self.assertEqual(raised, Decimal(100))
+        self.assertEqual(raised, Decimal(150))
 
     def test_status_bucket(self):
         # Arrange
-        open_fundraise = _fundraise()
+        live = _fundraise()
+        expired_open = _fundraise(end_days_ago=1)
+        no_end_date = _fundraise()
+        no_end_date.end_date = None
         completed = _fundraise(status=Fundraise.COMPLETED)
 
         # Act / Assert
-        self.assertEqual(self.service.status_bucket(open_fundraise), STATUS_OPEN)
-        self.assertEqual(self.service.status_bucket(completed), STATUS_NOT_OPEN)
-        self.assertEqual(self.service.status_bucket(None), STATUS_NOT_OPEN)
+        self.assertEqual(self.service.status_bucket([live]), STATUS_OPEN)
+        self.assertEqual(self.service.status_bucket([no_end_date]), STATUS_OPEN)
+        self.assertEqual(self.service.status_bucket([completed, live]), STATUS_OPEN)
+        self.assertEqual(self.service.status_bucket([expired_open]), STATUS_NOT_OPEN)
+        self.assertEqual(self.service.status_bucket([completed]), STATUS_NOT_OPEN)
+        self.assertEqual(self.service.status_bucket([]), STATUS_NOT_OPEN)
+
+    def test_quality_combines_log_amount_reviews_and_log_upvotes(self):
+        # Act
+        quality = self.service.quality(Decimal(10_000), 4.0, 10)
+
+        # Assert
+        self.assertAlmostEqual(quality, math.log(101) + 4.0 + math.log(11))
+
+    def test_quality_ignores_downvotes(self):
+        # Act / Assert
+        self.assertEqual(self.service.quality(Decimal(0), 0.0, -5), 0.0)
+
+    def test_rank_score_halves_quality_points_per_half_life(self):
+        # Arrange: 1 + quality = 4 published one half-life earlier
+        older = NOW - timedelta(days=HALF_LIFE_DAYS)
+
+        # Act
+        older_score = self.service.rank_score(3.0, older)
+        newer_score = self.service.rank_score(1.0, NOW)
+
+        # Assert: ties with 1 + quality = 2 published now
+        self.assertAlmostEqual(older_score, newer_score)
 
     @patch("feed.services.proposal_ranking_service.prefetch_related_objects")
-    def test_sort_grant_applications_uses_strict_tiers(self, _prefetch):
+    def test_sort_grant_applications_orders_live_by_half_life_score(self, _prefetch):
         # Arrange
         applications = [
-            _application("closed", _fundraise(rsc=10_000, status=Fundraise.COMPLETED)),
-            _application("reviewed_two", _fundraise(), [_review(2)]),
-            _application("unreviewed", _fundraise(), created_days_ago=1),
-            _application("unreviewed_upvoted", _fundraise(), score=10),
+            _application(
+                "closed",
+                _fundraise(
+                    rsc=10_000,
+                    status=Fundraise.COMPLETED,
+                    end_days_ago=30,
+                    updated_days_ago=30,
+                ),
+            ),
+            _application("expired_rich", _fundraise(rsc=20_000, end_days_ago=1)),
+            _application("old_rich", _fundraise(rsc=20_000), created_days_ago=60),
+            _application("new_unfunded", _fundraise()),
             _application(
                 "unassessed_five",
                 _fundraise(),
                 [_review(5, is_assessed=False)],
-                created_days_ago=2,
+                created_days_ago=1,
             ),
-            _application("reviewed_four", _fundraise(), [_review(4)], score=50),
-            _application("raised", _fundraise(rsc=2)),
-            _application("usd_raised", _fundraise(usd_cents=[5_000])),
+            _application("upvoted", _fundraise(), score=10),
+            _application("usd_funded", _fundraise(usd_cents=[5_000])),
+            _application("reviewed_four", _fundraise(), [_review(4)]),
         ]
 
         # Act
         ordered = self.service.sort_grant_applications(applications)
 
-        # Assert
+        # Assert: log2(1 + quality) - age / 14 days:
+        # reviewed_four 2.32, upvoted 1.77, usd_funded 0.49, new_unfunded 0,
+        # unassessed_five -0.07, old_rich ($10k, 60 days) -1.8; then not live
         self.assertEqual(
             [a.name for a in ordered],
             [
-                "usd_raised",
-                "raised",
                 "reviewed_four",
-                "reviewed_two",
-                "unreviewed_upvoted",
-                "unreviewed",
+                "upvoted",
+                "usd_funded",
+                "new_unfunded",
                 "unassessed_five",
+                "old_rich",
+                "expired_rich",
                 "closed",
             ],
         )
@@ -214,6 +254,16 @@ class ProposalRankingServiceTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(ended, NOW - timedelta(days=10))
+
+    def test_fundraise_ended_at_uses_end_date_when_still_open_past_it(self):
+        # Arrange: never closed, so updated_date is just the last edit
+        fundraise = _fundraise(end_days_ago=3, updated_days_ago=30)
+
+        # Act
+        ended = self.service.fundraise_ended_at(fundraise)
+
+        # Assert
+        self.assertEqual(ended, NOW - timedelta(days=3))
 
     @patch("feed.services.proposal_ranking_service.prefetch_related_objects")
     def test_sort_grant_applications_orders_not_open_by_end_date(self, _prefetch):
@@ -324,17 +374,30 @@ class ProposalRankingEndpointTests(APITestCase):
         ResearchhubPost.objects.filter(id=self.upvoted.id).update(score=10)
         self.unassessed = self._proposal("unassessed")
         self._review(self.unassessed, 5, is_assessed=False)
+        # 20,000 RSC = $10k, but published 60 days ago
+        self.old_rich = self._proposal(
+            "old_rich", rsc=20_000, created_date=now - timedelta(days=60)
+        )
+        # Still OPEN, but its end date passed 3 days ago
+        self.expired_open = self._proposal(
+            "expired_open",
+            rsc=20_000,
+            end_date=now - timedelta(days=3),
+            updated_date=now - timedelta(days=30),
+        )
 
-        # open first; then raised; then review avg; then upvotes; then newest;
-        # not-open last, most recently ended first
+        # live first, by log2(1 + quality) - age / half-life; then not live,
+        # most recently ended first
         self.expected = [
+            self.reviewed_four.id,
+            self.upvoted.id,
+            self.reviewed_two.id,
             self.usd_funded.id,
             self.rsc_funded.id,
-            self.reviewed_four.id,
-            self.reviewed_two.id,
-            self.upvoted.id,
             self.unassessed.id,
+            self.old_rich.id,
             self.closed_recent.id,
+            self.expired_open.id,
             self.closed.id,
         ]
 
@@ -349,11 +412,14 @@ class ProposalRankingEndpointTests(APITestCase):
         usd_cents=0,
         end_date=None,
         updated_date=None,
+        created_date=None,
     ):
         applicant = create_random_authenticated_user(f"ranking_{title}")
         post = create_post(
             created_by=applicant, document_type=PREREGISTRATION, title=title
         )
+        if created_date:
+            ResearchhubPost.objects.filter(id=post.id).update(created_date=created_date)
         escrow = Escrow.objects.create(
             created_by=applicant,
             amount_holding=rsc,
