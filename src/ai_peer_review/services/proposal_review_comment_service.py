@@ -336,7 +336,46 @@ def upsert_proposal_review_comment(review: ProposalReview) -> RhCommentModel | N
                 review.overall_score_numeric
             ),
             "is_removed": False,
-            "is_assessed": True,
+        },
+        # A new AI review does not count until an editor has finished with it.
+        # Re-runs leave the flag as it is, so an assessed review stays counted.
+        create_defaults={
+            "unified_document": review.unified_document,
+            "created_by": ai_user,
+            "score": proposal_overall_numeric_to_review_score(
+                review.overall_score_numeric
+            ),
+            "is_removed": False,
+            "is_assessed": False,
         },
     )
     return comment
+
+
+def get_proposal_review_ai_review_row(review: ProposalReview) -> Review | None:
+    """The ``Review`` row (score, assessed flag) of the AI review comment."""
+    comment = get_proposal_review_ai_expert_comment(review)
+    if comment is None:
+        return None
+    comment_ct = ContentType.objects.get_for_model(RhCommentModel)
+    return Review.objects.filter(content_type=comment_ct, object_id=comment.id).first()
+
+
+def assess_proposal_review(review: ProposalReview) -> Review | None:
+    """
+    Mark the AI review as assessed so it counts in ranking and averages.
+
+    Updates the row directly, outside the tip and award signals, so no
+    key-insights re-run is queued.
+    """
+    # Imported here: feed views import serializers that import this module.
+    from feed.views.funding_cache_mixin import FundingCacheMixin
+
+    row = get_proposal_review_ai_review_row(review)
+    if row is None:
+        return None
+    if not row.is_assessed:
+        Review.objects.filter(pk=row.pk).update(is_assessed=True)
+        row.is_assessed = True
+        FundingCacheMixin.invalidate_funding_feed_cache()
+    return row

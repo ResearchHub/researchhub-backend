@@ -7,13 +7,21 @@ from rest_framework.test import APITestCase
 
 from ai_peer_review.constants import CATEGORY_KEYS
 from ai_peer_review.models import ProposalReview, RFPSummary, Status
+from ai_peer_review.services.proposal_review_comment_service import (
+    upsert_proposal_review_comment,
+)
 from purchase.models import Grant, GrantApplication
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
 )
-from user.tests.helpers import create_random_authenticated_user
+from review.models import Review
+from user.related_models.user_model import AI_EXPERT_EMAIL, User
+from user.tests.helpers import (
+    create_hub_editor,
+    create_random_authenticated_user,
+)
 
 
 @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
@@ -258,3 +266,119 @@ class GrantExecutiveSummaryAPITests(APITestCase):
         rs = RFPSummary.objects.get(grant=self.grant)
         self.assertIn("Compared proposals", rs.executive_comparison_summary)
         self.assertEqual(rs.status, Status.COMPLETED)
+
+
+@override_settings(CELERY_TASK_ALWAYS_EAGER=True)
+class ProposalReviewAssessAPITests(APITestCase):
+    def setUp(self):
+        User.objects.create(
+            email=AI_EXPERT_EMAIL,
+            first_name="AI",
+            last_name="Expert",
+            is_official_account=True,
+        )
+        self.moderator = create_random_authenticated_user(
+            "assess_moderator", moderator=True
+        )
+        self.owner = create_random_authenticated_user("assess_owner")
+        self.hub_editor, self.hub = create_hub_editor("assess_editor", "Assess Hub")
+        self.other_editor, _ = create_hub_editor("assess_other", "Other Hub")
+        self.prop_post = create_post(
+            created_by=self.owner,
+            document_type=PREREGISTRATION,
+            title="Proposal to assess",
+        )
+        self.prop_post.unified_document.hubs.add(self.hub)
+        self.review = ProposalReview.objects.create(
+            created_by=self.moderator,
+            unified_document=self.prop_post.unified_document,
+            status=Status.COMPLETED,
+            overall_score_numeric=4,
+            result_data={"overall_summary": "Solid."},
+        )
+        self.comment = upsert_proposal_review_comment(self.review)
+        self.url = f"/api/ai_peer_review/proposal-review/{self.review.id}/assess/"
+
+    def _row(self):
+        return Review.objects.get(object_id=self.comment.id)
+
+    def test_detail_exposes_is_assessed(self):
+        # Arrange
+        self.client.force_authenticate(self.moderator)
+
+        # Act
+        r = self.client.get(f"/api/ai_peer_review/proposal-review/{self.review.id}/")
+
+        # Assert
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertIs(r.data["is_assessed"], False)
+
+    @patch(
+        "feed.views.funding_cache_mixin.FundingCacheMixin.invalidate_funding_feed_cache"
+    )
+    def test_hub_editor_of_proposal_hub_can_assess(self, _mock_invalidate):
+        # Arrange
+        self.client.force_authenticate(self.hub_editor)
+
+        # Act
+        r = self.client.post(self.url, {}, format="json")
+
+        # Assert
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertIs(r.data["is_assessed"], True)
+        self.assertTrue(self._row().is_assessed)
+
+    @patch(
+        "feed.views.funding_cache_mixin.FundingCacheMixin.invalidate_funding_feed_cache"
+    )
+    def test_moderator_can_assess(self, _mock_invalidate):
+        # Arrange
+        self.client.force_authenticate(self.moderator)
+
+        # Act
+        r = self.client.post(self.url, {}, format="json")
+
+        # Assert
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertTrue(self._row().is_assessed)
+
+    def test_editor_of_other_hub_is_forbidden(self):
+        # Arrange
+        self.client.force_authenticate(self.other_editor)
+
+        # Act
+        r = self.client.post(self.url, {}, format="json")
+
+        # Assert
+        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(self._row().is_assessed)
+
+    def test_regular_user_is_forbidden(self):
+        # Arrange
+        self.client.force_authenticate(self.owner)
+
+        # Act
+        r = self.client.post(self.url, {}, format="json")
+
+        # Assert
+        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(self._row().is_assessed)
+
+    def test_anonymous_is_rejected(self):
+        # Act
+        r = self.client.post(self.url, {}, format="json")
+
+        # Assert
+        self.assertIn(r.status_code, (401, 403))
+
+    def test_missing_review_returns_404(self):
+        # Arrange
+        self.client.force_authenticate(self.moderator)
+
+        # Act
+        r = self.client.post(
+            "/api/ai_peer_review/proposal-review/999999/assess/", {}, format="json"
+        )
+
+        # Assert
+        self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)

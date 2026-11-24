@@ -17,7 +17,11 @@ from ai_peer_review.serializers import (
     RFPSummarySerializer,
     build_proposal_comparison_row,
 )
+from ai_peer_review.services.proposal_review_comment_service import (
+    assess_proposal_review,
+)
 from ai_peer_review.services.proposal_review_service import validate_grant_application
+from ai_peer_review.services.report_access import user_can_edit_proposal_review
 from ai_peer_review.services.rfp_summary_service import run_executive_comparison
 from ai_peer_review.tasks import process_proposal_review_task, process_rfp_summary_task
 from purchase.models import Grant, GrantApplication
@@ -162,6 +166,36 @@ class ProposalReviewDetailView(APIView):
         except ProposalReview.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         self.check_object_permissions(request, review)
+        return Response(ProposalReviewSerializer(review).data)
+
+
+class ProposalReviewAssessView(APIView):
+    """
+    POST /api/ai_peer_review/proposal-review/<review_id>/assess/
+
+    Marks the AI review as assessed ("All clear"), so it counts in ranking
+    and averages. Hub editors of the proposal's hubs and moderators only.
+    """
+
+    permission_classes = _EDITOR_PERMS
+
+    def post(self, request, review_id):
+        try:
+            review = ProposalReview.objects.select_related("unified_document").get(
+                pk=review_id
+            )
+        except ProposalReview.DoesNotExist:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not user_can_edit_proposal_review(request.user, review):
+            return Response(
+                {"detail": "Only editors of this proposal's hubs can assess it."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if assess_proposal_review(review) is None:
+            return Response(
+                {"detail": "The AI review has no comment yet."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(ProposalReviewSerializer(review).data)
 
 

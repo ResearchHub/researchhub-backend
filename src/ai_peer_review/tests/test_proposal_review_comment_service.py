@@ -1,9 +1,17 @@
+from unittest.mock import patch
+
 from django.test import TestCase
 
 from ai_peer_review.models import ProposalReview, Status
 from ai_peer_review.services.proposal_review_comment_service import (
+    assess_proposal_review,
+    get_proposal_review_ai_review_row,
     proposal_review_to_tiptap_content,
     upsert_proposal_review_comment,
+)
+from feed.services.proposal_ranking_service import (
+    ProposalRankingService,
+    assessed_review_queryset,
 )
 from researchhub_comment.constants.rh_comment_content_types import TIPTAP
 from researchhub_comment.constants.rh_comment_thread_types import COMMUNITY_REVIEW
@@ -176,7 +184,7 @@ class ProposalReviewCommentServiceTests(TestCase):
         )
         review_row = Review.objects.get(object_id=comment.id)
         self.assertEqual(review_row.score, 2.0)
-        self.assertTrue(review_row.is_assessed)
+        self.assertFalse(review_row.is_assessed)
 
     def test_upsert_proposal_review_comment_updates_existing_comment(self):
         original = upsert_proposal_review_comment(self.review)
@@ -208,4 +216,57 @@ class ProposalReviewCommentServiceTests(TestCase):
         self.assertIn("Very strong overall package.", updated.plain_text)
         review_row = Review.objects.get(object_id=updated.id)
         self.assertEqual(review_row.score, 5.0)
+        self.assertFalse(review_row.is_assessed)
+
+    def test_rerun_keeps_assessed_flag(self):
+        # Arrange
+        comment = upsert_proposal_review_comment(self.review)
+        Review.objects.filter(object_id=comment.id).update(is_assessed=True)
+        self.review.overall_score_numeric = 4
+        self.review.save(update_fields=["overall_score_numeric"])
+
+        # Act
+        upsert_proposal_review_comment(self.review)
+
+        # Assert
+        review_row = Review.objects.get(object_id=comment.id)
         self.assertTrue(review_row.is_assessed)
+        self.assertEqual(review_row.score, 4.0)
+
+    def test_new_ai_review_does_not_count_in_ranking(self):
+        # Act
+        comment = upsert_proposal_review_comment(self.review)
+
+        # Assert
+        rows = list(Review.objects.filter(object_id=comment.id))
+        self.assertEqual(ProposalRankingService.review_score(rows), 0.0)
+        self.assertFalse(
+            assessed_review_queryset().filter(object_id=comment.id).exists()
+        )
+
+    @patch(
+        "feed.views.funding_cache_mixin.FundingCacheMixin.invalidate_funding_feed_cache"
+    )
+    def test_assess_marks_row_and_invalidates_feed_cache(self, mock_invalidate):
+        # Arrange
+        comment = upsert_proposal_review_comment(self.review)
+        mock_invalidate.reset_mock()
+
+        # Act
+        row = assess_proposal_review(self.review)
+
+        # Assert
+        self.assertTrue(row.is_assessed)
+        self.assertTrue(Review.objects.get(object_id=comment.id).is_assessed)
+        self.assertTrue(
+            assessed_review_queryset().filter(object_id=comment.id).exists()
+        )
+        mock_invalidate.assert_called_once()
+
+    def test_assess_without_comment_returns_none(self):
+        # Act
+        row = assess_proposal_review(self.review)
+
+        # Assert
+        self.assertIsNone(row)
+        self.assertIsNone(get_proposal_review_ai_review_row(self.review))

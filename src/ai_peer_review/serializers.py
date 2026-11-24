@@ -13,6 +13,9 @@ from ai_peer_review.models import (
     RFPSummary,
     Status,
 )
+from ai_peer_review.services.proposal_review_comment_service import (
+    get_proposal_review_ai_review_row,
+)
 from ai_peer_review.services.proposal_review_scoring import category_scores
 
 
@@ -58,6 +61,7 @@ class ProposalReviewCreateSerializer(serializers.Serializer):
 class ProposalReviewSerializer(serializers.ModelSerializer):
     editorial_feedback = serializers.SerializerMethodField()
     key_insight = serializers.SerializerMethodField()
+    is_assessed = serializers.SerializerMethodField()
 
     class Meta:
         model = ProposalReview
@@ -80,8 +84,17 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
             "updated_date",
             "editorial_feedback",
             "key_insight",
+            "is_assessed",
         ]
         read_only_fields = fields
+
+    def get_is_assessed(self, obj):
+        """
+        Whether the AI review counts (its ``Review`` row is assessed).
+        ``None`` when the review has no comment yet.
+        """
+        row = get_proposal_review_ai_review_row(obj)
+        return None if row is None else row.is_assessed
 
     def get_editorial_feedback(self, obj):
         try:
