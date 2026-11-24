@@ -18,6 +18,10 @@ from review.serializers.review_serializer import DynamicReviewSerializer
 from user.serializers import DynamicUserSerializer
 from utils.http import get_user_from_request
 
+# Nested replies recurse once per level; this keeps a pathological chain from
+# exhausting the stack while sitting far beyond any real thread.
+MAX_REPLY_DEPTH = 100
+
 
 class RhCommentSerializer(GenericReactionSerializer):
     class Meta:
@@ -121,6 +125,10 @@ class DynamicRhCommentSerializer(
         _filter_fields = _context_fields.get("_filter_fields", {})
         _select_related_fields = _context_fields.get("_select_related_fields", [])
         _prefetch_related_fields = _context_fields.get("_prefetch_related_fields", [])
+        depth = context.get("rhc_dcs_get_children_depth", 1)
+
+        if depth >= MAX_REPLY_DEPTH:
+            return []
 
         if view:
             qs = view.filter_queryset(comment.children)
@@ -132,7 +140,7 @@ class DynamicRhCommentSerializer(
                 *_prefetch_related_fields
             ),
             many=True,
-            context=context,
+            context={**context, "rhc_dcs_get_children_depth": depth + 1},
             **_context_fields,
         )
         return serializer.data
