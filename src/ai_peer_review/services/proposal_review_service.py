@@ -169,10 +169,15 @@ def _run_proposal_review(review_id: int) -> None:
             )
         else:
 
-            def _enqueue_key_insights(ud_id=review.unified_document_id):
+            def _enqueue_key_insights(
+                ud_id=review.unified_document_id, review_id=review.id
+            ):
                 from ai_peer_review.tasks import auto_run_proposal_key_insights_for_ud
 
-                auto_run_proposal_key_insights_for_ud.delay(ud_id, force=True)
+                # Editors hear about this run once its key insights are ready.
+                auto_run_proposal_key_insights_for_ud.delay(
+                    ud_id, force=True, notify_review_id=review_id
+                )
 
             transaction.on_commit(_enqueue_key_insights)
         FundingCacheMixin.invalidate_funding_feed_cache()

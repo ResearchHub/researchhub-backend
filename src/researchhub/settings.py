@@ -178,6 +178,10 @@ CORS_ALLOWED_ORIGIN_REGEXES = [
 
 HEALTH_CHECK_TOKEN = os.environ.get("HEALTH_CHECK_TOKEN", keys.HEALTH_CHECK_TOKEN)
 
+# Incoming webhook for the editors' Slack channel (AI review ready notices).
+# Unset locally and on staging: nothing is posted.
+SLACK_EDITORS_WEBHOOK_URL = os.environ.get("SLACK_EDITORS_WEBHOOK_URL", "")
+
 # Application definition
 
 INSTALLED_APPS = [

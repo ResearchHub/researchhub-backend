@@ -2,6 +2,7 @@ import logging
 
 from ai_peer_review.models import ProposalReview, Status
 from ai_peer_review.services.auto_run_guards import AutoRunGuardsService
+from ai_peer_review.services.editor_notice_service import AIReviewReadyNoticeService
 from ai_peer_review.services.proposal_key_insights_service import (
     ProposalKeyInsightsService,
 )
@@ -100,18 +101,25 @@ def auto_run_proposal_review_for_grant_application(
 
 @app.task
 def auto_run_proposal_key_insights_for_ud(
-    unified_document_id: int, force: bool = False
+    unified_document_id: int,
+    force: bool = False,
+    notify_review_id: int | None = None,
 ) -> None:
     """
     Enqueue guarded key-insights runs for every completed proposal review on this
     document.
+
+    ``notify_review_id`` is the review whose run just finished: editors are told
+    once its key insights are ready. Re-runs after tips and awards pass none.
     """
     reviews = ProposalReview.objects.filter(
         unified_document_id=unified_document_id,
         status=Status.COMPLETED,
     ).values_list("id", flat=True)
     for rid in reviews:
-        guarded_run_proposal_key_insights.delay(rid, force)
+        guarded_run_proposal_key_insights.delay(
+            rid, force, notify_editors=(rid == notify_review_id)
+        )
 
 
 @app.task
@@ -142,7 +150,9 @@ def guarded_run_proposal_review(review_id: int, force: bool = False) -> None:
 
 
 @app.task
-def guarded_run_proposal_key_insights(review_id: int, force: bool = False) -> None:
+def guarded_run_proposal_key_insights(
+    review_id: int, force: bool = False, notify_editors: bool = False
+) -> None:
     try:
         review = ProposalReview.objects.select_related("unified_document", "grant").get(
             pk=review_id
@@ -163,8 +173,15 @@ def guarded_run_proposal_key_insights(review_id: int, force: bool = False) -> No
         return
 
     try:
-        ProposalKeyInsightsService().run(review_id, force=force)
+        key_insight = ProposalKeyInsightsService().run(review_id, force=force)
     except Exception:
         logger.exception(
             "guarded_run_proposal_key_insights failed review=%s", review_id
         )
+        return
+
+    if notify_editors and key_insight.status == Status.COMPLETED:
+        try:
+            AIReviewReadyNoticeService().send(review_id)
+        except Exception:
+            logger.exception("AI review ready notice failed review=%s", review_id)

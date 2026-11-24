@@ -50,6 +50,7 @@ class Notification(models.Model):
     GRANT_DECLINED = "GRANT_DECLINED"
     GRANT_APPLICATION_SUBMITTED = "GRANT_APPLICATION_SUBMITTED"
     PROPOSAL_PEER_REVIEW = "PROPOSAL_PEER_REVIEW"
+    AI_REVIEW_READY = "AI_REVIEW_READY"
     CONTENT_APPROVED = "CONTENT_APPROVED"
     CONTENT_DECLINED = "CONTENT_DECLINED"
 
@@ -84,6 +85,7 @@ class Notification(models.Model):
         (GRANT_DECLINED, GRANT_DECLINED),
         (GRANT_APPLICATION_SUBMITTED, GRANT_APPLICATION_SUBMITTED),
         (PROPOSAL_PEER_REVIEW, PROPOSAL_PEER_REVIEW),
+        (AI_REVIEW_READY, AI_REVIEW_READY),
         (CONTENT_APPROVED, CONTENT_APPROVED),
         (CONTENT_DECLINED, CONTENT_DECLINED),
     )
@@ -506,6 +508,22 @@ class Notification(models.Model):
                     " left a peer review on a proposal to your funding opportunity: "
                 ),
             },
+            {
+                "type": "link",
+                "value": doc_title,
+                "link": base_url,
+                "extra": '["link"]',
+            },
+            {"type": "text", "value": "."},
+        ], base_url
+
+    def _format_ai_review_ready(self) -> tuple[list, str | None]:
+        document = self.unified_document.get_document()
+        doc_title = self._truncate_title(document.title)
+        base_url = self._create_frontend_doc_link()
+
+        return [
+            {"type": "text", "value": "AI review and key insights are ready: "},
             {
                 "type": "link",
                 "value": doc_title,
