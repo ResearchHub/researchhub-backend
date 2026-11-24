@@ -99,7 +99,9 @@ class ProposalReviewCreateView(APIView):
             if review.status == Status.COMPLETED:
                 return Response(
                     {
-                        **ProposalReviewSerializer(review).data,
+                        **ProposalReviewSerializer(
+                            review, context={"request": request}
+                        ).data,
                         "already_exists": True,
                     },
                     status=status.HTTP_200_OK,
@@ -109,7 +111,7 @@ class ProposalReviewCreateView(APIView):
                 Status.PROCESSING,
             ):
                 return Response(
-                    ProposalReviewSerializer(review).data,
+                    ProposalReviewSerializer(review, context={"request": request}).data,
                     status=status.HTTP_202_ACCEPTED,
                 )
             if review.status == Status.FAILED:
@@ -132,7 +134,7 @@ class ProposalReviewCreateView(APIView):
                 )
         process_proposal_review_task.delay(review.id)
         return Response(
-            ProposalReviewSerializer(review).data,
+            ProposalReviewSerializer(review, context={"request": request}).data,
             status=status.HTTP_202_ACCEPTED,
         )
 
@@ -149,7 +151,7 @@ class ProposalReviewDetailView(APIView):
             review = (
                 ProposalReview.objects.select_related("grant", "key_insight")
                 .prefetch_related(
-                    "key_insight__items",
+                    "key_insight__items__checks",
                     Prefetch(
                         "unified_document",
                         queryset=ResearchhubUnifiedDocument.objects.select_related(
@@ -162,7 +164,9 @@ class ProposalReviewDetailView(APIView):
         except ProposalReview.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         self.check_object_permissions(request, review)
-        return Response(ProposalReviewSerializer(review).data)
+        return Response(
+            ProposalReviewSerializer(review, context={"request": request}).data
+        )
 
 
 class ProposalReviewByGrantView(APIView):

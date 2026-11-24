@@ -7,16 +7,30 @@ from ai_peer_review.models import (
     EditorialFeedback,
     EditorialFeedbackCategory,
     ExpertDimensionScore,
+    KeyInsightCheck,
+    KeyInsightItemState,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
     RFPSummary,
     Status,
 )
+from ai_peer_review.services.key_insight_review_service import suggested_outcome
 from ai_peer_review.services.proposal_review_scoring import category_scores
+from ai_peer_review.services.report_access import is_editor_or_moderator
+
+
+class KeyInsightCheckSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = KeyInsightCheck
+        fields = ["id", "item_id", "comment_id", "user_id", "verdict", "note"]
+        read_only_fields = fields
 
 
 class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
+    checks = serializers.SerializerMethodField()
+    suggested_outcome = serializers.SerializerMethodField()
+
     class Meta:
         model = ProposalKeyInsightItem
         fields = [
@@ -24,15 +38,48 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
             "item_type",
             "label",
             "description",
+            "section",
             "order",
+            "state",
+            "source",
+            "source_comment_id",
+            "reviewer_question",
+            "bounty_id",
+            "checks",
+            "suggested_outcome",
+            "decided_by_id",
+            "decided_at",
             "created_date",
             "updated_date",
         ]
         read_only_fields = fields
 
+    def get_checks(self, obj):
+        return [
+            {
+                "comment_id": c.comment_id,
+                "user_id": c.user_id,
+                "verdict": c.verdict,
+                "note": c.note,
+            }
+            for c in obj.checks.all()
+        ]
+
+    def get_suggested_outcome(self, obj):
+        return suggested_outcome(obj.checks.all())
+
+
+def _can_see_removed_key_insights(context) -> bool:
+    """Removed items are shown to editors and moderators only."""
+    if "show_removed_key_insights" in context:
+        return bool(context["show_removed_key_insights"])
+    request = context.get("request")
+    user = getattr(request, "user", None)
+    return bool(user is not None and is_editor_or_moderator(user))
+
 
 class ProposalKeyInsightSerializer(serializers.ModelSerializer):
-    items = ProposalKeyInsightItemSerializer(many=True, read_only=True)
+    items = serializers.SerializerMethodField()
 
     class Meta:
         model = ProposalKeyInsight
@@ -48,6 +95,14 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
             "items",
         ]
         read_only_fields = fields
+
+    def get_items(self, obj):
+        items = list(obj.items.all())
+        if not _can_see_removed_key_insights(self.context):
+            items = [i for i in items if i.state != KeyInsightItemState.REMOVED]
+        return ProposalKeyInsightItemSerializer(
+            items, many=True, context=self.context
+        ).data
 
 
 class ProposalReviewCreateSerializer(serializers.Serializer):
@@ -95,7 +150,12 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
             ki = obj.key_insight
         except ObjectDoesNotExist:
             return None
-        return ProposalKeyInsightSerializer(ki).data
+        context = dict(self.context)
+        if "show_removed_key_insights" not in context:
+            context["show_removed_key_insights"] = _can_see_removed_key_insights(
+                context
+            )
+        return ProposalKeyInsightSerializer(ki, context=context).data
 
 
 class RFPSummarySerializer(serializers.ModelSerializer):

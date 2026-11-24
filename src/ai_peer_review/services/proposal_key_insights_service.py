@@ -7,6 +7,8 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 
 from ai_peer_review.models import (
+    KeyInsightItemSource,
+    KeyInsightItemState,
     KeyInsightItemType,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
@@ -58,6 +60,15 @@ class ProposalKeyInsightsService:
     def _get_rhf_endorsed_human_reviews(
         unified_document: ResearchhubUnifiedDocument,
     ) -> str:
+        text, _comment_ids = ProposalKeyInsightsService._get_human_review_blocks(
+            unified_document
+        )
+        return text
+
+    @staticmethod
+    def _get_human_review_blocks(
+        unified_document: ResearchhubUnifiedDocument,
+    ) -> tuple[str, list[int]]:
         """
         Top-level community reviews on the proposal post whose Review row is
         marked assessed. Excludes the AI review user since
@@ -65,7 +76,7 @@ class ProposalKeyInsightsService:
         """
         post = unified_document.posts.first()
         if not post:
-            return ""
+            return "", []
 
         post_ct = ContentType.objects.get_for_model(post)
         ai_user = User.objects.get_ai_expert_account()
@@ -83,7 +94,9 @@ class ProposalKeyInsightsService:
         qs = qs.distinct().order_by("created_date", "id")
 
         blocks: list[str] = []
+        comment_ids: list[int] = []
         for idx, comment in enumerate(qs, start=1):
+            comment_ids.append(comment.id)
             rev = comment.reviews.first()
             if rev is not None and rev.score is not None:
                 header = f"Reviewer {idx} (score {rev.score:g}/5):"
@@ -97,28 +110,51 @@ class ProposalKeyInsightsService:
         out = "\n\n".join(blocks).strip()
         cap = ProposalKeyInsightsService._MAX_HUMAN_REVIEWS_TOTAL
         if len(out) > cap:
-            return out[:cap] + "\n[TRUNCATED FOR LENGTH]"
-        return out
+            return out[:cap] + "\n[TRUNCATED FOR LENGTH]", comment_ids
+        return out, comment_ids
 
     @staticmethod
-    def _row_list(raw: object, limit: int = 5) -> list[dict[str, str]]:
-        out: list[dict[str, str]] = []
+    def _optional_text(row: dict, key: str, limit: int) -> str | None:
+        value = row.get(key)
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        return value[:limit] or None
+
+    @staticmethod
+    def _row_list(raw: object, limit: int = 5) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
         if not isinstance(raw, list):
             return out
         for row in raw[:limit]:
             if not isinstance(row, dict):
                 continue
-            label = (row.get("label") or "").strip()
+            label = (row.get("label") or "").strip()[:200]
             desc = (row.get("description") or "").strip()
             if not label:
                 continue
-            out.append({"label": label, "description": desc})
+            source_review = row.get("source_review")
+            if isinstance(source_review, bool) or not isinstance(source_review, int):
+                source_review = None
+            out.append(
+                {
+                    "label": label,
+                    "description": desc,
+                    "section": ProposalKeyInsightsService._optional_text(
+                        row, "section", 128
+                    ),
+                    "reviewer_question": ProposalKeyInsightsService._optional_text(
+                        row, "reviewer_question", 1000
+                    ),
+                    "source_review": source_review,
+                }
+            )
         return out
 
     @staticmethod
     def _parse_strengths_weaknesses(
         data: dict[str, Any],
-    ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         return (
             ProposalKeyInsightsService._row_list(data.get("strengths")),
             ProposalKeyInsightsService._row_list(data.get("weaknesses")),
@@ -127,31 +163,59 @@ class ProposalKeyInsightsService:
     @staticmethod
     def _build_items(
         key_insight: ProposalKeyInsight,
-        strengths: Sequence[dict[str, str]],
-        weaknesses: Sequence[dict[str, str]],
+        strengths: Sequence[dict[str, Any]],
+        weaknesses: Sequence[dict[str, Any]],
+        *,
+        review_comment_ids: Sequence[int] = (),
+        order_start: dict[str, int] | None = None,
     ) -> list[ProposalKeyInsightItem]:
+        """
+        New ``clear`` items from the model output. ``source_review`` (the
+        1-based reviewer number in the prompt) marks items taken from a human
+        review; ``order_start`` places them after items kept from earlier runs.
+        """
+        order_start = order_start or {}
         out: list[ProposalKeyInsightItem] = []
-        for i, row in enumerate(strengths):
-            out.append(
-                ProposalKeyInsightItem(
-                    key_insight=key_insight,
-                    item_type=KeyInsightItemType.STRENGTH,
-                    label=row.get("label") or "",
-                    description=row.get("description") or "",
-                    order=i,
+        for item_type, rows in (
+            (KeyInsightItemType.STRENGTH, strengths),
+            (KeyInsightItemType.WEAKNESS, weaknesses),
+        ):
+            start = order_start.get(item_type, 0)
+            for i, row in enumerate(rows):
+                source_comment_id = None
+                n = row.get("source_review")
+                if n is not None and 1 <= n <= len(review_comment_ids):
+                    source_comment_id = review_comment_ids[n - 1]
+                out.append(
+                    ProposalKeyInsightItem(
+                        key_insight=key_insight,
+                        item_type=item_type,
+                        label=row.get("label") or "",
+                        description=row.get("description") or "",
+                        section=row.get("section"),
+                        reviewer_question=row.get("reviewer_question"),
+                        source=(
+                            KeyInsightItemSource.REVIEW
+                            if source_comment_id
+                            else KeyInsightItemSource.AI
+                        ),
+                        source_comment_id=source_comment_id,
+                        order=start + i,
+                    )
                 )
-            )
-        for i, row in enumerate(weaknesses):
-            out.append(
-                ProposalKeyInsightItem(
-                    key_insight=key_insight,
-                    item_type=KeyInsightItemType.WEAKNESS,
-                    label=row.get("label") or "",
-                    description=row.get("description") or "",
-                    order=i,
-                )
-            )
         return out
+
+    @staticmethod
+    def _kept_items(key_insight: ProposalKeyInsight) -> list[ProposalKeyInsightItem]:
+        """Items a re-run keeps: everything an editor or a bounty touched."""
+        return list(key_insight.items.exclude(state=KeyInsightItemState.CLEAR))
+
+    @staticmethod
+    def _kept_items_prompt_text(kept: Sequence[ProposalKeyInsightItem]) -> str:
+        return "\n".join(
+            f"- {item.item_type} ({item.state}): {item.label} - {item.description}"
+            for item in kept
+        )
 
     def run(self, review_id: int, *, force: bool = False) -> ProposalKeyInsight:
         """
@@ -207,13 +271,17 @@ class ProposalKeyInsightsService:
             if review.grant_id and review.grant is not None:
                 rfp_context = review.grant.get_llm_context_text()
             ai_summary = self._get_ai_peer_review_comment_plain_text(review)
-            human = self._get_rhf_endorsed_human_reviews(review.unified_document)
+            human, review_comment_ids = self._get_human_review_blocks(
+                review.unified_document
+            )
+            kept = self._kept_items(key_insight)
             system = get_proposal_key_insights_system_prompt()
             user = build_proposal_key_insights_user_prompt(
                 proposal_text,
                 rfp_context=rfp_context,
                 ai_review_summary=ai_summary,
                 human_reviews_text=human,
+                kept_insights_text=self._kept_items_prompt_text(kept),
             )
             raw = llm.invoke(
                 system,
@@ -244,8 +312,21 @@ class ProposalKeyInsightsService:
                         "updated_date",
                     ]
                 )
-                key_insight.items.all().delete()
-                items = self._build_items(key_insight, strengths, weaknesses)
+                # Keep what editors marked, bounties reviewed or awards
+                # decided; replace only the untouched ("clear") items.
+                key_insight.items.filter(state=KeyInsightItemState.CLEAR).delete()
+                order_start: dict[str, int] = {}
+                for item in key_insight.items.all():
+                    order_start[item.item_type] = max(
+                        order_start.get(item.item_type, 0), item.order + 1
+                    )
+                items = self._build_items(
+                    key_insight,
+                    strengths,
+                    weaknesses,
+                    review_comment_ids=review_comment_ids,
+                    order_start=order_start,
+                )
                 if items:
                     ProposalKeyInsightItem.objects.bulk_create(items)
 

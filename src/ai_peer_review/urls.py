@@ -1,6 +1,10 @@
 from django.urls import path
 
 from ai_peer_review.views.editorial_feedback_views import EditorialFeedbackUpsertView
+from ai_peer_review.views.key_insight_views import (
+    KeyInsightChecksView,
+    KeyInsightItemView,
+)
 from ai_peer_review.views.proposal_review_views import (
     GrantExecutiveSummaryView,
     ProposalReviewByGrantView,
@@ -22,4 +26,6 @@ urlpatterns = [
         GrantExecutiveSummaryView.as_view(),
     ),
     path("rfp/<int:grant_id>/", RFPSummaryView.as_view()),
+    path("key-insight-items/<int:item_id>/", KeyInsightItemView.as_view()),
+    path("key-insight-checks/", KeyInsightChecksView.as_view()),
 ]

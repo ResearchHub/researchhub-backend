@@ -14,6 +14,7 @@ from rest_framework.permissions import (
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 
+from ai_peer_review.services.key_insight_review_service import KeyInsightReviewService
 from analytics.amplitude import track_event
 from discussion.permissions import EditorCensorDiscussion
 from discussion.views import ReactionViewActionMixin
@@ -395,6 +396,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
         user = request.user
         amount = data.pop("amount", 0)
         expiration_date = data.pop("expiration_date", None)
+        key_insight_item_ids = data.pop("key_insight_item_ids", None)
         item_content_type = RhCommentModel.__name__.lower()
 
         data.pop("target_hub_ids", None)
@@ -429,6 +431,8 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                 item_object_id,
                 rh_fee=rh_fee,
             )
+            # Raises ValidationError (rolling the bounty back) for bad ids.
+            KeyInsightReviewService().link_items_to_bounty(bounty, key_insight_item_ids)
             unified_document = bounty.unified_document
             unified_document.update_filter(SORT_DISCUSSED)
             create_contribution.apply_async(

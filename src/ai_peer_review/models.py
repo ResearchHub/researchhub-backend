@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
@@ -244,8 +245,55 @@ class ProposalKeyInsight(DefaultModel):
         return f"ProposalKeyInsight review={self.proposal_review_id} ({self.status})"
 
 
+class KeyInsightItemState(models.TextChoices):
+    """
+    Editor and review state of a key insight.
+
+    ``clear`` items are trusted as written. Editors mark items
+    ``needs_review`` (or ``removed``); a review bounty moves them to
+    ``in_review``; the award decides ``confirmed`` or ``not_confirmed``.
+    """
+
+    CLEAR = "clear", "clear"
+    NEEDS_REVIEW = "needs_review", "needs_review"
+    IN_REVIEW = "in_review", "in_review"
+    CONFIRMED = "confirmed", "confirmed"
+    NOT_CONFIRMED = "not_confirmed", "not_confirmed"
+    REMOVED = "removed", "removed"
+
+
+class KeyInsightItemSource(models.TextChoices):
+    AI = "ai", "ai"
+    REVIEW = "review", "review"
+
+
+class KeyInsightVerdict(models.TextChoices):
+    AGREE = "agree", "agree"
+    PARTLY = "partly", "partly"
+    DISAGREE = "disagree", "disagree"
+
+
 class ProposalKeyInsightItem(DefaultModel):
     """Single strength or weakness line under a ProposalKeyInsight."""
+
+    # States an editor may set with PATCH.
+    EDITOR_STATES = (
+        KeyInsightItemState.CLEAR,
+        KeyInsightItemState.NEEDS_REVIEW,
+        KeyInsightItemState.REMOVED,
+    )
+    # States that are final or owned by a bounty; editors cannot change them.
+    LOCKED_STATES = (
+        KeyInsightItemState.IN_REVIEW,
+        KeyInsightItemState.CONFIRMED,
+        KeyInsightItemState.NOT_CONFIRMED,
+    )
+    # States still waiting on a human; the AI review is not assessed while any
+    # item is in one of them.
+    OPEN_STATES = (
+        KeyInsightItemState.NEEDS_REVIEW,
+        KeyInsightItemState.IN_REVIEW,
+    )
 
     key_insight = models.ForeignKey(
         ProposalKeyInsight,
@@ -259,6 +307,41 @@ class ProposalKeyInsightItem(DefaultModel):
     label = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
     order = models.PositiveSmallIntegerField(default=0)
+    section = models.CharField(max_length=128, null=True, blank=True)
+    reviewer_question = models.TextField(null=True, blank=True)
+    state = models.CharField(
+        max_length=16,
+        choices=KeyInsightItemState.choices,
+        default=KeyInsightItemState.CLEAR,
+        db_index=True,
+    )
+    source = models.CharField(
+        max_length=16,
+        choices=KeyInsightItemSource.choices,
+        default=KeyInsightItemSource.AI,
+    )
+    source_comment = models.ForeignKey(
+        "researchhub_comment.RhCommentModel",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    bounty = models.ForeignKey(
+        "reputation.Bounty",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="key_insight_items",
+    )
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "ai_peer_review_proposal_key_insight_item"
@@ -266,3 +349,38 @@ class ProposalKeyInsightItem(DefaultModel):
 
     def __str__(self):
         return f"ProposalKeyInsightItem {self.item_type} {self.label!r}"
+
+
+class KeyInsightCheck(DefaultModel):
+    """A reviewer's verdict on one key insight, given with their review."""
+
+    item = models.ForeignKey(
+        ProposalKeyInsightItem,
+        on_delete=models.CASCADE,
+        related_name="checks",
+    )
+    comment = models.ForeignKey(
+        "researchhub_comment.RhCommentModel",
+        on_delete=models.CASCADE,
+        related_name="key_insight_checks",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="key_insight_checks",
+    )
+    verdict = models.CharField(max_length=16, choices=KeyInsightVerdict.choices)
+    note = models.TextField(blank=True, default="")
+
+    class Meta:
+        db_table = "ai_peer_review_key_insight_check"
+        ordering = ["created_date", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["item", "comment"],
+                name="ai_peer_review_key_insight_check_item_comment_uniq",
+            )
+        ]
+
+    def __str__(self):
+        return f"KeyInsightCheck item={self.item_id} {self.verdict}"

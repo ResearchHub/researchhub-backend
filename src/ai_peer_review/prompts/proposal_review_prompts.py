@@ -26,10 +26,11 @@ def build_proposal_key_insights_user_prompt(
     rfp_context: str | None = None,
     ai_review_summary: str = "",
     human_reviews_text: str = "",
+    kept_insights_text: str = "",
 ) -> str:
     """
     User message for the key-insights pass: proposal, RFP, AI review
-    summary, and human review text.
+    summary, human review text, and insights kept from earlier runs.
     """
     rfp = ""
     if rfp_context and rfp_context.strip():
@@ -52,7 +53,13 @@ def build_proposal_key_insights_user_prompt(
     text = (proposal_text or "").strip()
     if len(text) > 120000:
         text = text[:120000] + _TRUNCATED_FOR_LENGTH_SUFFIX
-    return f"PROPOSAL TEXT:\n{text}{rfp}{ai}{human}"
+    kept = ""
+    if kept_insights_text and kept_insights_text.strip():
+        kept = (
+            "\n\nKEPT INSIGHTS (already shown to readers; do not repeat them):\n"
+            f"{kept_insights_text.strip()[:8000]}\n"
+        )
+    return f"PROPOSAL TEXT:\n{text}{rfp}{ai}{human}{kept}"
 
 
 def get_openai_web_context_system_prompt() -> str:

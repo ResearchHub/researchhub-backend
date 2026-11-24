@@ -26,6 +26,7 @@ from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from ai_peer_review.services.key_insight_review_service import KeyInsightReviewService
 from analytics.amplitude import track_event
 from analytics.tasks import track_revenue_event
 from hub.models import Hub
@@ -460,7 +461,19 @@ class BountyViewSet(viewsets.ModelViewSet):
         ],
     )
     def approve_bounty(self, request, pk=None):
+        # Body: the list of solutions (as before), or an object with
+        # "solutions" and optional "key_insight_outcomes".
         data = request.data
+        raw_outcomes = None
+        if isinstance(data, dict):
+            raw_outcomes = data.get("key_insight_outcomes")
+            data = data.get("solutions")
+        if not isinstance(data, list):
+            return Response(
+                {"detail": "Send a list of solutions."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        key_insights = KeyInsightReviewService()
         with transaction.atomic():
             bounty = self.get_object()
             if bounty.parent_id is not None:
@@ -468,6 +481,9 @@ class BountyViewSet(viewsets.ModelViewSet):
                     {"error": "Please approve parent bounty"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            key_insight_outcomes = key_insights.parse_award_outcomes(
+                bounty, raw_outcomes
+            )
 
             escrow = Escrow.objects.select_for_update().get(pk=bounty.escrow_id)
 
@@ -612,6 +628,8 @@ class BountyViewSet(viewsets.ModelViewSet):
                     ]  # Wrapped list
                 )
                 processed_solutions.append(bounty_solution)
+
+            key_insights.apply_award_outcomes(key_insight_outcomes, request.user)
 
             # Check if bounty should be closed (escrow fully depleted)
             # After all payouts, check the remaining escrow amount

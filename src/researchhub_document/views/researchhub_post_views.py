@@ -332,7 +332,7 @@ class ResearchhubPostViewSet(
                         .prefetch_related(
                             "unified_document__"
                             "ai_peer_review_editorial_feedback__categories",
-                            "key_insight__items",
+                            "key_insight__items__checks",
                         ),
                     ),
                 )

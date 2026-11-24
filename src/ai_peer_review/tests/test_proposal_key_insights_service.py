@@ -6,11 +6,16 @@ from django.test import TestCase
 from rest_framework.renderers import JSONRenderer
 
 from ai_peer_review.models import (
+    KeyInsightItemSource,
+    KeyInsightItemState,
     KeyInsightItemType,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
     Status,
+)
+from ai_peer_review.prompts.proposal_review_prompts import (
+    build_proposal_key_insights_user_prompt,
 )
 from ai_peer_review.serializers import ProposalReviewSerializer
 from ai_peer_review.services.proposal_key_insights_service import (
@@ -206,6 +211,121 @@ class RunProposalKeyInsightsServiceTests(TestCase):
             ).count(),
             3,
         )
+
+    def test_rerun_keeps_items_that_are_not_clear(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
+        # Arrange
+        self._mock_llm(mock_bedrock, _CANNED_JSON)
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+        weak = ki.items.get(label="Weak X")
+        weak.state = KeyInsightItemState.CONFIRMED
+        weak.save()
+        removed = ki.items.get(label="Strong B")
+        removed.state = KeyInsightItemState.REMOVED
+        removed.save()
+        v2 = json.dumps(
+            {
+                "tldr": "Again. Two. Three.",
+                "strengths": [{"label": "New strength", "description": "D"}],
+                "weaknesses": [{"label": "New weakness", "description": "D"}],
+            }
+        )
+        self._mock_llm(mock_bedrock, v2)
+
+        # Act
+        ProposalKeyInsightsService().run(self.review.id, force=True)
+
+        # Assert
+        labels = set(ki.items.values_list("label", flat=True))
+        self.assertEqual(labels, {"Weak X", "Strong B", "New strength", "New weakness"})
+        new_weak = ki.items.get(label="New weakness")
+        self.assertGreater(new_weak.order, weak.order)
+        user_prompt = mock_bedrock.return_value.invoke.call_args[0][1]
+        self.assertIn("KEPT INSIGHTS", user_prompt)
+        self.assertIn("Weak X", user_prompt)
+        self.assertIn("Strong B", user_prompt)
+
+    def test_parses_section_question_and_review_source(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
+        # Arrange
+        reviewer = create_random_authenticated_user("ki_run_reviewer")
+        thread = RhCommentThreadModel.objects.create(
+            content_object=self.post, created_by=reviewer, updated_by=reviewer
+        )
+        comment = RhCommentModel.objects.create(
+            comment_content_json=_quill("Human point."),
+            thread=thread,
+            created_by=reviewer,
+            updated_by=reviewer,
+            comment_type=COMMUNITY_REVIEW,
+        )
+        Review.objects.create(
+            content_type=ContentType.objects.get_for_model(RhCommentModel),
+            object_id=comment.id,
+            unified_document=self.ud,
+            created_by=reviewer,
+            score=3.0,
+            is_assessed=True,
+        )
+        raw = json.dumps(
+            {
+                "tldr": "One. Two.",
+                "strengths": [],
+                "weaknesses": [
+                    {
+                        "label": "Reference test is not named",
+                        "description": "Accuracy has no named reference.",
+                        "section": "Methods",
+                        "reviewer_question": "Is the comparison test named?",
+                        "source_review": 1,
+                    },
+                    {
+                        "label": "Budget is thin",
+                        "description": "D",
+                        "section": None,
+                        "source_review": 7,
+                    },
+                ],
+            }
+        )
+        self._mock_llm(mock_bedrock, raw)
+
+        # Act
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+
+        # Assert
+        named = ki.items.get(label="Reference test is not named")
+        self.assertEqual(named.section, "Methods")
+        self.assertEqual(named.reviewer_question, "Is the comparison test named?")
+        self.assertEqual(named.source, KeyInsightItemSource.REVIEW)
+        self.assertEqual(named.source_comment_id, comment.id)
+        self.assertEqual(named.state, KeyInsightItemState.CLEAR)
+        budget = ki.items.get(label="Budget is thin")
+        self.assertIsNone(budget.section)
+        self.assertIsNone(budget.reviewer_question)
+        self.assertEqual(budget.source, KeyInsightItemSource.AI)
+        self.assertIsNone(budget.source_comment_id)
+
+
+class KeyInsightsUserPromptTests(TestCase):
+    def test_kept_insights_are_listed(self):
+        # Act
+        prompt = build_proposal_key_insights_user_prompt(
+            "Body", kept_insights_text="- weakness (confirmed): A - B"
+        )
+
+        # Assert
+        self.assertIn("KEPT INSIGHTS", prompt)
+        self.assertIn("weakness (confirmed): A - B", prompt)
+
+    def test_no_kept_section_when_empty(self):
+        # Act
+        prompt = build_proposal_key_insights_user_prompt("Body")
+
+        # Assert
+        self.assertNotIn("KEPT INSIGHTS", prompt)
 
 
 class ProposalKeyInsightSerializerTests(TestCase):
