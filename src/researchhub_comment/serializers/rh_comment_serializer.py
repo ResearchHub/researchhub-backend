@@ -126,8 +126,15 @@ class DynamicRhCommentSerializer(
         _select_related_fields = _context_fields.get("_select_related_fields", [])
         _prefetch_related_fields = _context_fields.get("_prefetch_related_fields", [])
         depth = context.get("rhc_dcs_get_children_depth", 1)
+        # A reply listed as its own page entry would repeat its subtree, which
+        # every ancestor on the page already nests.
+        is_listed_reply = (
+            depth == 1
+            and comment.parent_id is not None
+            and getattr(view, "action", None) == "list"
+        )
 
-        if depth >= MAX_REPLY_DEPTH:
+        if depth >= MAX_REPLY_DEPTH or is_listed_reply:
             return []
 
         if view:
