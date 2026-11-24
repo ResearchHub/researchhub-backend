@@ -1861,20 +1861,32 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(high), result_ids.index(low))
 
-    def test_best_sorting_orders_closed_by_amount_raised(self):
-        """Test best sorting: closed items sorted by amount raised, then date"""
-        old = self._create_fundraise_post(
-            "Old",
-            1000,
-            Fundraise.COMPLETED,
-            timezone.now() - timezone.timedelta(days=5),
+    def test_best_sorting_orders_closed_by_end_date(self):
+        """Test best sorting: closed items sorted by when they ended, not amount"""
+        # Arrange
+        now = timezone.now()
+        older_large = self._create_fundraise_post(
+            "Older large", 1000, Fundraise.COMPLETED, now - timezone.timedelta(days=5)
         )
-        new = self._create_fundraise_post("New", 100, Fundraise.COMPLETED)
+        recent_small = self._create_fundraise_post(
+            "Recent small", 100, Fundraise.COMPLETED, now - timezone.timedelta(days=10)
+        )
+        Fundraise.objects.filter(unified_document__posts__id=older_large).update(
+            end_date=now - timezone.timedelta(days=4),
+            updated_date=now - timezone.timedelta(days=3),
+        )
+        # Completed early yesterday; planned end date still in the future
+        Fundraise.objects.filter(unified_document__posts__id=recent_small).update(
+            end_date=now + timezone.timedelta(days=20),
+            updated_date=now - timezone.timedelta(days=1),
+        )
 
+        # Act
         response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
-        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
 
-        self.assertLess(result_ids.index(old), result_ids.index(new))
+        # Assert
+        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
+        self.assertLess(result_ids.index(recent_small), result_ids.index(older_large))
 
     def test_best_sorting_orders_shows_closed_after_open(self):
         """Test best sorting: all open items appear before closed items"""

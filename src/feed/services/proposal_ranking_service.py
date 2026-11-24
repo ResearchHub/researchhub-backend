@@ -6,6 +6,9 @@ tiers above it, so a funded proposal always stays above an unfunded one, no
 matter its reviews or upvotes.
 
 1. Fundraise open first, then everything else (closed, or no fundraise).
+
+Open proposals then sort by:
+
 2. Amount raised, highest first, in RSC: escrowed RSC (``amount_holding +
    amount_paid``) plus non-refunded USD contributions converted at the latest
    rate, the same total ``Fundraise.get_amount_raised(RSC)`` returns. USD gifts
@@ -16,23 +19,31 @@ matter its reviews or upvotes.
 4. Upvotes (the post's vote score), highest first.
 5. Newest first.
 
+Proposals without an open fundraise sort by when their fundraise ended, most
+recent first, then newest first. Amount, reviews and upvotes are ignored for
+them, so an old, large closed proposal does not sit above one that just ended.
+See ``fundraise_ended_at`` for how "ended" is measured.
+
 The same rule is applied in SQL (``funding_feed?ordering=best``) and in
 Python (applications nested in grant payloads).
 """
 
 from collections.abc import Iterable
+from datetime import datetime
 from decimal import Decimal
 
 from django.contrib.contenttypes.models import ContentType
 from django.db.models import (
     Avg,
     Case,
+    DateTimeField,
     DecimalField,
     Exists,
     ExpressionWrapper,
     F,
     FloatField,
     IntegerField,
+    Max,
     OuterRef,
     QuerySet,
     Subquery,
@@ -41,7 +52,7 @@ from django.db.models import (
     When,
     prefetch_related_objects,
 )
-from django.db.models.functions import Cast, Coalesce
+from django.db.models.functions import Cast, Coalesce, Least
 
 from purchase.related_models.fundraise_model import Fundraise
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
@@ -115,6 +126,27 @@ class ProposalRankingService:
             return STATUS_OPEN
         return STATUS_NOT_OPEN
 
+    @staticmethod
+    def fundraise_ended_at(fundraise: Fundraise) -> datetime | None:
+        """
+        When a fundraise that is no longer open stopped taking funds.
+
+        ``end_date`` is only the planned end: ``complete_fundraise`` and
+        ``close_fundraise`` change the status without touching it, so a
+        goal-met fundraise completed early keeps an end date in the future.
+        Both always save the fundraise, which stamps ``updated_date`` with the
+        completion/close time. The earlier of the two is therefore the honest
+        end: the close time when it closed early, the planned end date when it
+        ran out and was closed later. Matches SQL ``LEAST``, which skips NULLs.
+        """
+        dates = [d for d in (fundraise.end_date, fundraise.updated_date) if d]
+        return min(dates) if dates else None
+
+    def ended_at(self, post, fundraises: list[Fundraise]) -> datetime | None:
+        """Latest end across the post's fundraises, else the post's creation."""
+        ends = [d for d in map(self.fundraise_ended_at, fundraises) if d]
+        return max(ends) if ends else post.created_date
+
     def amount_raised(self, fundraises: Iterable[Fundraise]) -> Decimal:
         """Escrowed RSC plus USD contributions converted to RSC."""
         total = Decimal(0)
@@ -138,11 +170,23 @@ class ProposalRankingService:
     def sort_key(self, post, fundraises: list[Fundraise], reviews) -> tuple:
         """Ascending sort key; lower sorts first."""
         created = post.created_date.timestamp() if post.created_date else 0.0
+        is_open = any(self.status_bucket(f) == STATUS_OPEN for f in fundraises)
+        if is_open:
+            return (
+                STATUS_OPEN,
+                0.0,
+                -self.amount_raised(fundraises),
+                -self.review_score(reviews),
+                -(post.score or 0),
+                -created,
+            )
+        ended = self.ended_at(post, fundraises)
         return (
-            self.status_bucket(fundraises[0] if fundraises else None),
-            -self.amount_raised(fundraises),
-            -self.review_score(reviews),
-            -(post.score or 0),
+            STATUS_NOT_OPEN,
+            -ended.timestamp() if ended else 0.0,
+            Decimal(0),
+            0.0,
+            0,
             -created,
         )
 
@@ -209,6 +253,14 @@ class ProposalRankingService:
             amount_raised = ExpressionWrapper(
                 amount_raised + usd_in_rsc, output_field=_AMOUNT_FIELD
             )
+        ended_at = (
+            Fundraise.objects.filter(
+                unified_document_id=OuterRef("unified_document_id")
+            )
+            .values("unified_document_id")
+            .annotate(ended=Max(Least("end_date", "updated_date")))
+            .values("ended")
+        )
         review_score = (
             assessed_review_queryset()
             .filter(unified_document_id=OuterRef("unified_document_id"))
@@ -217,23 +269,53 @@ class ProposalRankingService:
             .values("avg")
         )
 
-        return queryset.annotate(
-            ranking_status=Case(
-                When(has_open_fundraise, then=Value(STATUS_OPEN)),
-                default=Value(STATUS_NOT_OPEN),
-                output_field=IntegerField(),
-            ),
-            ranking_amount_raised=amount_raised,
-            ranking_review_score=Coalesce(
-                Subquery(review_score, output_field=FloatField()),
-                Value(0.0),
-                output_field=FloatField(),
-            ),
-            ranking_upvotes=Coalesce(F("score"), Value(0)),
-        ).order_by(
-            "ranking_status",
-            "-ranking_amount_raised",
-            "-ranking_review_score",
-            "-ranking_upvotes",
-            "-created_date",
+        # Amount, reviews and upvotes only rank open proposals; the rest rank
+        # by when they ended (NULL for open rows, so it never breaks their ties).
+        return (
+            queryset.annotate(
+                ranking_status=Case(
+                    When(has_open_fundraise, then=Value(STATUS_OPEN)),
+                    default=Value(STATUS_NOT_OPEN),
+                    output_field=IntegerField(),
+                ),
+            )
+            .annotate(
+                ranking_ended_at=Case(
+                    When(ranking_status=STATUS_OPEN, then=Value(None)),
+                    default=Coalesce(Subquery(ended_at), F("created_date")),
+                    output_field=DateTimeField(),
+                ),
+                ranking_amount_raised=Case(
+                    When(ranking_status=STATUS_OPEN, then=amount_raised),
+                    default=Value(0),
+                    output_field=_AMOUNT_FIELD,
+                ),
+                ranking_review_score=Case(
+                    When(
+                        ranking_status=STATUS_OPEN,
+                        then=Coalesce(
+                            Subquery(review_score, output_field=FloatField()),
+                            Value(0.0),
+                            output_field=FloatField(),
+                        ),
+                    ),
+                    default=Value(0.0),
+                    output_field=FloatField(),
+                ),
+                ranking_upvotes=Case(
+                    When(
+                        ranking_status=STATUS_OPEN, then=Coalesce(F("score"), Value(0))
+                    ),
+                    default=Value(0),
+                    output_field=IntegerField(),
+                ),
+            )
+            .order_by(
+                "ranking_status",
+                F("ranking_ended_at").desc(nulls_last=True),
+                "-ranking_amount_raised",
+                "-ranking_review_score",
+                "-ranking_upvotes",
+                "-created_date",
+            )
         )

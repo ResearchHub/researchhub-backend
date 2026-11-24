@@ -50,7 +50,14 @@ def _review(score, is_assessed=True, is_removed=False):
     return SimpleNamespace(score=score, is_assessed=is_assessed, is_removed=is_removed)
 
 
-def _fundraise(rsc=0, status=Fundraise.OPEN, usd_cents=(), refunded_cents=()):
+def _fundraise(
+    rsc=0,
+    status=Fundraise.OPEN,
+    usd_cents=(),
+    refunded_cents=(),
+    end_days_ago=-30,
+    updated_days_ago=0,
+):
     contributions = [
         SimpleNamespace(amount_cents=cents, is_refunded=False) for cents in usd_cents
     ] + [
@@ -61,12 +68,15 @@ def _fundraise(rsc=0, status=Fundraise.OPEN, usd_cents=(), refunded_cents=()):
         status=status,
         escrow=SimpleNamespace(amount_holding=Decimal(rsc), amount_paid=Decimal(0)),
         usd_contributions=_Related(contributions),
+        end_date=NOW - timedelta(days=end_days_ago),
+        updated_date=NOW - timedelta(days=updated_days_ago),
     )
 
 
 def _application(name, fundraise=None, reviews=(), score=0, created_days_ago=0):
+    fundraises = fundraise if isinstance(fundraise, list) else [fundraise]
     ud = SimpleNamespace(
-        fundraises=_Related([fundraise] if fundraise else []),
+        fundraises=_Related([f for f in fundraises if f]),
         reviews=_Related(reviews),
     )
     post = SimpleNamespace(
@@ -181,6 +191,87 @@ class ProposalRankingServiceTests(unittest.TestCase):
             ],
         )
 
+    def test_fundraise_ended_at_uses_close_time_when_completed_early(self):
+        # Arrange: goal met and completed 2 days ago, planned end still ahead
+        fundraise = _fundraise(
+            status=Fundraise.COMPLETED, end_days_ago=-20, updated_days_ago=2
+        )
+
+        # Act
+        ended = self.service.fundraise_ended_at(fundraise)
+
+        # Assert
+        self.assertEqual(ended, NOW - timedelta(days=2))
+
+    def test_fundraise_ended_at_uses_end_date_when_closed_after_it(self):
+        # Arrange: ran out 10 days ago, closed 3 days ago
+        fundraise = _fundraise(
+            status=Fundraise.CLOSED, end_days_ago=10, updated_days_ago=3
+        )
+
+        # Act
+        ended = self.service.fundraise_ended_at(fundraise)
+
+        # Assert
+        self.assertEqual(ended, NOW - timedelta(days=10))
+
+    @patch("feed.services.proposal_ranking_service.prefetch_related_objects")
+    def test_sort_grant_applications_orders_not_open_by_end_date(self, _prefetch):
+        # Arrange
+        applications = [
+            _application(
+                "old_large",
+                _fundraise(
+                    rsc=10_000,
+                    status=Fundraise.COMPLETED,
+                    end_days_ago=30,
+                    updated_days_ago=30,
+                ),
+                [_review(5)],
+                score=100,
+                created_days_ago=60,
+            ),
+            _application(
+                "recent_small",
+                _fundraise(
+                    rsc=10,
+                    status=Fundraise.COMPLETED,
+                    end_days_ago=-20,
+                    updated_days_ago=2,
+                ),
+                created_days_ago=40,
+            ),
+            _application(
+                "latest_of_two",
+                [
+                    _fundraise(
+                        status=Fundraise.CLOSED, end_days_ago=50, updated_days_ago=50
+                    ),
+                    _fundraise(
+                        status=Fundraise.CLOSED, end_days_ago=1, updated_days_ago=1
+                    ),
+                ],
+                created_days_ago=70,
+            ),
+            _application("no_fundraise", created_days_ago=5),
+            _application("open_small", _fundraise(rsc=1), created_days_ago=90),
+        ]
+
+        # Act
+        ordered = self.service.sort_grant_applications(applications)
+
+        # Assert: open first; then most recently ended, falling back to creation
+        self.assertEqual(
+            [a.name for a in ordered],
+            [
+                "open_small",
+                "latest_of_two",
+                "recent_small",
+                "no_fundraise",
+                "old_large",
+            ],
+        )
+
 
 class ProposalRankingEndpointTests(APITestCase):
     def setUp(self):
@@ -205,7 +296,23 @@ class ProposalRankingEndpointTests(APITestCase):
             end_date=datetime.now(UTC) + timedelta(days=30),
         )
 
-        self.closed = self._proposal("closed", rsc=1_000, status=Fundraise.COMPLETED)
+        now = datetime.now(UTC)
+        # Larger, but ended 10 days ago
+        self.closed = self._proposal(
+            "closed",
+            rsc=1_000,
+            status=Fundraise.COMPLETED,
+            end_date=now - timedelta(days=10),
+            updated_date=now - timedelta(days=9),
+        )
+        # Smaller, completed early yesterday; its planned end is still ahead
+        self.closed_recent = self._proposal(
+            "closed_recent",
+            rsc=10,
+            status=Fundraise.COMPLETED,
+            end_date=now + timedelta(days=20),
+            updated_date=now - timedelta(days=1),
+        )
         # $50 at 0.5 USD/RSC = 100 RSC, which beats 20 escrowed RSC
         self.usd_funded = self._proposal("usd_funded", usd_cents=5_000)
         self.rsc_funded = self._proposal("rsc_funded", rsc=20)
@@ -218,7 +325,8 @@ class ProposalRankingEndpointTests(APITestCase):
         self.unassessed = self._proposal("unassessed")
         self._review(self.unassessed, 5, is_assessed=False)
 
-        # open first; then raised; then review avg; then upvotes; then newest
+        # open first; then raised; then review avg; then upvotes; then newest;
+        # not-open last, most recently ended first
         self.expected = [
             self.usd_funded.id,
             self.rsc_funded.id,
@@ -226,13 +334,22 @@ class ProposalRankingEndpointTests(APITestCase):
             self.reviewed_two.id,
             self.upvoted.id,
             self.unassessed.id,
+            self.closed_recent.id,
             self.closed.id,
         ]
 
     def tearDown(self):
         cache.clear()
 
-    def _proposal(self, title, rsc=0, status=Fundraise.OPEN, usd_cents=0):
+    def _proposal(
+        self,
+        title,
+        rsc=0,
+        status=Fundraise.OPEN,
+        usd_cents=0,
+        end_date=None,
+        updated_date=None,
+    ):
         applicant = create_random_authenticated_user(f"ranking_{title}")
         post = create_post(
             created_by=applicant, document_type=PREREGISTRATION, title=title
@@ -252,6 +369,11 @@ class ProposalRankingEndpointTests(APITestCase):
             goal_currency=USD,
             status=status,
         )
+        if end_date or updated_date:
+            Fundraise.objects.filter(id=fundraise.id).update(
+                end_date=end_date or fundraise.end_date,
+                updated_date=updated_date or fundraise.updated_date,
+            )
         if usd_cents:
             UsdFundraiseContribution.objects.create(
                 user=applicant, fundraise=fundraise, amount_cents=usd_cents
