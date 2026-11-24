@@ -168,6 +168,12 @@ router.register(
 
 router.register(r"fundraise", purchase.views.FundraiseViewSet, basename="fundraise")
 
+router.register(
+    r"daf_grant_pledge",
+    purchase.views.DafGrantPledgeViewSet,
+    basename="daf_grant_pledge",
+)
+
 router.register(r"funder", purchase.views.FunderViewSet, basename="funder")
 
 router.register(
