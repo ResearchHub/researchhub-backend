@@ -57,6 +57,7 @@ class UsdFundraiseContribution(DefaultModel):
     class Status(models.TextChoices):
         SUBMITTED = "SUBMITTED", "SUBMITTED"
         CANCELLED = "CANCELLED", "CANCELLED"
+        RETURNED_TO_POOL = "RETURNED_TO_POOL", "RETURNED_TO_POOL"
 
     user = models.ForeignKey(
         "user.User",

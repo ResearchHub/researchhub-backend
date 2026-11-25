@@ -357,6 +357,11 @@ class DistributeDafTests(FundingPoolDafTestBase):
         self.assertEqual(pool.daf_distributed_cents(), 0)
         self.assertEqual(pool.daf_holding_cents(), 5000)
         self.assertEqual(pool.daf_raised_cents(), 5000)
+        allocation = UsdFundraiseContribution.objects.allocations().get()
+        self.assertTrue(allocation.is_refunded)
+        self.assertEqual(
+            allocation.status, UsdFundraiseContribution.Status.RETURNED_TO_POOL
+        )
 
     def test_daf_only_proposal_completes(self):
         # Arrange

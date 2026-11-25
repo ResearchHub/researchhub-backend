@@ -889,10 +889,17 @@ class FundraiseService:
         """
         Mark all USD contributions as refunded/cancelled.
         Actual refunds are handled externally via Endaoment.
+
+        Allocations from a funding pool go back to the pool, not to the donor,
+        so they get RETURNED_TO_POOL and must not be refunded through Endaoment.
         """
         for usd_contribution in fundraise.usd_contributions.filter(is_refunded=False):
             usd_contribution.is_refunded = True
-            usd_contribution.status = UsdFundraiseContribution.Status.CANCELLED
+            usd_contribution.status = (
+                UsdFundraiseContribution.Status.RETURNED_TO_POOL
+                if usd_contribution.source_contribution_id
+                else UsdFundraiseContribution.Status.CANCELLED
+            )
             usd_contribution.save(update_fields=["is_refunded", "status"])
 
         return True
