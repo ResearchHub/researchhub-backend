@@ -1,0 +1,691 @@
+"""People search over OpenAlex for the assistant chat: ``find_people``.
+
+Given expertise described in plain words, the tool returns a ranked list of
+researchers, each backed by the OpenAlex works of theirs that matched. Every
+name, institution, metric and paper comes from OpenAlex; the model only
+supplies the description, so it can select and summarize people but never
+invent one.
+
+How one call works:
+
+1. Search OpenAlex works for the description. Semantic (embedding) search and
+   keyword search over titles and abstracts run in parallel, and their
+   rankings are fused by reciprocal rank fusion, as ``search_works`` does.
+   Keyword search runs on the model's short ``keywords`` when it gives them,
+   because OpenAlex requires every word and a long description matches nothing.
+2. Credit each author of each matched work (see ``_rank_people``), group the
+   credit by author, and rank.
+3. Look up only the top N authors, in one batched ``/authors`` request per
+   ``_AUTHOR_BATCH`` ids, for their current institution and metrics.
+
+A failed search or lookup is reported in ``notes`` and the call returns what
+it has; it fails only when no search succeeded.
+"""
+
+import json
+import logging
+import math
+import re
+import threading
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+
+import requests
+
+from research_ai.services.agent import Tool, Toolset
+from utils.openalex import OpenAlex, normalize_openalex_id, work_venue
+
+logger = logging.getLogger(__name__)
+
+FIND_PEOPLE = "find_people"
+
+DEFAULT_PEOPLE = 25
+MAX_PEOPLE = 100
+_DEFAULT_MAX_CALLS = 3  # per-turn ceiling on find_people calls
+_MAX_DESCRIPTION_CHARS = 2000  # OpenAlex caps a semantic query here
+_MAX_KEYWORD_CHARS = 300  # keyword search ANDs its terms; a long query finds nothing
+_SEMANTIC_WORKS = 50  # OpenAlex returns at most 50 semantic results in total
+_MIN_KEYWORD_WORKS = 50
+_MAX_KEYWORD_WORKS = 200  # OpenAlex's largest page
+_AUTHOR_BATCH = 100  # ids per /authors request (OpenAlex ORs up to 100 values)
+# Two searches plus the author batches for MAX_PEOPLE.
+_MAX_REQUESTS_PER_CALL = 2 + math.ceil(MAX_PEOPLE / _AUTHOR_BATCH)
+_RRF_K = 60  # reciprocal rank fusion damping (the standard constant)
+
+# Authorship credit (see ``_rank_people``).
+_LEAD_CREDIT = 1.0  # first, last or corresponding author
+_MIDDLE_CREDIT = 0.25
+_CONSORTIUM_AUTHORS = 20  # at or above: middle authors get no credit
+
+_WORKS_PER_PERSON = 3  # matched works listed per person; the total is reported
+_MAX_TITLE_CHARS = 200
+_MAX_VENUE_CHARS = 120
+# Well under the toolset's 128 KiB backstop; past it, works per person shrink.
+_RESULT_BYTE_BUDGET = 96 * 1024
+
+# Research outputs a person can be credited for; drops letters, errata,
+# paratext, datasets, conference abstracts and the like.
+_WORK_TYPES = "article|review|preprint|book-chapter|dissertation"
+_WORK_FIELDS = "id,doi,display_name,publication_year,type,primary_location,authorships"
+_AUTHOR_FIELDS = (
+    "id,display_name,orcid,works_count,cited_by_count,summary_stats,"
+    "last_known_institutions"
+)
+# Characters with a meaning inside an OpenAlex filter value.
+_FILTER_SYNTAX = re.compile(r"[,|:]")
+
+_INPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "description": {
+            "type": "string",
+            "description": "The expertise wanted, in plain words: the topic, "
+            "methods, systems or organisms, as a paper abstract would put "
+            "them. Leave out names, places, seniority and other "
+            "requirements; filter the returned people on those yourself.",
+        },
+        "keywords": {
+            "type": "string",
+            "description": "Three to eight words naming the core topic or "
+            "method, as a paper's title would. A paper matches only if it "
+            "has every word, so keep this short and leave out anything "
+            "optional. Give it whenever the description runs past a few "
+            "words; without it the description itself is used.",
+        },
+        "year_from": {
+            "type": "integer",
+            "description": "Optional earliest publication year of the "
+            "matching papers, inclusive. Set it to find people active in the "
+            "area recently.",
+        },
+        "max_people": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MAX_PEOPLE,
+            "description": f"How many people to return (default "
+            f"{DEFAULT_PEOPLE}, at most {MAX_PEOPLE}).",
+        },
+    },
+    "required": ["description"],
+}
+
+
+@dataclass
+class _Match:
+    """One matched work credited to one author."""
+
+    work: dict
+    position: str
+    corresponding: bool
+    credit: float
+    rank: int  # the work's place in the fused ranking
+    contribution: float  # what this work added to the person's score
+
+
+@dataclass
+class _Candidate:
+    author_id: str
+    name: str
+    orcid: str | None
+    institution: str | None
+    country: str | None
+    institution_year: int = 0
+    score: float = 0.0
+    matches: list[_Match] = field(default_factory=list)
+    titles: set[str] = field(default_factory=set)
+    merged_ids: list[str] = field(default_factory=list)
+    # Institution and co-author ids on the matched works, to tell whether two
+    # same-named profiles are one person (see ``_merge_split_profiles``).
+    institution_ids: set[str] = field(default_factory=set)
+    coauthor_ids: set[str] = field(default_factory=set)
+
+    @property
+    def lead_matches(self) -> int:
+        return sum(1 for match in self.matches if match.credit >= _LEAD_CREDIT)
+
+    @property
+    def best_rank(self) -> int:
+        return min(match.rank for match in self.matches)
+
+
+def _norm_title(title: str) -> str:
+    kept = [ch if ch.isalnum() else " " for ch in title.lower()]
+    return " ".join("".join(kept).split())
+
+
+def _bare_orcid(value: object) -> str | None:
+    text = str(value or "").strip().rstrip("/")
+    return text.rsplit("/", 1)[-1].upper() if text else None
+
+
+def _year(value: object) -> int | None:
+    try:
+        year = int(value)
+    except TypeError, ValueError:
+        return None
+    return year if 1000 <= year <= 9999 else None
+
+
+def _bounded(value: object, *, default: int, maximum: int) -> int:
+    try:
+        number = int(value)
+    except TypeError, ValueError:
+        return default
+    return max(1, min(number, maximum))
+
+
+def _clip(text: object, limit: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _fuse(rankings: list[list[dict]]) -> list[tuple[float, dict]]:
+    """Reciprocal rank fusion of work rankings, best first.
+
+    A work's score is the sum of ``1 / (k + rank)`` over the rankings it
+    appears in, so agreement between keyword and semantic search wins. Ties
+    keep first-seen order (semantic before keyword), so the result is
+    deterministic.
+    """
+    scores: dict[str, float] = {}
+    works: dict[str, dict] = {}
+    for ranking in rankings:
+        for rank, work in enumerate(ranking, start=1):
+            key = normalize_openalex_id(work.get("id")).upper()
+            if not key:
+                continue
+            scores[key] = scores.get(key, 0.0) + 1.0 / (_RRF_K + rank)
+            works.setdefault(key, work)
+    order = sorted(scores, key=lambda key: -scores[key])
+    return [(scores[key], works[key]) for key in order]
+
+
+def _credit(position: str, corresponding: bool, author_count: int) -> float:
+    if position in ("first", "last") or corresponding:
+        return _LEAD_CREDIT
+    if author_count >= _CONSORTIUM_AUTHORS:
+        return 0.0
+    return _MIDDLE_CREDIT
+
+
+def _note_affiliation(candidate: _Candidate, authorship: dict, year: int | None):
+    """Keep the affiliation of the person's most recent matched work.
+
+    Only a fallback: the returned institution is OpenAlex's last known one
+    for the author, when the author lookup succeeds.
+    """
+    institution = next((i for i in authorship.get("institutions") or [] if i), None)
+    if institution is None:
+        return
+    if candidate.institution is not None and (year or 0) <= candidate.institution_year:
+        return
+    candidate.institution = institution.get("display_name")
+    candidate.country = institution.get("country_code")
+    candidate.institution_year = year or 0
+
+
+def _rank_people(fused: list[tuple[float, dict]]) -> list[_Candidate]:
+    """Every credited author of the fused works, best first.
+
+    Scoring, in plain words:
+
+    - Each matched work has a relevance: its fused rank score divided by the
+      best work's, so the top work is 1.0 and the 50th of one list about 0.3.
+    - Each author of a work earns ``relevance x credit``. Credit is 1.0 for a
+      first, last or corresponding author and 0.25 for a middle author. On a
+      work with ``_CONSORTIUM_AUTHORS`` or more authors a middle author earns
+      nothing, so a consortium paper adds at most its few lead authors.
+    - A person's score is the sum over their matched works, so several
+      matching papers beat one of similar rank. A second record of the same
+      paper (a preprint and its published version share a title) counts once.
+    - People are one OpenAlex author id; two ids carrying the same ORCID are
+      merged into the first one seen, and so are the split profiles that
+      ``_merge_split_profiles`` recognises by name.
+    - Ties break on more lead-author matches, then the better best-ranked
+      work, then the author id, so the order is deterministic.
+    """
+    if not fused:
+        return []
+    top = fused[0][0]
+    candidates: dict[str, _Candidate] = {}
+    by_orcid: dict[str, str] = {}
+    for rank, (score, work) in enumerate(fused, start=1):
+        title = str(work.get("display_name") or "").strip()
+        if not title:
+            continue
+        relevance = score / top
+        authorships = [a for a in work.get("authorships") or [] if isinstance(a, dict)]
+        credited_here: set[str] = set()
+        for authorship in authorships:
+            author = authorship.get("author") or {}
+            author_id = normalize_openalex_id(author.get("id")).upper()
+            if not author_id:
+                continue
+            orcid = _bare_orcid(author.get("orcid"))
+            author_id = by_orcid.get(orcid, author_id) if orcid else author_id
+            position = str(authorship.get("author_position") or "middle")
+            corresponding = bool(authorship.get("is_corresponding"))
+            credit = _credit(position, corresponding, len(authorships))
+            if credit <= 0 or author_id in credited_here:
+                continue
+            candidate = candidates.get(author_id)
+            if candidate is None:
+                candidate = candidates[author_id] = _Candidate(
+                    author_id=author_id,
+                    name=str(author.get("display_name") or "").strip(),
+                    orcid=orcid,
+                    institution=None,
+                    country=None,
+                )
+            if orcid:
+                by_orcid.setdefault(orcid, author_id)
+            key = _norm_title(title)
+            if key in candidate.titles:
+                continue
+            candidate.titles.add(key)
+            credited_here.add(author_id)
+            _note_affiliation(
+                candidate, authorship, _year(work.get("publication_year"))
+            )
+            candidate.institution_ids.update(
+                normalize_openalex_id(i.get("id")).upper()
+                for i in authorship.get("institutions") or []
+                if i and i.get("id")
+            )
+            candidate.coauthor_ids.update(
+                normalize_openalex_id((other.get("author") or {}).get("id")).upper()
+                for other in authorships
+                if other is not authorship and (other.get("author") or {}).get("id")
+            )
+            contribution = relevance * credit
+            candidate.score += contribution
+            candidate.matches.append(
+                _Match(work, position, corresponding, credit, rank, contribution)
+            )
+    return _ordered(_merge_split_profiles(_ordered(candidates.values())))
+
+
+def _ordered(candidates) -> list[_Candidate]:
+    return sorted(
+        candidates,
+        key=lambda c: (-c.score, -c.lead_matches, c.best_rank, c.author_id),
+    )
+
+
+def _name_parts(name: str) -> tuple[str, list[tuple[str, str | None]]] | None:
+    """``(surname, [(initial, given name or None), ...])`` for a display name.
+
+    Accents and punctuation are dropped. An upper-case token of up to three
+    letters ("RC") is read as initials. None when the name has no given part.
+    """
+    ascii_name = (
+        unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    )
+    tokens = re.sub(r"[^A-Za-z\s]", " ", ascii_name).split()
+    if len(tokens) < 2:
+        return None
+    given: list[tuple[str, str | None]] = []
+    for token in tokens[:-1]:
+        if len(token) == 1 or (token.isupper() and len(token) <= 3):
+            given.extend((letter.lower(), None) for letter in token)
+        else:
+            given.append((token[0].lower(), token.lower()))
+    return tokens[-1].lower(), given
+
+
+def _same_name(a: str, b: str) -> bool:
+    """Whether two display names can be the same person's.
+
+    The surnames match, one name's initials start the other's ("R. Clay
+    Reid", "RC Reid", "R Reid"), and given names spelled out in both agree
+    ("Yang Wang" and "Yan Wang" never match).
+    """
+    parts_a, parts_b = _name_parts(a), _name_parts(b)
+    if parts_a is None or parts_b is None or parts_a[0] != parts_b[0]:
+        return False
+    given_a, given_b = parts_a[1], parts_b[1]
+    for (initial_a, full_a), (initial_b, full_b) in zip(given_a, given_b):
+        if initial_a != initial_b:
+            return False
+        if full_a and full_b and full_a != full_b:
+            return False
+    return True
+
+
+def _linked(a: _Candidate, b: _Candidate) -> bool:
+    return bool(
+        a.institution_ids & b.institution_ids or a.coauthor_ids & b.coauthor_ids
+    )
+
+
+def _merge_split_profiles(ranked: list[_Candidate]) -> list[_Candidate]:
+    """Fold OpenAlex split profiles of one person into their best-ranked one.
+
+    OpenAlex sometimes files one person's papers under several author ids
+    ("R. Clay Reid", "RC Reid"). Two ids are taken as one person when their
+    names match (``_same_name``), their matched works share an institution or
+    a co-author, and they do not carry different ORCIDs. A matching name
+    alone is not enough: "Chilin Li" and "C. Y. Li" in one field are often two
+    people. The kept person lists the folded ids in ``merged_ids`` and takes
+    their matched works, so the evidence stays.
+    """
+    kept: list[_Candidate] = []
+    by_surname: dict[str, list[_Candidate]] = {}
+    for candidate in ranked:
+        parts = _name_parts(candidate.name)
+        peers = by_surname.setdefault(parts[0], []) if parts else []
+        target = next(
+            (
+                peer
+                for peer in peers
+                if _same_name(peer.name, candidate.name)
+                and _linked(peer, candidate)
+                and not (
+                    peer.orcid and candidate.orcid and peer.orcid != candidate.orcid
+                )
+            ),
+            None,
+        )
+        if target is None:
+            kept.append(candidate)
+            if parts:
+                peers.append(candidate)
+            continue
+        target.merged_ids.append(candidate.author_id)
+        target.orcid = target.orcid or candidate.orcid
+        target.institution_ids |= candidate.institution_ids
+        target.coauthor_ids |= candidate.coauthor_ids
+        for match in candidate.matches:
+            key = _norm_title(str(match.work.get("display_name") or ""))
+            if key not in target.titles:
+                target.titles.add(key)
+                target.matches.append(match)
+                target.score += match.contribution
+    return kept
+
+
+def _work_view(match: _Match) -> dict:
+    work = match.work
+    view = {
+        "title": _clip(work.get("display_name"), _MAX_TITLE_CHARS),
+        "year": work.get("publication_year"),
+        "venue": _clip(work_venue(work), _MAX_VENUE_CHARS),
+        "url": str(work.get("doi") or work.get("id") or ""),
+        "author_position": match.position,
+        "author_count": len(work.get("authorships") or []),
+    }
+    if match.corresponding:
+        view["corresponding"] = True
+    return view
+
+
+def _person_view(candidate: _Candidate, record: dict | None, rank: int) -> dict:
+    """One returned person: OpenAlex's author record over the matched works'."""
+    record = record or {}
+    institutions = [i for i in record.get("last_known_institutions") or [] if i]
+    if institutions:
+        institution = institutions[0].get("display_name")
+        country = institutions[0].get("country_code")
+    else:
+        institution, country = candidate.institution, candidate.country
+    stats = record.get("summary_stats") or {}
+    # Strongest evidence first: the works that added most to the score.
+    matches = sorted(candidate.matches, key=lambda m: (-m.contribution, m.rank))
+    return {
+        "rank": rank,
+        "openalex_id": candidate.author_id,
+        "openalex_url": f"https://openalex.org/{candidate.author_id}",
+        "name": str(record.get("display_name") or candidate.name),
+        "institution": institution,
+        "country": country,
+        "orcid": _bare_orcid(record.get("orcid")) or candidate.orcid,
+        "h_index": stats.get("h_index"),
+        "works_count": record.get("works_count"),
+        "cited_by_count": record.get("cited_by_count"),
+        "score": round(candidate.score, 3),
+        **(
+            {"merged_openalex_ids": candidate.merged_ids}
+            if candidate.merged_ids
+            else {}
+        ),
+        "matched_works_count": len(candidate.matches),
+        "matched_works": [_work_view(match) for match in matches[:_WORKS_PER_PERSON]],
+    }
+
+
+def _size(result: dict) -> int:
+    return len(json.dumps(result).encode("utf-8"))
+
+
+def _fit(result: dict) -> dict:
+    """List fewer works per person until the result fits the byte budget.
+
+    ``matched_works_count`` still says how many matched, so nothing is hidden
+    from the model, only abbreviated.
+    """
+    keep = _WORKS_PER_PERSON
+    while keep > 1 and _size(result) > _RESULT_BYTE_BUDGET:
+        keep -= 1
+        for person in result["people"]:
+            person["matched_works"] = person["matched_works"][:keep]
+    return result
+
+
+class PeopleSearchToolset:
+    """The ``find_people`` tool over an injected OpenAlex client.
+
+    Args:
+        oa_client: OpenAlex client; defaults to a real one. Injected so tests
+            mock it.
+        max_calls: Per-turn ceiling on calls; a toolset lives for one turn.
+    """
+
+    def __init__(
+        self,
+        *,
+        oa_client: OpenAlex | None = None,
+        max_calls: int = _DEFAULT_MAX_CALLS,
+    ):
+        self._oa = oa_client or OpenAlex()
+        self.max_calls = max_calls
+        self._calls_used = 0
+
+    def build_tools(self) -> list[Tool]:
+        return [
+            Tool(
+                name=FIND_PEOPLE,
+                description=(
+                    "Find researchers with a given expertise, for a recruiting "
+                    "or collaboration brief. Describe the expertise in plain "
+                    "words; the tool searches OpenAlex for matching papers, "
+                    "groups them by author, and returns people ranked by how "
+                    "much of the matching work they led (first, last or "
+                    "corresponding authorship counts most). Each person comes "
+                    "with their OpenAlex id, name, current institution and "
+                    "country, ORCID, h-index, works and citation counts, and "
+                    "the matching papers that put them on the list. These "
+                    "records are ground truth from OpenAlex: present people "
+                    "only from these results, and never change or add a "
+                    "name, institution, metric or paper. Institutions are "
+                    "OpenAlex's last known ones and can be out of date. "
+                    f"Returns {DEFAULT_PEOPLE} people by default, up to "
+                    f"{MAX_PEOPLE}. Limited to {self.max_calls} calls per "
+                    "turn; use get_author or get_author_works to look closer "
+                    "at one person."
+                ),
+                input_schema=_INPUT_SCHEMA,
+                handler=self.find_people,
+            )
+        ]
+
+    def as_toolset(self) -> Toolset:
+        return Toolset(self.build_tools())
+
+    def find_people(self, args: dict) -> dict:
+        args = args or {}
+        description = " ".join(str(args.get("description") or "").split())
+        if not description:
+            return {"error": "description is required"}
+        if self._calls_used >= self.max_calls:
+            return {
+                "error": (
+                    f"People search budget exhausted ({self.max_calls} calls "
+                    "this turn). Work from the people already found."
+                )
+            }
+        self._calls_used += 1
+        count = _bounded(
+            args.get("max_people"), default=DEFAULT_PEOPLE, maximum=MAX_PEOPLE
+        )
+        year_from = _year(args.get("year_from"))
+        call = _Call(self._oa)
+
+        filters = {"type": _WORK_TYPES}
+        if year_from:
+            filters["publication_year"] = f">{year_from - 1}"
+        # Keyword search needs every word in a paper, so a long description
+        # matches nothing; the model's own short keywords are used when given.
+        keywords = str(args.get("keywords") or "").strip() or description
+        keyword_query = _FILTER_SYNTAX.sub(" ", keywords)[:_MAX_KEYWORD_CHARS]
+        keyword_query = " ".join(keyword_query.split())
+        keyword_works = min(_MAX_KEYWORD_WORKS, max(_MIN_KEYWORD_WORKS, 2 * count))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            semantic = pool.submit(
+                call.works,
+                "semantic search",
+                {
+                    "search.semantic": description[:_MAX_DESCRIPTION_CHARS],
+                    "filter": _filter_param(filters),
+                    "per-page": _SEMANTIC_WORKS,
+                },
+            )
+            keyword = pool.submit(
+                call.works,
+                "keyword search",
+                {
+                    "filter": _filter_param(
+                        {**filters, "title_and_abstract.search": keyword_query}
+                    ),
+                    "per-page": keyword_works,
+                },
+            )
+            rankings = [semantic.result(), keyword.result()]
+        if all(ranking is None for ranking in rankings):
+            return {
+                "error": "OpenAlex search failed; try again shortly.",
+                "notes": call.notes,
+            }
+
+        if rankings[0] and rankings[1] == []:
+            call.notes.append(
+                "Keyword search matched no papers, so these people come from "
+                "semantic search alone (at most "
+                f"{_SEMANTIC_WORKS} papers). Pass shorter keywords to widen it."
+            )
+        fused = _fuse([ranking for ranking in rankings if ranking])
+        ranked = _rank_people(fused)
+        chosen = ranked[:count]
+        records = call.authors([candidate.author_id for candidate in chosen])
+        people = [
+            _person_view(candidate, records.get(candidate.author_id), rank)
+            for rank, candidate in enumerate(chosen, start=1)
+        ]
+        result = {
+            "description": description,
+            "people": people,
+            "works_matched": len(fused),
+            "people_found": len(ranked),
+        }
+        if year_from:
+            result["year_from"] = year_from
+        if call.notes:
+            result["notes"] = call.notes
+        if not people:
+            result.setdefault("notes", []).append(
+                "No matching papers with credited authors; describe the "
+                "expertise differently or drop the year limit."
+            )
+        logger.info(
+            "find_people: %d works, %d people, %d returned, %d OpenAlex requests",
+            len(fused),
+            len(ranked),
+            len(people),
+            call.requests,
+        )
+        return _fit(result)
+
+
+def _filter_param(filters: dict) -> str:
+    return ",".join(f"{key}:{value}" for key, value in filters.items())
+
+
+class _Call:
+    """The OpenAlex requests of one ``find_people`` call, bounded and noted.
+
+    Failed requests become ``notes`` instead of exceptions; only request and
+    response-decoding failures are absorbed, anything else is a bug and
+    propagates (the ``Toolset`` turns it into an error result).
+    """
+
+    def __init__(self, client: OpenAlex):
+        self._client = client
+        self._lock = threading.Lock()  # requests run on pool threads
+        self.requests = 0
+        self.notes: list[str] = []
+
+    def _get(self, what: str, path: str, params: dict) -> dict | None:
+        with self._lock:
+            if self.requests >= _MAX_REQUESTS_PER_CALL:
+                self.notes.append(f"OpenAlex {what} skipped: request limit reached.")
+                return None
+            self.requests += 1
+        try:
+            response = self._client._get(path, filters=params)
+        except (requests.RequestException, ValueError) as exc:
+            logger.info("find_people: OpenAlex %s failed: %s", what, exc)
+            with self._lock:
+                self.notes.append(f"OpenAlex {what} failed; results may be incomplete.")
+            return None
+        return response if isinstance(response, dict) else {}
+
+    def works(self, what: str, params: dict) -> list[dict] | None:
+        response = self._get(what, "works", {**params, "select": _WORK_FIELDS})
+        if response is None:
+            return None
+        return [w for w in response.get("results") or [] if isinstance(w, dict)]
+
+    def _author_batch(self, batch: list[str]) -> dict | None:
+        return self._get(
+            "author lookup",
+            "authors",
+            {
+                "filter": "openalex:" + "|".join(batch),
+                "per-page": len(batch),
+                "select": _AUTHOR_FIELDS,
+            },
+        )
+
+    def authors(self, author_ids: list[str]) -> dict[str, dict]:
+        """Author records by bare id; a failed batch leaves its people bare."""
+        batches = [
+            author_ids[i : i + _AUTHOR_BATCH]
+            for i in range(0, len(author_ids), _AUTHOR_BATCH)
+        ]
+        if not batches:
+            return {}
+        with ThreadPoolExecutor(max_workers=len(batches)) as pool:
+            responses = list(pool.map(self._author_batch, batches))
+        records: dict[str, dict] = {}
+        for response in responses:
+            for record in (response or {}).get("results") or []:
+                if isinstance(record, dict):
+                    author_id = normalize_openalex_id(record.get("id")).upper()
+                    if author_id:
+                        records[author_id] = record
+        if any(response is None for response in responses):
+            self.notes.append(
+                "Some people lack current institution and metrics; their "
+                "details come from the matching papers."
+            )
+        return records

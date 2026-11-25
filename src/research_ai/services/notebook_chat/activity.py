@@ -54,6 +54,7 @@ from research_ai.services.notebook_chat.grant_tools import (
     SEARCH_GRANTS,
     SET_SELECTED_RFP,
 )
+from research_ai.services.notebook_chat.people_search_tools import FIND_PEOPLE
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     GET_RESEARCHER_PROFILE,
 )
@@ -96,6 +97,7 @@ _LABELS = {
     SEARCH_AUTHORS: "Searched scholarly authors",
     GET_AUTHOR: "Looked up an author",
     GET_AUTHOR_WORKS: "Fetched an author's publications",
+    FIND_PEOPLE: "Searched for people",
     GET_WORK_FULLTEXT: "Read a paper",
     GET_WORK_ABSTRACT: "Read a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searched a paper",
@@ -128,6 +130,7 @@ _ACTIVE_LABELS = {
     SEARCH_AUTHORS: "Searching scholarly authors",
     GET_AUTHOR: "Looking up an author",
     GET_AUTHOR_WORKS: "Fetching an author's publications",
+    FIND_PEOPLE: "Searching for people",
     GET_WORK_FULLTEXT: "Reading a paper",
     GET_WORK_ABSTRACT: "Reading a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searching a paper",
@@ -153,6 +156,7 @@ _DETAIL_INPUT_FIELDS = {
     SEARCH_WORKS: "title",
     SEARCH_INSTITUTIONS: "query",
     SEARCH_AUTHORS: "name",
+    FIND_PEOPLE: "description",
     SEARCH_WORK_FULLTEXT: "query",
     SEARCH_ATTACHMENT: "query",
 }
