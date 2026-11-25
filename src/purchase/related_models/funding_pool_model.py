@@ -91,13 +91,11 @@ class FundingPool(DefaultModel):
         """Total RSC ever contributed: holding + distributed."""
         return self.amount_holding + self.amount_distributed
 
-    def get_contributors_summary(
-        self, limit: int = 5
-    ) -> FundingPoolContributorsSummary:
-        """Rank contributors by total RSC given; ``top`` holds the first ``limit``."""
+    def get_contributors_summary(self) -> FundingPoolContributorsSummary:
+        """Rank every contributor by total RSC given, largest first."""
         from user.models import User
 
-        totals_by_user = (
+        rows = list(
             self.purchases.filter(
                 purchase_type=Purchase.FUNDING_POOL_CONTRIBUTION,
                 paid_status=Purchase.PAID,
@@ -106,16 +104,15 @@ class FundingPool(DefaultModel):
             .annotate(total_rsc=Sum(Cast("amount", RSC_AMOUNT_FIELD)))
             .order_by("-total_rsc")
         )
-        top_rows = list(totals_by_user[:limit])
         users = User.objects.select_related("author_profile").in_bulk(
-            [row["user_id"] for row in top_rows]
+            [row["user_id"] for row in rows]
         )
 
         return {
-            "total": totals_by_user.count(),
+            "total": len(rows),
             "top": [
                 {"user": users[row["user_id"]], "total_rsc": row["total_rsc"]}
-                for row in top_rows
+                for row in rows
             ],
         }
 
