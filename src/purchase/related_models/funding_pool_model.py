@@ -20,7 +20,6 @@ RSC_AMOUNT_FIELD = DecimalField(max_digits=19, decimal_places=10)
 class FundingPoolContributor(TypedDict):
     user: User
     total_rsc: Decimal
-    # Dollars (cents) given from a donor-advised fund, at face value.
     total_daf_usd_cents: int
 
 

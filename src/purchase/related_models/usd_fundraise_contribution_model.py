@@ -49,7 +49,7 @@ class UsdFundraiseContribution(DefaultModel):
     - direct: a donor gives to a proposal (``fundraise`` set).
     - pool gift: a donor gives to a funding pool (``funding_pool`` set).
     - allocation: part of a pool gift allocated to a proposal (``fundraise``
-      and ``source_contribution`` set). No money moves when it is created.
+      and ``source_contribution`` set).
     """
 
     objects = UsdFundraiseContributionQuerySet.as_manager()

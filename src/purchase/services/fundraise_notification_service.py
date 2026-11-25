@@ -95,12 +95,7 @@ class FundraiseNotificationService:
         )
 
     def notify_grant_authors_usd(self, contribution_id: int) -> None:
-        """Notify the RFP creator and contacts after a DAF gift to a pool commits.
-
-        The donor's receipt shows dollars and says the gift came from their
-        donor-advised fund. It has no tax wording: the tax receipt comes from
-        Endaoment.
-        """
+        """Notify the RFP creator and contacts after a DAF gift to a pool commits."""
         contribution = UsdFundraiseContribution.objects.select_related(
             "user__author_profile", "funding_pool__grant__unified_document"
         ).get(id=contribution_id)
@@ -122,11 +117,7 @@ class FundraiseNotificationService:
         )
 
     def notify_daf_allocation(self, allocation_ids: list[int]) -> None:
-        """Notify the proposal's authors about DAF dollars allocated from a pool.
-
-        One allocation can draw from several gifts; each row is announced with
-        its own donor and amount. Donors get no receipt.
-        """
+        """Notify the proposal's authors about DAF dollars allocated from a pool."""
         for allocation_id in allocation_ids:
             self.notify_contribution_authors(allocation_id, USD)
 

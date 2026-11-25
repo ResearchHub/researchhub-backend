@@ -275,10 +275,6 @@ def _serialize_slim_funding_pool(pool):
         "amount_holding": _rsc_usd_amount(pool.amount_holding),
         "amount_distributed": _rsc_usd_amount(pool.amount_distributed),
         "amount_raised": _pool_amount_raised(pool),
-        "accepts_daf": pool.accepts_daf,
-        "daf_amount_raised": {"usd": pool.daf_raised_cents() / 100},
-        "daf_amount_holding": {"usd": pool.daf_holding_cents() / 100},
-        "daf_amount_distributed": {"usd": pool.daf_distributed_cents() / 100},
     }
 
 
@@ -304,7 +300,6 @@ def _serialize_slim_grant(grant, context):
         "is_expired": grant.is_expired(),
         "is_active": grant.is_active(),
         "funding_mechanism": grant.funding_mechanism,
-        "accepts_daf": grant.accepts_daf,
     }
 
     all_applications = serialize_slim_grant_applications(grant, context)

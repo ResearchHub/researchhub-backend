@@ -236,7 +236,6 @@ class FundingActivityService:
         Non-refunded USD contributions whose fundraise escrow is PAID.
 
         Only direct gifts to proposals: pool DAF allocations are left out
-        (pool givers' credit is handled separately).
         """
         qs = (
             UsdFundraiseContribution.objects.direct()

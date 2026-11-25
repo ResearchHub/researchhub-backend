@@ -120,14 +120,8 @@ def handle_purchase_feed_entry(sender, instance, created, **kwargs):
 @receiver(post_save, sender=UsdFundraiseContribution)
 def handle_usd_contribution_feed_entry(sender, instance, created, **kwargs):
     """
-    When a USD (DAF) contribution is created, create a feed entry for it and
-    refresh the document's existing feed entries.
-
-    - Direct gift to a proposal: entry on the proposal.
-    - Gift to a funding pool: entry on the RFP, like RSC pool gifts.
-    - Allocation from a pool gift: entry on the proposal credited to whoever
-      allocated it, like an RSC pool distribution (whose audit Purchase is
-      credited to the distributor). Refresh the RFP's entries too.
+    When a USD fundraise contribution is created, create a new
+    feed entry for it and refresh existing document feed entries.
     """
     if not created:
         return

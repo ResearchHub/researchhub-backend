@@ -234,8 +234,6 @@ class FundraiseViewSet(viewsets.ModelViewSet):
         """
         Return the authenticated user's USD (DAF) contributions, ordered by
         most recent first: gifts to proposals and gifts to funding pools.
-        Allocations of a pool gift to proposals are left out, so each gift
-        shows once.
         """
         historical_rate_subquery = (
             RscExchangeRate.objects.filter(created_date__lte=OuterRef("created_date"))

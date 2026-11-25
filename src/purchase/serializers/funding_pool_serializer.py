@@ -14,9 +14,6 @@ from user.serializers import DynamicUserSerializer
 # The pool shape for a single RFP: what the RFP page renders, contributors
 # included. Feeds and list endpoints never name `contributors`, so the
 # serializer leaves it out for them (see DynamicFundingPoolSerializer).
-# The amount-only pool shape used wherever a pool is nested (grants, feeds).
-# `amount_raised` counts RSC and DAF dollars; `amount_holding` and
-# `amount_distributed` are RSC only; the `daf_*` fields are DAF dollars only.
 FUNDING_POOL_AMOUNT_FIELDS = (
     "id",
     "amount_holding",

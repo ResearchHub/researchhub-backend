@@ -11,10 +11,7 @@ from paper.models import Paper
 from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.serializers import DynamicPurchaseSerializer
-from purchase.serializers.funding_pool_serializer import (
-    FUNDING_POOL_AMOUNT_FIELDS,
-    DynamicFundingPoolSerializer,
-)
+from purchase.serializers.funding_pool_serializer import DynamicFundingPoolSerializer
 from purchase.serializers.fundraise_serializer import DynamicFundraiseSerializer
 from purchase.serializers.grant_serializer import DynamicGrantSerializer
 from researchhub_comment.related_models.rh_comment_model import RhCommentModel
@@ -1299,7 +1296,14 @@ class RelatedWorkSerializer(serializers.Serializer):
             funding_pool = DynamicFundingPoolSerializer(
                 pool,
                 context=self.context,
-                _include_fields=FUNDING_POOL_AMOUNT_FIELDS,
+                _include_fields=(
+                    "id",
+                    "amount_holding",
+                    "amount_distributed",
+                    "amount_raised",
+                    "status",
+                    "accepts_daf",
+                ),
             ).data
 
         return {
