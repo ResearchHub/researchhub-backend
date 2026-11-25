@@ -3,8 +3,11 @@ from decimal import Decimal
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
+from django.db.models import Q, Sum
+from django.db.models.functions import Coalesce
 
 from analytics.tasks import track_revenue_event
+from purchase.endaoment import EndaomentService
 from purchase.models import (
     Balance,
     FundingDistribution,
@@ -14,12 +17,15 @@ from purchase.models import (
     GrantApplication,
     Purchase,
     RscExchangeRate,
+    UsdFundraiseContribution,
 )
 from purchase.related_models.constants import (
     MAXIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_RSC,
     MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_RSC,
+    MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS,
+    USD_FUNDRAISE_FEE_PERCENT,
 )
-from purchase.related_models.constants.currency import RSC
+from purchase.related_models.constants.currency import RSC, USD
 from purchase.services.fundraise_notification_service import (
     FundraiseNotificationService,
 )
@@ -37,10 +43,16 @@ class FundingPoolService:
     def __init__(
         self,
         fundraise_notification_service: FundraiseNotificationService | None = None,
+        endaoment_service: EndaomentService | None = None,
+        fundraise_service: FundraiseService | None = None,
     ) -> None:
-        """Configure notification delivery for pool contributions and distributions."""
+        """Configure notifications and the Endaoment transfer for pool gifts."""
         self.fundraise_notification_service = (
             fundraise_notification_service or FundraiseNotificationService()
+        )
+        self.fundraise_service = fundraise_service or FundraiseService(
+            endaoment_service=endaoment_service,
+            fundraise_notification_service=self.fundraise_notification_service,
         )
 
     def create_pool_for_grant(self, grant: Grant) -> FundingPool:
@@ -58,21 +70,34 @@ class FundingPoolService:
         amount: Decimal,
         currency: str = RSC,
         use_credits: bool = True,
-    ) -> Purchase:
+        origin_fund_id: str | None = None,
+    ) -> Purchase | UsdFundraiseContribution:
         """
-        Validate and create an RSC contribution to a funding pool.
+        Validate and create a contribution to a funding pool.
 
-        Fees and balance debits follow the fundraise pattern;
-        net amount is credited to ``pool.amount_holding``.
+        RSC: fees and balance debits follow the fundraise pattern; the net
+        amount is credited to ``pool.amount_holding``.
+        USD: a donor-advised fund gift (``amount`` in whole cents), see
+        ``create_daf_contribution``.
 
         Raises:
             ValueError: If the pool, currency, or amount is invalid.
         """
+        if currency == USD and not origin_fund_id:
+            raise ValueError("origin_fund_id is required for USD contributions")
+        if origin_fund_id and currency != USD:
+            raise ValueError("origin_fund_id requires USD amount_currency")
+
         if not pool.is_valid_for_contribution:
             raise ValueError("Funding pool is not open")
 
+        if currency == USD:
+            return self.create_daf_contribution(
+                user, pool, amount, origin_fund_id=origin_fund_id
+            )
+
         if currency != RSC:
-            raise ValueError("Only RSC contributions are supported for funding pools")
+            raise ValueError("Only RSC and USD contributions are supported")
 
         try:
             amount = Decimal(amount)
@@ -202,6 +227,95 @@ class FundingPoolService:
 
         return purchase
 
+    def create_daf_contribution(
+        self,
+        user: User,
+        pool: FundingPool,
+        amount_cents,
+        origin_fund_id: str,
+    ) -> UsdFundraiseContribution:
+        """
+        Give dollars to a funding pool from the donor's donor-advised fund.
+
+        Endaoment moves ``amount + 9%`` from the donor's fund to the
+        ResearchHub Charitable Fund. The gift is recorded as a
+        ``UsdFundraiseContribution`` on the pool (a gift row); the dollars
+        reach proposals later through ``distribute_daf``.
+
+        Raises:
+            ValueError: If the pool does not accept DAF gifts, the amount is
+                invalid, or the Endaoment transfer fails.
+        """
+        if not origin_fund_id:
+            raise ValueError("origin_fund_id is required for USD contributions")
+
+        amount_cents = self.fundraise_service.validate_usd_amount_cents(amount_cents)
+        fee_cents = (amount_cents * USD_FUNDRAISE_FEE_PERCENT) // 100
+        total_amount_cents = amount_cents + fee_cents
+
+        with transaction.atomic():
+            pool = (
+                FundingPool.objects.select_for_update()
+                .select_related("grant")
+                .get(id=pool.id)
+            )
+            if not pool.is_valid_for_contribution:
+                raise ValueError("Funding pool is not open")
+            if not pool.accepts_daf:
+                raise ValueError(
+                    "This funding pool does not accept donor-advised fund gifts"
+                )
+
+            user = User.objects.select_for_update().get(id=user.id)
+
+            endaoment_transfer_id = self.fundraise_service.submit_daf_transfer(
+                user, origin_fund_id, total_amount_cents
+            )
+            # Money has left the donor's fund; keep a trace even if the write
+            # below fails, so staff can match the transfer by hand.
+            logger.info(
+                "Endaoment transfer %s submitted for funding pool %s "
+                "(user=%s, amount_cents=%s, fee_cents=%s)",
+                endaoment_transfer_id,
+                pool.id,
+                user.id,
+                amount_cents,
+                fee_cents,
+            )
+
+            contribution = UsdFundraiseContribution.objects.create(
+                user=user,
+                funding_pool=pool,
+                amount_cents=amount_cents,
+                fee_cents=fee_cents,
+                status=UsdFundraiseContribution.Status.SUBMITTED,
+                origin_fund_id=origin_fund_id,
+                destination_org_id="",
+                endaoment_transfer_id=endaoment_transfer_id,
+            )
+
+            transaction.on_commit(
+                lambda: self.fundraise_notification_service.notify_grant_authors_usd(
+                    contribution.id
+                ),
+                robust=True,
+            )
+            transaction.on_commit(
+                lambda: track_revenue_event.apply_async(
+                    (
+                        user.id,
+                        "FUNDING_POOL_DAF_FEE_USD",
+                        str(fee_cents / 100.0),
+                        None,
+                        "USD",
+                    ),
+                    priority=1,
+                ),
+                robust=True,
+            )
+
+        return contribution
+
     def _resolve_distribution_target(
         self,
         pool: FundingPool,
@@ -329,3 +443,120 @@ class FundingPoolService:
             )
 
         return distribution
+
+    def distribute_daf(
+        self,
+        pool: FundingPool,
+        distributed_by: User,
+        amount_cents: int,
+        application_id: int,
+    ) -> list[UsdFundraiseContribution]:
+        """
+        Allocate donor-advised fund dollars from a pool to a nonprofit proposal.
+
+        No money moves: each pool gift used (oldest first) gets an allocation
+        row on the proposal fundraise, credited to the gift's donor. Staff pay
+        the proposal's nonprofit from the ResearchHub Charitable Fund at
+        completion, as for direct DAF gifts. If the proposal closes, the
+        allocation rows are refunded and the dollars return to the pool.
+
+        Raises:
+            ValueError: If the amount, pool, application, proposal, or DAF
+                balance is invalid.
+        """
+        try:
+            amount_cents = int(amount_cents)
+        except TypeError, ValueError:
+            raise ValueError("Invalid amount") from None
+        if amount_cents < MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS:
+            raise ValueError("Invalid amount. Minimum is $1.00")
+
+        application, fundraise = self._resolve_distribution_target(pool, application_id)
+
+        nonprofit_org = fundraise.get_nonprofit_org()
+        destination_org_id = nonprofit_org.endaoment_org_id if nonprofit_org else None
+        if not destination_org_id:
+            raise ValueError("Proposal is not linked to a nonprofit")
+
+        with transaction.atomic():
+            fundraise = Fundraise.objects.select_for_update().get(id=fundraise.id)
+            if fundraise.status != Fundraise.OPEN:
+                raise ValueError("Fundraise is not open")
+            if fundraise.is_expired():
+                raise ValueError("Fundraise is expired")
+
+            pool = FundingPool.objects.select_for_update().get(id=pool.id)
+            if not pool.is_valid_for_distribution:
+                raise ValueError("Funding pool is not open")
+
+            if amount_cents > pool.daf_holding_cents():
+                raise ValueError("Insufficient donor-advised fund balance")
+
+            gifts = (
+                pool.daf_contributions.not_refunded()
+                .select_related("user")
+                .annotate(
+                    allocated_cents=Coalesce(
+                        Sum(
+                            "allocations__amount_cents",
+                            filter=Q(allocations__is_refunded=False),
+                        ),
+                        0,
+                    )
+                )
+                .order_by("created_date", "id")
+            )
+
+            allocations = []
+            remaining_cents = amount_cents
+            for gift in gifts:
+                if remaining_cents <= 0:
+                    break
+                available_cents = gift.amount_cents - gift.allocated_cents
+                if available_cents <= 0:
+                    continue
+                part_cents = min(available_cents, remaining_cents)
+                allocations.append(
+                    UsdFundraiseContribution.objects.create(
+                        user=gift.user,
+                        fundraise=fundraise,
+                        amount_cents=part_cents,
+                        fee_cents=0,
+                        status=UsdFundraiseContribution.Status.SUBMITTED,
+                        origin_fund_id=gift.origin_fund_id,
+                        destination_org_id=destination_org_id,
+                        endaoment_transfer_id=gift.endaoment_transfer_id,
+                        source_contribution=gift,
+                    )
+                )
+                remaining_cents -= part_cents
+
+            if remaining_cents > 0:
+                # Holding said there was enough; the gifts disagree.
+                logger.error(
+                    "DAF allocation for pool %s short by %s cents",
+                    pool.id,
+                    remaining_cents,
+                )
+                raise ValueError("Insufficient donor-advised fund balance")
+
+            logger.info(
+                "Allocated %s DAF cents from pool %s to fundraise %s "
+                "(application=%s, by user %s, rows=%s)",
+                amount_cents,
+                pool.id,
+                fundraise.id,
+                application.id,
+                distributed_by.id,
+                [allocation.id for allocation in allocations],
+            )
+
+            allocation_ids = [allocation.id for allocation in allocations]
+            transaction.on_commit(
+                lambda: self.fundraise_notification_service.notify_daf_allocation(
+                    allocation_ids
+                ),
+                robust=True,
+            )
+
+        return allocations

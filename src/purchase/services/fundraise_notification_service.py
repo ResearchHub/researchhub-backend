@@ -33,10 +33,18 @@ class FundraiseNotificationService:
             contribution = UsdFundraiseContribution.objects.select_related(
                 "user__author_profile", "fundraise__unified_document"
             ).get(id=contribution_id)
+            if contribution.fundraise_id is None:
+                # A DAF gift to a funding pool, not to a proposal.
+                self.notify_grant_authors_usd(contribution.id)
+                return
             fundraise = contribution.fundraise
             usd_amount = contribution.amount_cents / 100
             rsc_amount = str(RscExchangeRate.usd_to_rsc(usd_amount))
-            receipt_target = "a proposal"
+            # An allocation moves pool dollars the donor already gave (and got
+            # a receipt for), so it sends no second receipt.
+            receipt_target = (
+                None if contribution.source_contribution_id else "a proposal"
+            )
         else:
             contribution = Purchase.objects.select_related(
                 "user__author_profile", "funding_distribution"
@@ -88,6 +96,42 @@ class FundraiseNotificationService:
                 Q(id=grant.created_by_id) | Q(grant_contacts=grant)
             ).distinct(),
         )
+
+    def notify_grant_authors_usd(self, contribution_id: int) -> None:
+        """Notify the RFP creator and contacts after a DAF gift to a pool commits.
+
+        The donor's receipt shows dollars and says the gift came from their
+        donor-advised fund. It has no tax wording: the tax receipt comes from
+        Endaoment.
+        """
+        contribution = UsdFundraiseContribution.objects.select_related(
+            "user__author_profile", "funding_pool__grant__unified_document"
+        ).get(id=contribution_id)
+        grant = contribution.funding_pool.grant
+        usd_amount = contribution.amount_cents / 100
+
+        self._notify_recipients(
+            Notification.FUNDING_POOL_CONTRIBUTION,
+            contribution,
+            str(RscExchangeRate.usd_to_rsc(usd_amount)),
+            usd_amount,
+            grant.unified_document.get_document(),
+            action="Added to an RFP’s funding pool",
+            label="RFP",
+            receipt_target="an RFP via your donor-advised fund",
+            recipients=User.objects.filter(
+                Q(id=grant.created_by_id) | Q(grant_contacts=grant)
+            ).distinct(),
+        )
+
+    def notify_daf_allocation(self, allocation_ids: list[int]) -> None:
+        """Notify the proposal's authors about DAF dollars allocated from a pool.
+
+        One allocation can draw from several gifts; each row is announced with
+        its own donor and amount. Donors get no receipt.
+        """
+        for allocation_id in allocation_ids:
+            self.notify_contribution_authors(allocation_id, USD)
 
     def _notify_recipients(
         self,

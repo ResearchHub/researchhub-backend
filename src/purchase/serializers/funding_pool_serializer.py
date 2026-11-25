@@ -1,7 +1,12 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from purchase.models import FundingPool
-from purchase.related_models.constants.currency import RSC
+from purchase.related_models.constants import (
+    MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS,
+)
+from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from researchhub.serializers import DynamicModelFieldSerializer
 from user.serializers import DynamicUserSerializer
@@ -9,14 +14,22 @@ from user.serializers import DynamicUserSerializer
 # The pool shape for a single RFP: what the RFP page renders, contributors
 # included. Feeds and list endpoints never name `contributors`, so the
 # serializer leaves it out for them (see DynamicFundingPoolSerializer).
-FUNDING_POOL_DETAIL_FIELDS = (
+# The amount-only pool shape used wherever a pool is nested (grants, feeds).
+# `amount_raised` counts RSC and DAF dollars; `amount_holding` and
+# `amount_distributed` are RSC only; the `daf_*` fields are DAF dollars only.
+FUNDING_POOL_AMOUNT_FIELDS = (
     "id",
     "amount_holding",
     "amount_distributed",
     "amount_raised",
     "status",
-    "contributors",
+    "accepts_daf",
+    "daf_amount_raised",
+    "daf_amount_holding",
+    "daf_amount_distributed",
 )
+
+FUNDING_POOL_DETAIL_FIELDS = (*FUNDING_POOL_AMOUNT_FIELDS, "contributors")
 
 # Serializer context that asks for the detail shape above. Spread it in only
 # where one document is serialized: today that is the unified document
@@ -38,13 +51,31 @@ class FundingPoolContributionSerializer(serializers.Serializer):
     """Input validation for POST /api/funding_pool/{id}/create_contribution/."""
 
     amount = serializers.DecimalField(max_digits=19, decimal_places=10)
-    amount_currency = serializers.ChoiceField(choices=[(RSC, RSC)], default=RSC)
+    amount_currency = serializers.ChoiceField(
+        choices=[(RSC, RSC), (USD, USD)], default=RSC
+    )
     use_credits = serializers.BooleanField(default=True)
+    # Endaoment fund (DAF) the donor gives from; USD only. Pairing with
+    # `amount_currency` is checked by the service so the error reaches the
+    # client as a plain `message`.
+    origin_fund_id = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, allow_null=True
+    )
 
     def validate_amount(self, value):
         if value <= 0:
             raise serializers.ValidationError("Amount must be greater than zero.")
         return value
+
+    def validate(self, data):
+        # USD amounts are whole cents.
+        if data.get("amount_currency") == USD and (
+            data["amount"] != data["amount"].to_integral_value()
+        ):
+            raise serializers.ValidationError(
+                {"amount": "USD amounts must be whole cents."}
+            )
+        return data
 
 
 class FundingPoolDistributeSerializer(serializers.Serializer):
@@ -59,11 +90,24 @@ class FundingPoolDistributeSerializer(serializers.Serializer):
         return value
 
 
+class FundingPoolDistributeDafSerializer(serializers.Serializer):
+    """Input validation for POST /api/funding_pool/{id}/distribute_daf/."""
+
+    amount_cents = serializers.IntegerField(
+        min_value=MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS
+    )
+    application_id = serializers.IntegerField()
+
+
 class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
     created_by = serializers.SerializerMethodField()
     amount_holding = serializers.SerializerMethodField()
     amount_distributed = serializers.SerializerMethodField()
     amount_raised = serializers.SerializerMethodField()
+    accepts_daf = serializers.SerializerMethodField()
+    daf_amount_raised = serializers.SerializerMethodField()
+    daf_amount_holding = serializers.SerializerMethodField()
+    daf_amount_distributed = serializers.SerializerMethodField()
     contributors = serializers.SerializerMethodField()
 
     class Meta:
@@ -107,7 +151,31 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         return self._amount_currency_dict(pool.amount_distributed)
 
     def get_amount_raised(self, pool):
-        return self._amount_currency_dict(pool.amount_raised)
+        """RSC raised plus DAF dollars, as one total in both currencies."""
+        raised = self._amount_currency_dict(pool.amount_raised)
+        daf_usd = pool.daf_raised_cents() / 100
+        if daf_usd and raised["usd"] is not None:
+            raised["usd"] += daf_usd
+            raised["rsc"] = pool.amount_raised + Decimal(
+                str(RscExchangeRate.usd_to_rsc(daf_usd))
+            )
+        return raised
+
+    def get_accepts_daf(self, pool):
+        return pool.accepts_daf
+
+    @staticmethod
+    def _usd_dict(cents: int) -> dict:
+        return {"usd": cents / 100}
+
+    def get_daf_amount_raised(self, pool):
+        return self._usd_dict(pool.daf_raised_cents())
+
+    def get_daf_amount_holding(self, pool):
+        return self._usd_dict(pool.daf_holding_cents())
+
+    def get_daf_amount_distributed(self, pool):
+        return self._usd_dict(pool.daf_distributed_cents())
 
     def get_contributors(self, pool):
         """
@@ -123,9 +191,14 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
                 contributor["user"], context=context, **_context_fields
             )
             user_result = serializer.data
-            user_result["total_contribution"] = self._amount_currency_dict(
-                contributor["total_rsc"]
-            )
+            total = self._amount_currency_dict(contributor["total_rsc"])
+            daf_usd = contributor["total_daf_usd_cents"] / 100
+            if daf_usd and total["usd"] is not None:
+                total["usd"] += daf_usd
+                total["rsc"] = contributor["total_rsc"] + Decimal(
+                    str(RscExchangeRate.usd_to_rsc(daf_usd))
+                )
+            user_result["total_contribution"] = total
             top.append(user_result)
 
         return {"total": summary["total"], "top": top}
