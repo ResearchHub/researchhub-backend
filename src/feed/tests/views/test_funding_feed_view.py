@@ -1861,22 +1861,36 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(high), result_ids.index(low))
 
-    def test_best_sorting_decays_old_open_proposals(self):
-        """Test best sorting: a newer open proposal outranks an older, richer one"""
-        # Arrange: one half-life (14 days) apart at 3 USD/RSC. Older: $3,000,
-        # 1 + ln(31) = 4.4 points, halved to 2.2. Newer: $600, 1 + ln(7) = 2.9
+    def test_best_sorting_sinks_old_money_and_spotlights_new(self):
+        """Test best sorting: old money loses weight, new posts get a spotlight"""
+        # Arrange: at 3 USD/RSC. Old: $3,000 raised in a fundraise that started
+        # 200 days ago and was extended (90-day money half-life): 2.2. Recent:
+        # $600 in a 30-day fundraise 10 days in (15-day half-life): 3.7. New:
+        # nothing raised, but the +8 launch spotlight.
         now = timezone.now()
-        older_rich = self._create_fundraise_post(
-            "Older rich", 1000, Fundraise.OPEN, now - timezone.timedelta(days=14)
+        old_big = self._create_fundraise_post(
+            "Old big", 1000, Fundraise.OPEN, now - timezone.timedelta(days=200)
         )
-        newer_poor = self._create_fundraise_post("Newer poor", 200, Fundraise.OPEN)
+        Fundraise.objects.filter(unified_document__posts__id=old_big).update(
+            start_date=now - timezone.timedelta(days=200),
+            end_date=now + timezone.timedelta(days=20),
+        )
+        recent_small = self._create_fundraise_post(
+            "Recent small", 200, Fundraise.OPEN, now - timezone.timedelta(days=10)
+        )
+        Fundraise.objects.filter(unified_document__posts__id=recent_small).update(
+            start_date=now - timezone.timedelta(days=10),
+            end_date=now + timezone.timedelta(days=20),
+        )
+        new_unfunded = self._create_fundraise_post("New", 0, Fundraise.OPEN)
 
         # Act
         response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
 
         # Assert
         result_ids = [r["content_object"]["id"] for r in response.data["results"]]
-        self.assertLess(result_ids.index(newer_poor), result_ids.index(older_rich))
+        self.assertLess(result_ids.index(new_unfunded), result_ids.index(recent_small))
+        self.assertLess(result_ids.index(recent_small), result_ids.index(old_big))
 
     def test_best_sorting_puts_expired_open_fundraise_after_live_ones(self):
         """Test best sorting: OPEN past its end date ranks with the closed ones"""

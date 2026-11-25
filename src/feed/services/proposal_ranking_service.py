@@ -4,21 +4,26 @@ Ranking for proposals (the funding feed's ``best`` ordering).
 1. Live proposals first: a fundraise with status ``OPEN`` whose ``end_date``
    has not passed. A fundraise that is still ``OPEN`` after its end date
    (under-funded ones are never completed automatically) counts as ended.
-2. Live proposals sort by a half-life score, highest first:
+2. Live proposals sort by score, highest first:
 
-       quality = W_AMOUNT  * ln(1 + raised_usd / 100)
-               + W_REVIEW  * review_avg
-               + W_UPVOTES * ln(1 + max(upvotes, 0))
-       score   = (1 + quality) * 0.5 ** (age_days / HALF_LIFE_DAYS)
+       window    = end_date - start_date
+       half_life = window * MONEY_HALF_LIFE_SHARE, clamped to
+                   MONEY_HALF_LIFE_MIN_DAYS..MONEY_HALF_LIFE_MAX_DAYS
+       money     = W_AMOUNT * ln(1 + raised_usd / 100)
+                 * 0.5 ^ ((now - start_date) / half_life)
+       progress  = (now - start_date) / window, clamped 0..1
+       fading    = (W_REVIEW * review_avg
+                    + W_UPVOTES * ln(1 + max(upvotes, 0))) * (1 - progress)
+       spotlight = SPOTLIGHT * max(0, 1 - (now - created_date) / SPOTLIGHT_DAYS)
+       score     = money + fading + spotlight
 
-   So a proposal HALF_LIFE_DAYS newer needs half the quality points to rank
-   level, and old proposals that raised a lot early drift down over time.
-   Ranking by ``score`` is the same as ranking by its log2,
-
-       rank = log2(1 + quality) + published_epoch_days / HALF_LIFE_DAYS
-
-   which drops "now": the order of two proposals only changes when their
-   signals change, not as time passes. Both SQL and Python sort on ``rank``.
+   - Money slowly loses weight, so proposals whose fundraise started many
+     months ago (often with an extended end date) sink. It never reaches
+     zero, so a funded proposal still ends up above an unfunded one.
+   - Reviews and upvotes carry a proposal while its fundraise runs and fade
+     to zero at its end date.
+   - The spotlight puts a new proposal near the top for its first days. It
+     counts from the post's creation, so reopening a fundraise can't reset it.
 
    - ``raised_usd``: escrowed RSC (``amount_holding + amount_paid``) across
      all the proposal's fundraises at the latest rate, plus non-refunded USD
@@ -27,20 +32,23 @@ Ranking for proposals (the funding feed's ``best`` ordering).
    - ``review_avg``: plain average of assessed reviews on live comments;
      0 without any.
    - ``upvotes``: the post's vote score.
-   - Age: the post's ``created_date``.
+   - Window: the live fundraise with the latest ``start_date``; without an
+     ``end_date`` it is taken as DEFAULT_WINDOW_DAYS long.
 3. Proposals that are not live sort by when their fundraise ended, most recent
    first. Amount, reviews and upvotes are ignored for them, so an old, large
    closed proposal does not sit above one that just ended. See
    ``fundraise_ended_at`` for how "ended" is measured.
 4. Newest first breaks any remaining tie.
 
-The same rule is applied in SQL (``funding_feed?ordering=best``) and in
-Python (applications nested in grant payloads).
+The score depends on "now", so the order changes as fundraises progress. SQL
+and Python both use the service's ``now``. The same rule is applied in SQL
+(``funding_feed?ordering=best``) and in Python (applications nested in grant
+payloads).
 """
 
 import math
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.contrib.contenttypes.models import ContentType
@@ -49,6 +57,7 @@ from django.db.models import (
     Case,
     DateTimeField,
     DecimalField,
+    DurationField,
     Exists,
     ExpressionWrapper,
     F,
@@ -65,7 +74,15 @@ from django.db.models import (
     When,
     prefetch_related_objects,
 )
-from django.db.models.functions import Cast, Coalesce, Greatest, Least, Ln
+from django.db.models.functions import (
+    Cast,
+    Coalesce,
+    Greatest,
+    Least,
+    Ln,
+    NullIf,
+    Power,
+)
 from django.utils import timezone
 
 from purchase.related_models.fundraise_model import Fundraise
@@ -79,18 +96,30 @@ from review.models import Review
 STATUS_OPEN = 0
 STATUS_NOT_OPEN = 1
 
-# Option A ("half-life score") settings, agreed with product (2026-11-24).
-W_AMOUNT = 1.0
-W_REVIEW = 1.0
-W_UPVOTES = 1.0
-HALF_LIFE_DAYS = 14.0
+# Score settings (2026-11-25).
+W_AMOUNT = 3.0
+W_REVIEW = 2.0
+W_UPVOTES = 0.5
+MONEY_HALF_LIFE_SHARE = 0.5
+MONEY_HALF_LIFE_MIN_DAYS = 14
+MONEY_HALF_LIFE_MAX_DAYS = 90
+SPOTLIGHT = 8.0
+SPOTLIGHT_DAYS = 3
+DEFAULT_WINDOW_DAYS = 30
 
-_SECONDS_PER_DAY = 86_400
-_LN_2 = math.log(2)
+_DAY_SECONDS = 86400.0
 
 _AMOUNT_FIELD = DecimalField(max_digits=19, decimal_places=10)
 
 _UNSET = object()
+
+
+def _epoch_seconds(interval) -> Func:
+    return Func(
+        interval,
+        template="EXTRACT(EPOCH FROM %(expressions)s)",
+        output_field=FloatField(),
+    )
 
 
 def assessed_review_queryset() -> QuerySet:
@@ -200,35 +229,73 @@ class ProposalRankingService:
         ]
         return sum(scores) / len(scores) if scores else 0.0
 
-    @staticmethod
-    def quality(amount_usd, review_avg: float, upvotes: int) -> float:
-        return (
-            W_AMOUNT * math.log(1 + float(amount_usd) / 100)
-            + W_REVIEW * review_avg
-            + W_UPVOTES * math.log(1 + max(upvotes, 0))
+    def fundraise_window(
+        self, fundraises: Iterable[Fundraise]
+    ) -> tuple[datetime, datetime] | None:
+        """Start and end of the live fundraise that started last."""
+        live = [f for f in fundraises if self.is_live(f) and f.start_date]
+        if not live:
+            return None
+        fundraise = max(live, key=lambda f: f.start_date)
+        end = fundraise.end_date or fundraise.start_date + timedelta(
+            days=DEFAULT_WINDOW_DAYS
         )
+        return fundraise.start_date, end
+
+    def progress(self, start: datetime, end: datetime) -> float:
+        """Share of the fundraise window that has passed, 0..1."""
+        window = (end - start).total_seconds()
+        if window <= 0:
+            return 0.0
+        elapsed = (self.now - start).total_seconds()
+        return min(max(elapsed / window, 0.0), 1.0)
 
     @staticmethod
-    def rank_score(quality: float, published: datetime | None) -> float:
-        """log2(1 + quality) + published days / half-life; higher ranks first."""
-        published_days = published.timestamp() / _SECONDS_PER_DAY if published else 0.0
-        return math.log(1 + quality) / _LN_2 + published_days / HALF_LIFE_DAYS
+    def money_half_life_days(start: datetime, end: datetime) -> float:
+        """Share of the fundraise window, clamped to the min/max days."""
+        window_days = (end - start).total_seconds() / _DAY_SECONDS
+        return min(
+            max(window_days * MONEY_HALF_LIFE_SHARE, MONEY_HALF_LIFE_MIN_DAYS),
+            MONEY_HALF_LIFE_MAX_DAYS,
+        )
+
+    def score(
+        self,
+        amount_usd,
+        review_avg: float,
+        upvotes: int,
+        window: tuple[datetime, datetime] | None,
+        created: datetime | None,
+    ) -> float:
+        """Money halves over time, reviews/upvotes fade, new posts get a spotlight."""
+        money = W_AMOUNT * math.log(1 + float(amount_usd) / 100)
+        progress = 0.0
+        if window:
+            start, end = window
+            age_days = max((self.now - start).total_seconds(), 0.0) / _DAY_SECONDS
+            money *= 0.5 ** (age_days / self.money_half_life_days(start, end))
+            progress = self.progress(start, end)
+        fading = W_REVIEW * review_avg + W_UPVOTES * math.log(1 + max(upvotes, 0))
+        spotlight = 0.0
+        if created:
+            post_age_days = (
+                max((self.now - created).total_seconds(), 0.0) / _DAY_SECONDS
+            )
+            spotlight = SPOTLIGHT * max(0.0, 1 - post_age_days / SPOTLIGHT_DAYS)
+        return money + fading * (1 - progress) + spotlight
 
     def sort_key(self, post, fundraises: list[Fundraise], reviews) -> tuple:
         """Ascending sort key; lower sorts first."""
         created = post.created_date.timestamp() if post.created_date else 0.0
         if self.status_bucket(fundraises) == STATUS_OPEN:
-            quality = self.quality(
+            score = self.score(
                 self.amount_raised_usd(fundraises),
                 self.review_score(reviews),
                 post.score or 0,
+                self.fundraise_window(fundraises),
+                post.created_date,
             )
-            return (
-                STATUS_OPEN,
-                0.0,
-                -self.rank_score(quality, post.created_date),
-                -created,
-            )
+            return (STATUS_OPEN, 0.0, -score, -created)
         ended = self.ended_at(post, fundraises)
         return (
             STATUS_NOT_OPEN,
@@ -259,13 +326,12 @@ class ProposalRankingService:
         return [application for _, application in keyed]
 
     def order_posts(self, queryset: QuerySet) -> QuerySet:
-        has_live_fundraise = Exists(
-            Fundraise.objects.filter(
-                Q(end_date__isnull=True) | Q(end_date__gt=self.now),
-                unified_document_id=OuterRef("unified_document_id"),
-                status=Fundraise.OPEN,
-            )
+        live_fundraises = Fundraise.objects.filter(
+            Q(end_date__isnull=True) | Q(end_date__gt=self.now),
+            unified_document_id=OuterRef("unified_document_id"),
+            status=Fundraise.OPEN,
         )
+        has_live_fundraise = Exists(live_fundraises)
         rsc_raised = (
             Fundraise.objects.filter(
                 unified_document_id=OuterRef("unified_document_id")
@@ -306,20 +372,81 @@ class ProposalRankingService:
             output_field=FloatField(),
         )
         upvotes = Cast(Greatest(Coalesce(F("score"), Value(0)), Value(0)), FloatField())
-        quality = ExpressionWrapper(
-            Value(W_AMOUNT) * Ln(Value(1.0) + amount_usd / Value(100.0))
-            + Value(W_REVIEW) * review_avg
-            + Value(W_UPVOTES) * Ln(Value(1.0) + upvotes),
+
+        # Window of the live fundraise that started last.
+        latest_live = live_fundraises.order_by("-start_date")
+        window_start = Subquery(
+            latest_live.values("start_date")[:1], output_field=DateTimeField()
+        )
+        window_end = Subquery(
+            latest_live.annotate(
+                window_end=Coalesce(
+                    "end_date",
+                    ExpressionWrapper(
+                        F("start_date") + timedelta(days=DEFAULT_WINDOW_DAYS),
+                        output_field=DateTimeField(),
+                    ),
+                )
+            ).values("window_end")[:1],
+            output_field=DateTimeField(),
+        )
+        elapsed = _epoch_seconds(
+            ExpressionWrapper(
+                Value(self.now, output_field=DateTimeField()) - window_start,
+                output_field=DurationField(),
+            )
+        )
+        window = _epoch_seconds(
+            ExpressionWrapper(window_end - window_start, output_field=DurationField())
+        )
+        progress = Coalesce(
+            Least(
+                Greatest(elapsed / NullIf(window, Value(0.0)), Value(0.0)),
+                Value(1.0),
+            ),
+            Value(0.0),
             output_field=FloatField(),
         )
-        published_days = Func(
-            F("created_date"),
-            template="EXTRACT(EPOCH FROM %(expressions)s)",
+        half_life_days = Least(
+            Greatest(
+                window * Value(MONEY_HALF_LIFE_SHARE / _DAY_SECONDS),
+                Value(float(MONEY_HALF_LIFE_MIN_DAYS)),
+            ),
+            Value(float(MONEY_HALF_LIFE_MAX_DAYS)),
+        )
+        money_decay = Coalesce(
+            Power(
+                Value(0.5),
+                Greatest(elapsed, Value(0.0)) / Value(_DAY_SECONDS) / half_life_days,
+            ),
+            Value(1.0),
             output_field=FloatField(),
-        ) / Value(float(_SECONDS_PER_DAY))
-        rank_score = ExpressionWrapper(
-            Ln(Value(1.0) + quality) / Value(_LN_2)
-            + published_days / Value(HALF_LIFE_DAYS),
+        )
+        money = (
+            Value(W_AMOUNT) * Ln(Value(1.0) + amount_usd / Value(100.0)) * money_decay
+        )
+        fading = Value(W_REVIEW) * review_avg + Value(W_UPVOTES) * Ln(
+            Value(1.0) + upvotes
+        )
+        post_age_days = Greatest(
+            _epoch_seconds(
+                ExpressionWrapper(
+                    Value(self.now, output_field=DateTimeField()) - F("created_date"),
+                    output_field=DurationField(),
+                )
+            ),
+            Value(0.0),
+        ) / Value(_DAY_SECONDS)
+        spotlight = Coalesce(
+            Value(SPOTLIGHT)
+            * Greatest(
+                Value(1.0) - post_age_days / Value(float(SPOTLIGHT_DAYS)), Value(0.0)
+            ),
+            Value(0.0),
+            output_field=FloatField(),
+        )
+        score = ExpressionWrapper(
+            money + fading * (Value(1.0) - progress) + spotlight,
             output_field=FloatField(),
         )
         ended_at = (
@@ -359,7 +486,7 @@ class ProposalRankingService:
                     output_field=DateTimeField(),
                 ),
                 ranking_score=Case(
-                    When(ranking_status=STATUS_OPEN, then=rank_score),
+                    When(ranking_status=STATUS_OPEN, then=score),
                     default=Value(0.0),
                     output_field=FloatField(),
                 ),
