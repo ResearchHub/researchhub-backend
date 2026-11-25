@@ -38,3 +38,26 @@ class ResearchAIBudgetPermission(AuthorizationBasedPermission):
         from research_ai.services.usage_budget import resolve_ai_tier
 
         return resolve_ai_tier(user).name != "blocked"
+
+
+class RecruitingChatPermission(AuthorizationBasedPermission):
+    """Who may use ResearchHub Recruiting -- the one place that decides it.
+
+    Until recruiter onboarding ships, only users on the ``privileged``
+    Research AI tier (staff, moderators, hub editors). Onboarding replaces
+    ``allows``; the REST views and the WebSocket consumer both ask it.
+    """
+
+    message = "Not allowed to use ResearchHub Recruiting."
+
+    def is_authorized(self, request, view, obj):
+        return self.allows(request.user)
+
+    def has_permission(self, request, view):
+        return self.allows(request.user)
+
+    @staticmethod
+    def allows(user) -> bool:
+        from research_ai.services.usage_budget import resolve_ai_tier
+
+        return resolve_ai_tier(user).name == "privileged"

@@ -4,12 +4,14 @@ A curated projection of :func:`conversation_activity_events` into fixed public
 shapes. Tool calls carry tool, label, status and timestamps, plus the
 enrichments the frontend renders: the note version an edit produced, so an open
 editor knows to reload, the id and title of a note the turn created so the
-client can link to it, a human detail line (the search query, author, or
-attached file), and title/url ``sources`` for citations. Sources come from
-every tool that yields citable items -- web search and the scholarly tools
-alike -- in one shape, so the frontend renders one citation list. Narration
-events carry the prose the model wrote between tool calls, which is what turns
-a slow turn from a spinner into a readable account of what the agent is doing.
+client can link to it, the recruiting list version a ``set_list`` call left so
+the table beside the chat knows to refetch, a human detail line (the search
+query, author, or attached file), and title/url ``sources`` for citations.
+Sources come from every tool that yields citable items -- web search and the
+scholarly tools alike -- in one shape, so the frontend renders one citation
+list. Narration events carry the prose the model wrote between tool calls,
+which is what turns a slow turn from a spinner into a readable account of what
+the agent is doing.
 Thinking events carry readable reasoning text while dropping provider
 signatures and encrypted state.
 
@@ -63,6 +65,7 @@ from research_ai.services.notebook_chat.rfp_details_tools import (
     UPDATE_RFP_DETAILS,
 )
 from research_ai.services.notebook_chat.web_fetch_tools import WEB_FETCH
+from research_ai.services.recruiting_chat.list_tools import READ_LIST, SET_LIST
 from research_ai.services.researcher_profile.openalex_tools import (
     GET_WORK_ABSTRACT,
     GET_WORK_FULLTEXT,
@@ -98,6 +101,8 @@ _LABELS = {
     GET_AUTHOR: "Looked up an author",
     GET_AUTHOR_WORKS: "Fetched an author's publications",
     FIND_PEOPLE: "Searched for people",
+    SET_LIST: "Updated the list",
+    READ_LIST: "Read the list",
     GET_WORK_FULLTEXT: "Read a paper",
     GET_WORK_ABSTRACT: "Read a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searched a paper",
@@ -131,6 +136,8 @@ _ACTIVE_LABELS = {
     GET_AUTHOR: "Looking up an author",
     GET_AUTHOR_WORKS: "Fetching an author's publications",
     FIND_PEOPLE: "Searching for people",
+    SET_LIST: "Updating the list",
+    READ_LIST: "Reading the list",
     GET_WORK_FULLTEXT: "Reading a paper",
     GET_WORK_ABSTRACT: "Reading a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searching a paper",
@@ -319,6 +326,11 @@ def _public_tool_call(event: ToolCallEvent, execution_active: bool) -> dict:
         if isinstance(note_id, int):
             public["note_id"] = note_id
             public["note_title"] = str(result.get("title") or "")
+    if succeeded and event.tool == SET_LIST:
+        # Tells a client its copy of the recruiting list is stale.
+        version = (event.result or {}).get("version")
+        if isinstance(version, int) and not isinstance(version, bool):
+            public["list_version"] = version
     if succeeded:
         sources = _sources(event)
         if sources:
