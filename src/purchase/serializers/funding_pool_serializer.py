@@ -172,7 +172,7 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
 
     def get_contributors(self, pool):
         """
-        Top contributors with their RSC/USD totals, plus the contributor count.
+        Every contributor with their RSC/USD totals, largest first, plus the count.
         """
         summary = pool.get_contributors_summary()
         context = self.context

@@ -125,10 +125,8 @@ class FundingPool(DefaultModel):
         """Total RSC ever contributed: holding + distributed."""
         return self.amount_holding + self.amount_distributed
 
-    def get_contributors_summary(
-        self, limit: int = 5
-    ) -> FundingPoolContributorsSummary:
-        """Rank contributors by total given; ``top`` holds the first ``limit``.
+    def get_contributors_summary(self) -> FundingPoolContributorsSummary:
+        """Rank every contributor by total given, largest first.
 
         RSC gifts and DAF (dollar) gifts are merged per user and ranked by
         their combined USD value (RSC at today's rate, DAF at face value).
@@ -138,7 +136,7 @@ class FundingPool(DefaultModel):
         )
         from user.models import User
 
-        totals_by_user = (
+        rows = list(
             self.purchases.filter(
                 purchase_type=Purchase.FUNDING_POOL_CONTRIBUTION,
                 paid_status=Purchase.PAID,
@@ -154,40 +152,32 @@ class FundingPool(DefaultModel):
             .values_list("user_id", "total")
         )
 
-        if not daf_cents_by_user:
-            rows = [
-                {"user_id": row["user_id"], "total_rsc": row["total_rsc"]}
-                for row in totals_by_user[:limit]
-            ]
-            total = totals_by_user.count()
-        else:
-            rsc_by_user = {row["user_id"]: row["total_rsc"] for row in totals_by_user}
+        if daf_cents_by_user:
+            rsc_by_user = {row["user_id"]: row["total_rsc"] for row in rows}
             try:
                 usd_per_rsc = float(RscExchangeRate.get_latest())
             except AttributeError:
                 usd_per_rsc = 0.0
-            user_ids = set(rsc_by_user) | set(daf_cents_by_user)
             rows = sorted(
                 (
                     {
                         "user_id": user_id,
                         "total_rsc": rsc_by_user.get(user_id, Decimal(0)),
                     }
-                    for user_id in user_ids
+                    for user_id in set(rsc_by_user) | set(daf_cents_by_user)
                 ),
                 key=lambda row: (
                     float(row["total_rsc"]) * usd_per_rsc
                     + daf_cents_by_user.get(row["user_id"], 0) / 100
                 ),
                 reverse=True,
-            )[:limit]
-            total = len(user_ids)
+            )
 
         users = User.objects.select_related("author_profile").in_bulk(
             [row["user_id"] for row in rows]
         )
         return {
-            "total": total,
+            "total": len(rows),
             "top": [
                 {
                     "user": users[row["user_id"]],
