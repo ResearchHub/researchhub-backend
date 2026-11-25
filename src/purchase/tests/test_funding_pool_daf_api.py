@@ -3,6 +3,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.contenttypes.models import ContentType
+from django.core.cache import cache
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -120,6 +121,28 @@ class FundingPoolDafApiTests(APITestCase):
         top = data["contributors"]["top"][0]
         self.assertEqual(top["id"], self.donor.id)
         self.assertEqual(top["total_contribution"]["usd"], 100000.0)
+
+    def test_gift_without_exchange_rate_still_succeeds(self, transfer):
+        """A DAF-only pool must serialize when no RSC rate exists, so a gift
+        whose transfer already went out never comes back as a 500."""
+        # Arrange
+        RscExchangeRate.objects.all().delete()
+        cache.delete(RscExchangeRate._LATEST_EXCHANGE_RATE_CACHE_KEY)
+
+        # Act
+        response = self._gift()
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        transfer.assert_called_once()
+        data = response.data
+        self.assertEqual(data["daf_amount_raised"], {"usd": 100000.0})
+        self.assertEqual(float(data["amount_raised"]["rsc"]), 0.0)
+        self.assertIsNone(data["amount_raised"]["usd"])
+        top = data["contributors"]["top"][0]
+        self.assertEqual(top["id"], self.donor.id)
+        self.assertEqual(float(top["total_contribution"]["rsc"]), 0.0)
+        self.assertIsNone(top["total_contribution"]["usd"])
 
     def test_gift_error_messages(self, transfer):
         cases = [

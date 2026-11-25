@@ -145,14 +145,32 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
 
     def get_amount_raised(self, pool):
         """RSC raised plus DAF dollars, as one total in both currencies."""
-        raised = self._amount_currency_dict(pool.amount_raised)
-        daf_usd = pool.daf_raised_cents() / 100
-        if daf_usd and raised["usd"] is not None:
-            raised["usd"] += daf_usd
-            raised["rsc"] = pool.amount_raised + Decimal(
-                str(RscExchangeRate.usd_to_rsc(daf_usd))
-            )
-        return raised
+        return self._with_daf_usd(
+            self._amount_currency_dict(pool.amount_raised),
+            pool.daf_raised_cents(),
+        )
+
+    @staticmethod
+    def _with_daf_usd(total: dict, daf_cents: int) -> dict:
+        """Fold DAF dollars into an RSC/USD total.
+
+        Without an exchange rate the DAF dollars can't be expressed in RSC, so
+        the total keeps its RSC figure and reports ``usd`` as unknown, the same
+        as the RSC-only missing-rate path. A zero RSC amount skips the rate
+        lookup in ``_amount_currency_dict``, so a DAF-only pool reaches the
+        conversion here even when no rate exists.
+        """
+        daf_usd = daf_cents / 100
+        if not daf_usd or total["usd"] is None:
+            return total
+        try:
+            daf_rsc = RscExchangeRate.usd_to_rsc(daf_usd)
+        except AttributeError:
+            return {"rsc": total["rsc"], "usd": None}
+        return {
+            "rsc": total["rsc"] + Decimal(str(daf_rsc)),
+            "usd": total["usd"] + daf_usd,
+        }
 
     def get_accepts_daf(self, pool):
         return pool.accepts_daf
@@ -184,14 +202,10 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
                 contributor["user"], context=context, **_context_fields
             )
             user_result = serializer.data
-            total = self._amount_currency_dict(contributor["total_rsc"])
-            daf_usd = contributor["total_daf_usd_cents"] / 100
-            if daf_usd and total["usd"] is not None:
-                total["usd"] += daf_usd
-                total["rsc"] = contributor["total_rsc"] + Decimal(
-                    str(RscExchangeRate.usd_to_rsc(daf_usd))
-                )
-            user_result["total_contribution"] = total
+            user_result["total_contribution"] = self._with_daf_usd(
+                self._amount_currency_dict(contributor["total_rsc"]),
+                contributor["total_daf_usd_cents"],
+            )
             top.append(user_result)
 
         return {"total": summary["total"], "top": top}
