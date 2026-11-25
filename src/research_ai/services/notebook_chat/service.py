@@ -260,7 +260,7 @@ class NotebookChatService:
         web_search_client=None,
         grant_toolset_factory=None,
         researcher_profile_toolset_factory=None,
-        people_search_toolset_factory=None,
+        people_search_toolset_factory=PeopleSearchToolset,
         chat_service: AgentChatService | None = None,
         conversation_service: AgentConversationService | None = None,
         note_conversation_service: NoteAgentConversationService | None = None,
@@ -291,11 +291,7 @@ class NotebookChatService:
             if researcher_profile_toolset_factory is None
             else researcher_profile_toolset_factory
         )
-        self._people_search_toolset_factory = (
-            PeopleSearchToolset
-            if people_search_toolset_factory is None
-            else people_search_toolset_factory
-        )
+        self._people_search_toolset_factory = people_search_toolset_factory
         self.chat = AgentChatService() if chat_service is None else chat_service
         self.conversations = (
             AgentConversationService()
