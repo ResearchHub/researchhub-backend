@@ -40,7 +40,7 @@ from feed.views.common import FeedPagination
 from feed.views.feed_view_mixin import FeedViewMixin
 from oauth.authentication import DelegatedTokenAuthentication, is_delegated
 from paper.related_models.paper_model import Paper
-from purchase.models import Fundraise
+from purchase.models import FundingPool, Fundraise
 from purchase.related_models.grant_application_model import GrantApplication
 from purchase.related_models.grant_model import Grant
 from purchase.related_models.purchase_model import Purchase
@@ -344,7 +344,12 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
                 ),
                 Prefetch(
                     "unified_document__grants",
-                    queryset=Grant.objects.select_related("funding_pool").annotate(
+                    queryset=Grant.objects.prefetch_related(
+                        Prefetch(
+                            "funding_pool",
+                            queryset=FundingPool.objects.with_daf_totals(),
+                        )
+                    ).annotate(
                         num_applicants=Count("applications", distinct=True),
                     ),
                 ),
