@@ -275,6 +275,7 @@ def _serialize_slim_funding_pool(pool):
         "amount_holding": _rsc_usd_amount(pool.amount_holding),
         "amount_distributed": _rsc_usd_amount(pool.amount_distributed),
         "amount_raised": _pool_amount_raised(pool),
+        "accepts_daf": pool.accepts_daf,
     }
 
 
