@@ -274,6 +274,7 @@ class DistributeDafTests(FundingPoolDafTestBase):
         self.assertIsNone(row.funding_pool_id)
         self.assertEqual(row.source_contribution_id, gift.id)
         self.assertEqual(row.user_id, self.donor.id)
+        self.assertEqual(row.distributed_by_id, self.creator.id)
         self.assertEqual(row.amount_cents, 2_000_000)
         self.assertEqual(row.fee_cents, 0)
         self.assertEqual(row.origin_fund_id, "fund-1")

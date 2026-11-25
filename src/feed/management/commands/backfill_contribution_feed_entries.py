@@ -120,11 +120,12 @@ class Command(BaseCommand):
         usd_ct = ContentType.objects.get_for_model(UsdFundraiseContribution)
 
         queryset = (
-            # Allocations of a pool gift have no feed entry of their own;
-            # pool gifts live on the RFP (see the post_save signal).
-            UsdFundraiseContribution.objects.filter(
-                is_refunded=False,
-                source_contribution__isnull=True,
+            # Pool gifts live on the RFP; allocations of a pool gift are
+            # credited to whoever allocated them (see the post_save signal).
+            UsdFundraiseContribution.objects.filter(is_refunded=False)
+            .exclude(
+                source_contribution__isnull=False,
+                distributed_by__isnull=True,
             )
             .select_related(
                 "user",
@@ -166,7 +167,7 @@ class Command(BaseCommand):
                     item_content_type_id=usd_ct.id,
                     action=FeedEntry.PUBLISH,
                     hub_ids=hub_ids,
-                    user_id=contribution.user_id,
+                    user_id=contribution.distributed_by_id or contribution.user_id,
                 )
                 processed += 1
 

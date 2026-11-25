@@ -527,6 +527,7 @@ class FundingPoolService:
                         destination_org_id=destination_org_id,
                         endaoment_transfer_id=gift.endaoment_transfer_id,
                         source_contribution=gift,
+                        distributed_by=distributed_by,
                     )
                 )
                 remaining_cents -= part_cents

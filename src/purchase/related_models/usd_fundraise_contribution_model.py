@@ -86,6 +86,14 @@ class UsdFundraiseContribution(DefaultModel):
         blank=True,
         db_comment="Pool gift this allocation was drawn from (allocations only)",
     )
+    distributed_by = models.ForeignKey(
+        "user.User",
+        on_delete=models.SET_NULL,
+        related_name="usd_contributions_distributed",
+        null=True,
+        blank=True,
+        db_comment="RFP creator or moderator who allocated it (allocations only)",
+    )
     amount_cents = models.IntegerField(help_text="Contribution amount in cents")
     fee_cents = models.IntegerField(default=0, help_text="9% fee in cents")
     is_refunded = models.BooleanField(default=False)

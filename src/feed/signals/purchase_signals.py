@@ -125,8 +125,9 @@ def handle_usd_contribution_feed_entry(sender, instance, created, **kwargs):
 
     - Direct gift to a proposal: entry on the proposal.
     - Gift to a funding pool: entry on the RFP, like RSC pool gifts.
-    - Allocation from a pool gift: no new entry (the donor's gift already has
-      one); refresh the proposal's and the RFP's entries.
+    - Allocation from a pool gift: entry on the proposal credited to whoever
+      allocated it, like an RSC pool distribution (whose audit Purchase is
+      credited to the distributor). Refresh the RFP's entries too.
     """
     if not created:
         return
@@ -153,6 +154,10 @@ def handle_usd_contribution_feed_entry(sender, instance, created, **kwargs):
         if instance.source_contribution_id is None:
             _create_contribution_feed_entry(instance, unified_document)
         else:
+            if instance.distributed_by_id is not None:
+                _create_contribution_feed_entry(
+                    instance, unified_document, user_id=instance.distributed_by_id
+                )
             source = UsdFundraiseContribution.objects.select_related(
                 "funding_pool__grant__unified_document"
             ).get(id=instance.source_contribution_id)
@@ -255,10 +260,12 @@ def _maybe_create_fully_funded_feed_entry(fundraise_id: int) -> None:
     transaction.on_commit(_create_if_fully_funded)
 
 
-def _create_contribution_feed_entry(instance, unified_document):
+def _create_contribution_feed_entry(instance, unified_document, user_id=None):
     """
-    Create a feed entry for a fundraise or funding-pool contribution.
+    Create a feed entry for a fundraise or funding-pool contribution, credited
+    to ``user_id`` (default: the contribution's user).
     """
+    user_id = user_id or instance.user_id
     content_type = ContentType.objects.get_for_model(instance)
     hub_ids = list(unified_document.hubs.values_list("id", flat=True))
     transaction.on_commit(
@@ -268,7 +275,7 @@ def _create_contribution_feed_entry(instance, unified_document):
                 content_type.id,
                 FeedEntry.PUBLISH,
                 hub_ids,
-                instance.user.id,
+                user_id,
             ),
             priority=1,
         )

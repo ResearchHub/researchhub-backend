@@ -262,11 +262,18 @@ class FundingPoolDafApiTests(APITestCase):
         self.assertEqual([row["id"] for row in results], [gift.id])
         self.assertEqual(results[0]["funding_pool"], self.pool.id)
         self.assertIsNone(results[0]["fundraise"])
-        # Feed: one entry for the gift, none for the allocations
+        # Feed: the gift on the RFP (credited to the donor) and each
+        # allocation on its proposal (credited to the RFP creator, like RSC)
         usd_entries = [
             c.kwargs["args"]
             for c in feed_task.apply_async.call_args_list
             if c.kwargs["args"][1] == usd_ct.id
         ]
-        self.assertEqual(len(usd_entries), 1)
-        self.assertEqual(usd_entries[0][0], gift.id)
+        allocation_ids = set(
+            UsdFundraiseContribution.objects.allocations().values_list("id", flat=True)
+        )
+        self.assertEqual(len(usd_entries), 6)
+        self.assertIn((gift.id, self.donor.id), [(e[0], e[4]) for e in usd_entries])
+        self.assertEqual(
+            {e[0] for e in usd_entries if e[4] == self.creator.id}, allocation_ids
+        )
