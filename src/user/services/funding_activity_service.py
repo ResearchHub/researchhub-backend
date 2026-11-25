@@ -234,12 +234,19 @@ class FundingActivityService:
     def get_usd_fundraise_payouts(cls, start_date=None, end_date=None):
         """
         Non-refunded USD contributions whose fundraise escrow is PAID.
+
+        Only direct gifts to proposals: pool DAF allocations are left out
+        (pool givers' credit is handled separately).
         """
-        qs = UsdFundraiseContribution.objects.filter(
-            is_refunded=False,
-            fundraise__escrow__status=Escrow.PAID,
-            fundraise__escrow__isnull=False,
-        ).select_related("user", "fundraise", "fundraise__unified_document")
+        qs = (
+            UsdFundraiseContribution.objects.direct()
+            .filter(
+                is_refunded=False,
+                fundraise__escrow__status=Escrow.PAID,
+                fundraise__escrow__isnull=False,
+            )
+            .select_related("user", "fundraise", "fundraise__unified_document")
+        )
         if start_date:
             qs = qs.filter(created_date__gte=start_date)
         if end_date:
@@ -459,6 +466,10 @@ class FundingActivityService:
         skips, same as _create_fundraise_payout_activity.
         """
         if contribution.is_refunded:
+            return None
+        if contribution.source_contribution_id or contribution.fundraise_id is None:
+            # Pool DAF gifts and their allocations are not direct proposal
+            # funding; pool givers' credit is handled separately.
             return None
         fundraise = (
             Fundraise.objects.filter(

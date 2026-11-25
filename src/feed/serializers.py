@@ -11,7 +11,10 @@ from paper.models import Paper
 from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.serializers import DynamicPurchaseSerializer
-from purchase.serializers.funding_pool_serializer import DynamicFundingPoolSerializer
+from purchase.serializers.funding_pool_serializer import (
+    FUNDING_POOL_AMOUNT_FIELDS,
+    DynamicFundingPoolSerializer,
+)
 from purchase.serializers.fundraise_serializer import DynamicFundraiseSerializer
 from purchase.serializers.grant_serializer import DynamicGrantSerializer
 from researchhub_comment.related_models.rh_comment_model import RhCommentModel
@@ -444,6 +447,7 @@ class PostSerializer(ContentObjectSerializer):
                     "applications",
                     "funding_pool",
                     "funding_mechanism",
+                    "accepts_daf",
                 ],
             )
             return serializer.data
@@ -593,7 +597,9 @@ class FundraiseContributionContentSerializer(serializers.Serializer):
             except Fundraise.DoesNotExist:
                 return None
         elif hasattr(obj, "amount_cents"):
-            # UsdFundraiseContribution
+            # UsdFundraiseContribution: a pool gift lives on the RFP.
+            if obj.funding_pool_id is not None:
+                return getattr(obj.funding_pool.grant, "unified_document", None)
             return getattr(obj.fundraise, "unified_document", None)
         return None
 
@@ -1294,13 +1300,7 @@ class RelatedWorkSerializer(serializers.Serializer):
             funding_pool = DynamicFundingPoolSerializer(
                 pool,
                 context=self.context,
-                _include_fields=(
-                    "id",
-                    "amount_holding",
-                    "amount_distributed",
-                    "amount_raised",
-                    "status",
-                ),
+                _include_fields=FUNDING_POOL_AMOUNT_FIELDS,
             ).data
 
         return {

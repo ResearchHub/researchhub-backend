@@ -262,7 +262,11 @@ def _get_unified_document(
                 except Fundraise.DoesNotExist:
                     doc = None
         case "usdfundraisecontribution":
-            doc = item.fundraise.unified_document
+            # A DAF gift to a funding pool lives on the RFP document.
+            if item.funding_pool_id is not None:
+                doc = getattr(item.funding_pool.grant, "unified_document", None)
+            else:
+                doc = item.fundraise.unified_document
         case "fundingactivity":
             doc = item.unified_document
         case _:

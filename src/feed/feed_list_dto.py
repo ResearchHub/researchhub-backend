@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Any
 
 from django.core.exceptions import ObjectDoesNotExist
@@ -273,8 +274,24 @@ def _serialize_slim_funding_pool(pool):
         "status": pool.status,
         "amount_holding": _rsc_usd_amount(pool.amount_holding),
         "amount_distributed": _rsc_usd_amount(pool.amount_distributed),
-        "amount_raised": _rsc_usd_amount(pool.amount_raised),
+        "amount_raised": _pool_amount_raised(pool),
+        "accepts_daf": pool.accepts_daf,
+        "daf_amount_raised": {"usd": pool.daf_raised_cents() / 100},
+        "daf_amount_holding": {"usd": pool.daf_holding_cents() / 100},
+        "daf_amount_distributed": {"usd": pool.daf_distributed_cents() / 100},
     }
+
+
+def _pool_amount_raised(pool):
+    """RSC raised plus DAF dollars, as one total in both currencies."""
+    raised = _rsc_usd_amount(pool.amount_raised)
+    daf_usd = pool.daf_raised_cents() / 100
+    if daf_usd and raised["usd"] is not None:
+        raised["usd"] += daf_usd
+        raised["rsc"] = pool.amount_raised + Decimal(
+            str(RscExchangeRate.usd_to_rsc(daf_usd))
+        )
+    return raised
 
 
 def _serialize_slim_grant(grant, context):
@@ -287,6 +304,7 @@ def _serialize_slim_grant(grant, context):
         "is_expired": grant.is_expired(),
         "is_active": grant.is_active(),
         "funding_mechanism": grant.funding_mechanism,
+        "accepts_daf": grant.accepts_daf,
     }
 
     all_applications = serialize_slim_grant_applications(grant, context)

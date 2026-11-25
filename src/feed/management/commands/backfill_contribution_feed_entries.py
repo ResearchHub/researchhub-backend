@@ -120,10 +120,17 @@ class Command(BaseCommand):
         usd_ct = ContentType.objects.get_for_model(UsdFundraiseContribution)
 
         queryset = (
+            # Allocations of a pool gift have no feed entry of their own;
+            # pool gifts live on the RFP (see the post_save signal).
             UsdFundraiseContribution.objects.filter(
                 is_refunded=False,
+                source_contribution__isnull=True,
             )
-            .select_related("user", "fundraise__unified_document")
+            .select_related(
+                "user",
+                "fundraise__unified_document",
+                "funding_pool__grant__unified_document",
+            )
             .order_by("id")
         )
 
@@ -144,7 +151,10 @@ class Command(BaseCommand):
 
         for contribution in queryset.iterator(chunk_size=500):
             try:
-                unified_doc = contribution.fundraise.unified_document
+                if contribution.funding_pool_id is not None:
+                    unified_doc = contribution.funding_pool.grant.unified_document
+                else:
+                    unified_doc = contribution.fundraise.unified_document
                 if not unified_doc:
                     skipped += 1
                     continue

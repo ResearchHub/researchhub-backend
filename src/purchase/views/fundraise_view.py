@@ -232,8 +232,10 @@ class FundraiseViewSet(viewsets.ModelViewSet):
     )
     def usd_contributions(self, request, *args, **kwargs):
         """
-        Return the authenticated user's USD fundraise contributions,
-        ordered by most recent first.
+        Return the authenticated user's USD (DAF) contributions, ordered by
+        most recent first: gifts to proposals and gifts to funding pools.
+        Allocations of a pool gift to proposals are left out, so each gift
+        shows once.
         """
         historical_rate_subquery = (
             RscExchangeRate.objects.filter(created_date__lte=OuterRef("created_date"))
@@ -245,6 +247,7 @@ class FundraiseViewSet(viewsets.ModelViewSet):
         contributions = (
             UsdFundraiseContribution.objects.for_user(request.user.id)
             .not_refunded()
+            .exclude(source_contribution__isnull=False)
             .select_related("fundraise")
             .annotate(
                 rsc_usd_rate_at_contribution=Subquery(

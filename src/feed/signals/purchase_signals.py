@@ -120,20 +120,46 @@ def handle_purchase_feed_entry(sender, instance, created, **kwargs):
 @receiver(post_save, sender=UsdFundraiseContribution)
 def handle_usd_contribution_feed_entry(sender, instance, created, **kwargs):
     """
-    When a USD fundraise contribution is created, create a new
-    feed entry for it and refresh existing document feed entries.
+    When a USD (DAF) contribution is created, create a feed entry for it and
+    refresh the document's existing feed entries.
+
+    - Direct gift to a proposal: entry on the proposal.
+    - Gift to a funding pool: entry on the RFP, like RSC pool gifts.
+    - Allocation from a pool gift: no new entry (the donor's gift already has
+      one); refresh the proposal's and the RFP's entries.
     """
     if not created:
         return
 
     try:
+        if instance.funding_pool_id is not None:
+            pool = FundingPool.objects.select_related("grant__unified_document").get(
+                id=instance.funding_pool_id
+            )
+            unified_document = getattr(pool.grant, "unified_document", None)
+            if not unified_document:
+                logger.warning("No unified document found for funding pool %s", pool.id)
+                return
+            _create_contribution_feed_entry(instance, unified_document)
+            _refresh_document_feed_entries(unified_document)
+            return
+
         fundraise = instance.fundraise
         unified_document = fundraise.unified_document
         if not unified_document:
             logger.warning(f"No unified document found for fundraise {fundraise.id}")
             return
 
-        _create_contribution_feed_entry(instance, unified_document)
+        if instance.source_contribution_id is None:
+            _create_contribution_feed_entry(instance, unified_document)
+        else:
+            source = UsdFundraiseContribution.objects.select_related(
+                "funding_pool__grant__unified_document"
+            ).get(id=instance.source_contribution_id)
+            pool_document = getattr(source.funding_pool.grant, "unified_document", None)
+            if pool_document:
+                _refresh_document_feed_entries(pool_document)
+
         _maybe_create_fully_funded_feed_entry(fundraise.id)
         _refresh_document_feed_entries(unified_document)
 

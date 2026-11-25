@@ -40,7 +40,8 @@ def get_contributor_metrics(period):
         .values_list("user_id", flat=True)
     )
     contributor_ids.update(
-        UsdFundraiseContribution.objects.not_refunded()
+        UsdFundraiseContribution.objects.direct()
+        .not_refunded()
         .filter(
             status=UsdFundraiseContribution.Status.SUBMITTED,
             created_date__gte=period.start,
