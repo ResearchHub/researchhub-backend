@@ -252,58 +252,103 @@ def _rank_people(fused: list[tuple[float, dict]]) -> list[_Candidate]:
     by_orcid: dict[str, str] = {}
     for rank, (score, work) in enumerate(fused, start=1):
         title = str(work.get("display_name") or "").strip()
-        if not title:
-            continue
-        relevance = score / top
-        authorships = [a for a in work.get("authorships") or [] if isinstance(a, dict)]
-        credited_here: set[str] = set()
-        for authorship in authorships:
-            author = authorship.get("author") or {}
-            author_id = normalize_openalex_id(author.get("id")).upper()
-            if not author_id:
-                continue
-            orcid = _bare_orcid(author.get("orcid"))
-            author_id = by_orcid.get(orcid, author_id) if orcid else author_id
-            position = str(authorship.get("author_position") or "middle")
-            corresponding = bool(authorship.get("is_corresponding"))
-            credit = _credit(position, corresponding, len(authorships))
-            if credit <= 0 or author_id in credited_here:
-                continue
-            candidate = candidates.get(author_id)
-            if candidate is None:
-                candidate = candidates[author_id] = _Candidate(
-                    author_id=author_id,
-                    name=str(author.get("display_name") or "").strip(),
-                    orcid=orcid,
-                    institution=None,
-                    country=None,
-                )
-            if orcid:
-                by_orcid.setdefault(orcid, author_id)
-            key = _norm_title(title)
-            if key in candidate.titles:
-                continue
-            candidate.titles.add(key)
-            credited_here.add(author_id)
-            _note_affiliation(
-                candidate, authorship, _year(work.get("publication_year"))
-            )
-            candidate.institution_ids.update(
-                normalize_openalex_id(i.get("id")).upper()
-                for i in authorship.get("institutions") or []
-                if i and i.get("id")
-            )
-            candidate.coauthor_ids.update(
-                normalize_openalex_id((other.get("author") or {}).get("id")).upper()
-                for other in authorships
-                if other is not authorship and (other.get("author") or {}).get("id")
-            )
-            contribution = relevance * credit
-            candidate.score += contribution
-            candidate.matches.append(
-                _Match(work, position, corresponding, credit, rank, contribution)
+        if title:
+            _credit_work(
+                work, _norm_title(title), rank, score / top, candidates, by_orcid
             )
     return _ordered(_merge_split_profiles(_ordered(candidates.values())))
+
+
+def _credit_work(
+    work: dict,
+    title_key: str,
+    rank: int,
+    relevance: float,
+    candidates: dict[str, _Candidate],
+    by_orcid: dict[str, str],
+):
+    """Credit each author of one matched work, once per person and title."""
+    authorships = [a for a in work.get("authorships") or [] if isinstance(a, dict)]
+    year = _year(work.get("publication_year"))
+    credited_here: set[str] = set()
+    for authorship in authorships:
+        author_id, orcid = _author_key(authorship, by_orcid)
+        if not author_id:
+            continue
+        position, corresponding, credit = _authorship_credit(
+            authorship, len(authorships)
+        )
+        if credit <= 0 or author_id in credited_here:
+            continue
+        candidate = _candidate_for(candidates, by_orcid, author_id, authorship, orcid)
+        if title_key in candidate.titles:
+            continue
+        candidate.titles.add(title_key)
+        credited_here.add(author_id)
+        match = _Match(work, position, corresponding, credit, rank, relevance * credit)
+        _add_match(candidate, match, authorship, authorships, year)
+
+
+def _author_key(authorship: dict, by_orcid: dict[str, str]) -> tuple[str, str | None]:
+    """The person's id (the first id seen with their ORCID) and bare ORCID."""
+    author = authorship.get("author") or {}
+    author_id = normalize_openalex_id(author.get("id")).upper()
+    orcid = _bare_orcid(author.get("orcid"))
+    if author_id and orcid:
+        author_id = by_orcid.get(orcid, author_id)
+    return author_id, orcid
+
+
+def _authorship_credit(authorship: dict, author_count: int) -> tuple[str, bool, float]:
+    position = str(authorship.get("author_position") or "middle")
+    corresponding = bool(authorship.get("is_corresponding"))
+    return position, corresponding, _credit(position, corresponding, author_count)
+
+
+def _candidate_for(
+    candidates: dict[str, _Candidate],
+    by_orcid: dict[str, str],
+    author_id: str,
+    authorship: dict,
+    orcid: str | None,
+) -> _Candidate:
+    """The person for ``author_id``, created on first sight."""
+    candidate = candidates.get(author_id)
+    if candidate is None:
+        author = authorship.get("author") or {}
+        candidate = candidates[author_id] = _Candidate(
+            author_id=author_id,
+            name=str(author.get("display_name") or "").strip(),
+            orcid=orcid,
+            institution=None,
+            country=None,
+        )
+    if orcid:
+        by_orcid.setdefault(orcid, author_id)
+    return candidate
+
+
+def _add_match(
+    candidate: _Candidate,
+    match: _Match,
+    authorship: dict,
+    authorships: list[dict],
+    year: int | None,
+):
+    """Add one credited work to a person, with its affiliation and co-authors."""
+    _note_affiliation(candidate, authorship, year)
+    candidate.institution_ids.update(
+        normalize_openalex_id(i.get("id")).upper()
+        for i in authorship.get("institutions") or []
+        if i and i.get("id")
+    )
+    candidate.coauthor_ids.update(
+        normalize_openalex_id((other.get("author") or {}).get("id")).upper()
+        for other in authorships
+        if other is not authorship and (other.get("author") or {}).get("id")
+    )
+    candidate.score += match.contribution
+    candidate.matches.append(match)
 
 
 def _ordered(candidates) -> list[_Candidate]:
@@ -359,50 +404,64 @@ def _linked(a: _Candidate, b: _Candidate) -> bool:
     )
 
 
+def _coauthored(a: _Candidate, b: _Candidate) -> bool:
+    """Whether the two appear on one matched work, which makes them two people."""
+    ids_a = {a.author_id, *a.merged_ids}
+    ids_b = {b.author_id, *b.merged_ids}
+    return bool(ids_a & b.coauthor_ids or ids_b & a.coauthor_ids)
+
+
+def _same_person(kept: _Candidate, candidate: _Candidate) -> bool:
+    """Whether ``candidate`` is a split profile of ``kept`` (see below)."""
+    if kept.orcid and candidate.orcid and kept.orcid != candidate.orcid:
+        return False
+    return (
+        _same_name(kept.name, candidate.name)
+        and _linked(kept, candidate)
+        and not _coauthored(kept, candidate)
+    )
+
+
 def _merge_split_profiles(ranked: list[_Candidate]) -> list[_Candidate]:
     """Fold OpenAlex split profiles of one person into their best-ranked one.
 
     OpenAlex sometimes files one person's papers under several author ids
     ("R. Clay Reid", "RC Reid"). Two ids are taken as one person when their
     names match (``_same_name``), their matched works share an institution or
-    a co-author, and they do not carry different ORCIDs. A matching name
-    alone is not enough: "Chilin Li" and "C. Y. Li" in one field are often two
-    people. The kept person lists the folded ids in ``merged_ids`` and takes
-    their matched works, so the evidence stays.
+    a co-author, they do not carry different ORCIDs, and they never appear on
+    the same matched work: two names on one paper are two contributors, even
+    "A. Smith" beside "Alex Smith". A matching name alone is not enough:
+    "Chilin Li" and "C. Y. Li" in one field are often two people. The kept
+    person lists the folded ids in ``merged_ids`` and takes their matched
+    works, so the evidence stays.
     """
     kept: list[_Candidate] = []
     by_surname: dict[str, list[_Candidate]] = {}
     for candidate in ranked:
         parts = _name_parts(candidate.name)
+        # A name without a given part is never merged, so it joins no group.
         peers = by_surname.setdefault(parts[0], []) if parts else []
-        target = next(
-            (
-                peer
-                for peer in peers
-                if _same_name(peer.name, candidate.name)
-                and _linked(peer, candidate)
-                and not (
-                    peer.orcid and candidate.orcid and peer.orcid != candidate.orcid
-                )
-            ),
-            None,
-        )
+        target = next((p for p in peers if _same_person(p, candidate)), None)
         if target is None:
             kept.append(candidate)
-            if parts:
-                peers.append(candidate)
-            continue
-        target.merged_ids.append(candidate.author_id)
-        target.orcid = target.orcid or candidate.orcid
-        target.institution_ids |= candidate.institution_ids
-        target.coauthor_ids |= candidate.coauthor_ids
-        for match in candidate.matches:
-            key = _norm_title(str(match.work.get("display_name") or ""))
-            if key not in target.titles:
-                target.titles.add(key)
-                target.matches.append(match)
-                target.score += match.contribution
+            peers.append(candidate)
+        else:
+            _absorb(target, candidate)
     return kept
+
+
+def _absorb(target: _Candidate, candidate: _Candidate):
+    """Fold ``candidate``'s id, ORCID, links and new matched works into ``target``."""
+    target.merged_ids.append(candidate.author_id)
+    target.orcid = target.orcid or candidate.orcid
+    target.institution_ids |= candidate.institution_ids
+    target.coauthor_ids |= candidate.coauthor_ids
+    for match in candidate.matches:
+        key = _norm_title(str(match.work.get("display_name") or ""))
+        if key not in target.titles:
+            target.titles.add(key)
+            target.matches.append(match)
+            target.score += match.contribution
 
 
 def _work_view(match: _Match) -> dict:

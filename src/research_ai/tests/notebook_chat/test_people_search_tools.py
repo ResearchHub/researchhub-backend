@@ -332,6 +332,102 @@ class FindPeopleDedupeTests(TestCase):
         # Assert
         self.assertEqual(_ids(result), ["A1", "A2"])
 
+    def _two_at_one_institution(self, name_1, name_2):
+        institution = ("I1", "Uni", "US")
+        return FakeOpenAlex(
+            semantic=[
+                _work(
+                    "W1",
+                    "One",
+                    [_authorship("A1", name_1, "first", institution=institution)],
+                ),
+                _work(
+                    "W2",
+                    "Two",
+                    [_authorship("A2", name_2, "first", institution=institution)],
+                ),
+            ]
+        )
+
+    def test_different_spelled_out_given_names_stay_two_people(self):
+        # Arrange: same initial and surname, but the given names differ.
+        client = self._two_at_one_institution("Yang Placeholder", "Yan Placeholder")
+
+        # Act
+        result = _find(client)
+
+        # Assert
+        self.assertEqual(_ids(result), ["A1", "A2"])
+
+    def test_name_without_a_given_part_is_never_merged(self):
+        # Arrange
+        client = self._two_at_one_institution("Ash Placeholder", "Placeholder")
+
+        # Act
+        result = _find(client)
+
+        # Assert
+        self.assertEqual(_ids(result), ["A1", "A2"])
+
+    def test_coauthors_with_compatible_names_on_one_paper_stay_two_people(self):
+        # Arrange: one paper lists both names at one institution.
+        institution = ("I1", "Uni", "US")
+        client = FakeOpenAlex(
+            semantic=[
+                _work(
+                    "W1",
+                    "One",
+                    [
+                        _authorship(
+                            "A1", "Ash Placeholder", "first", institution=institution
+                        ),
+                        _authorship(
+                            "A2", "A. Placeholder", "last", institution=institution
+                        ),
+                    ],
+                )
+            ]
+        )
+
+        # Act
+        result = _find(client)
+
+        # Assert
+        self.assertEqual(_ids(result), ["A1", "A2"])
+        self.assertNotIn("merged_openalex_ids", result["people"][0])
+
+    def test_coauthors_sharing_a_third_coauthor_stay_two_people(self):
+        # Arrange: A1 and A2 wrote W1 together with A5; A2 also leads W2.
+        client = FakeOpenAlex(
+            semantic=[
+                _work(
+                    "W1",
+                    "One",
+                    [
+                        _authorship("A1", "Ash Placeholder", "first"),
+                        _authorship("A5", "Co Author", "middle"),
+                        _authorship("A2", "A. Placeholder", "last"),
+                    ],
+                ),
+                _work(
+                    "W2",
+                    "Two",
+                    [
+                        _authorship("A2", "A. Placeholder", "first"),
+                        _authorship("A5", "Co Author", "last"),
+                    ],
+                ),
+            ]
+        )
+
+        # Act
+        result = _find(client)
+
+        # Assert
+        self.assertIn("A1", _ids(result))
+        self.assertIn("A2", _ids(result))
+        self.assertFalse(any("merged_openalex_ids" in p for p in result["people"]))
+
     def test_split_profiles_with_different_orcids_stay_two_people(self):
         # Arrange
         institution = ("I1", "Uni", "US")
@@ -644,6 +740,44 @@ class FindPeopleRecordTests(TestCase):
         self.assertEqual(person["country"], "FR")
         self.assertIsNone(person["h_index"])
         self.assertTrue(result["notes"])
+
+    def test_failed_lookup_keeps_the_newest_affiliation_over_a_lower_ranked_one(
+        self,
+    ):
+        # Arrange: the best-ranked work is the newer one.
+        client = FakeOpenAlex(
+            semantic=[
+                _work(
+                    "W1",
+                    "New",
+                    [
+                        _authorship(
+                            "A1", "Ash P", "first", institution=("I2", "U2", "FR")
+                        )
+                    ],
+                    year=2023,
+                ),
+                _work(
+                    "W2",
+                    "Old",
+                    [
+                        _authorship(
+                            "A1", "Ash P", "last", institution=("I1", "U1", "GB")
+                        )
+                    ],
+                    year=2015,
+                ),
+            ],
+            fail_authors=True,
+        )
+
+        # Act
+        result = _find(client)
+
+        # Assert
+        (person,) = result["people"]
+        self.assertEqual(person["institution"], "U2")
+        self.assertEqual(person["country"], "FR")
 
     def test_one_failed_search_returns_the_other_with_a_note(self):
         # Arrange
