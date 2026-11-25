@@ -126,7 +126,6 @@ class CreateDafContributionTests(FundingPoolDafTestBase):
         )
         self.assertEqual(self.pool.daf_raised_cents(), 10_000_000)
         self.assertEqual(self.pool.daf_holding_cents(), 10_000_000)
-        # RSC side untouched
         self.assertEqual(self.pool.amount_holding, Decimal(0))
 
     def test_gift_via_create_contribution_routes_usd(self):
@@ -285,7 +284,6 @@ class DistributeDafTests(FundingPoolDafTestBase):
         self.notification_service.notify_daf_allocation.assert_called_once_with(
             [row.id]
         )
-        # No money moved
         self.assertEqual(
             self.endaoment_service.transfer_to_researchhub_fund.call_count, 1
         )
@@ -307,7 +305,7 @@ class DistributeDafTests(FundingPoolDafTestBase):
         )
         self.assertEqual(rows[1].origin_fund_id, "fund-2")
 
-        # Act: the next allocation continues from what's left of the second gift
+        # Act
         application_2, _ = self._proposal()
         rows_2 = self._allocate(application_2, 3000)
 

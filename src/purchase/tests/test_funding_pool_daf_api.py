@@ -142,7 +142,6 @@ class FundingPoolDafApiTests(APITestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.data["message"], message)
 
-        # Toggle off
         self.grant.accepts_daf = False
         self.grant.save()
         response = self._gift()
@@ -165,7 +164,6 @@ class FundingPoolDafApiTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["daf_amount_holding"], {"usd": 30.0})
         self.assertEqual(response.data["daf_amount_distributed"], {"usd": 20.0})
-        # The combined total does not change when money moves to a proposal.
         self.assertEqual(response.data["amount_raised"]["usd"], 50.0)
         self.assertEqual(fundraise.usd_contributions.count(), 1)
 
@@ -238,32 +236,26 @@ class FundingPoolDafApiTests(APITestCase):
         self.client.force_authenticate(self.donor)
         donor_list = self.client.get("/api/fundraise/usd_contributions/")
 
-        # Assert: analytics leave pool money out
+        # Assert
         self.assertEqual(metrics["funded"]["usd"], 0)
         self.assertEqual(metrics["funded"]["payment_methods"]["daf"], 0)
-        # Donor overview: $100k in the pool part, nothing in proposals
         self.assertEqual(overview["distributed_funds"]["usd"], 100000.0)
         self.assertEqual(overview["supported_proposals"], [])
         self.assertEqual(len(overview["supported_grants"]), 1)
         self.assertEqual(
             overview["supported_grants"][0]["funded_amount"]["usd"], 100000.0
         )
-        # Each proposal counts $20k, each CSV one row pointing at the gift
         for (_application, fundraise), rows in zip(proposals, csv_rows):
             self.assertEqual(fundraise.get_amount_raised("USD"), 20000.0)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0][-2], gift.id)
-        # Pool totals
         pool = FundingPool.objects.get(id=self.pool.id)
         self.assertEqual(pool.daf_raised_cents(), 10_000_000)
         self.assertEqual(pool.daf_holding_cents(), 0)
-        # Donor's own list shows the gift only
         results = donor_list.data.get("results", donor_list.data)
         self.assertEqual([row["id"] for row in results], [gift.id])
         self.assertEqual(results[0]["funding_pool"], self.pool.id)
         self.assertIsNone(results[0]["fundraise"])
-        # Feed: the gift on the RFP (credited to the donor) and each
-        # allocation on its proposal (credited to the RFP creator, like RSC)
         usd_entries = [
             c.kwargs["args"]
             for c in feed_task.apply_async.call_args_list

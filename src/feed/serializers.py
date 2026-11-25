@@ -597,7 +597,6 @@ class FundraiseContributionContentSerializer(serializers.Serializer):
             except Fundraise.DoesNotExist:
                 return None
         elif hasattr(obj, "amount_cents"):
-            # UsdFundraiseContribution: a pool gift lives on the RFP.
             if obj.funding_pool_id is not None:
                 return getattr(obj.funding_pool.grant, "unified_document", None)
             return getattr(obj.fundraise, "unified_document", None)

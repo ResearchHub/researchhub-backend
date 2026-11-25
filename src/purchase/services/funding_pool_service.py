@@ -271,8 +271,6 @@ class FundingPoolService:
             endaoment_transfer_id = self.fundraise_service.submit_daf_transfer(
                 user, origin_fund_id, total_amount_cents
             )
-            # Money has left the donor's fund; keep a trace even if the write
-            # below fails, so staff can match the transfer by hand.
             logger.info(
                 "Endaoment transfer %s submitted for funding pool %s "
                 "(user=%s, amount_cents=%s, fee_cents=%s)",
@@ -533,7 +531,6 @@ class FundingPoolService:
                 remaining_cents -= part_cents
 
             if remaining_cents > 0:
-                # Holding said there was enough; the gifts disagree.
                 logger.error(
                     "DAF allocation for pool %s short by %s cents",
                     pool.id,

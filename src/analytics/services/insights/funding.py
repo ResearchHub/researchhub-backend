@@ -108,7 +108,6 @@ def get_funding_metrics(period):
         created_date__gte=period.start,
         created_date__lt=period.end,
     )
-    # Direct proposal gifts only: pool money is left out, as for RSC pools.
     usd_contributions = (
         UsdFundraiseContribution.objects.direct()
         .not_refunded()

@@ -468,8 +468,6 @@ class FundingActivityService:
         if contribution.is_refunded:
             return None
         if contribution.source_contribution_id or contribution.fundraise_id is None:
-            # Pool DAF gifts and their allocations are not direct proposal
-            # funding; pool givers' credit is handled separately.
             return None
         fundraise = (
             Fundraise.objects.filter(

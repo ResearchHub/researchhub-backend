@@ -924,8 +924,6 @@ class FundraiseService:
                 raise ValueError("Fundraise has no funds to payout")
 
             has_rsc = fundraise.escrow.amount_holding > 0
-            # USD (DAF) dollars are granted to the nonprofit by staff, outside
-            # the escrow. A proposal funded only in dollars still completes.
             has_usd = fundraise.usd_contributions.not_refunded().exists()
             if not has_rsc and not has_usd:
                 raise ValueError("Fundraise has no funds to payout")
@@ -934,8 +932,6 @@ class FundraiseService:
                 if not fundraise.payout_funds():
                     raise RuntimeError("Failed to payout funds")
             else:
-                # Nothing to pay in RSC: mark the escrow paid so the USD
-                # contributions are recorded as funding, as after an RSC payout.
                 fundraise.escrow.set_paid_status(should_save=True)
 
             FundingDistribution.objects.filter(
@@ -1047,7 +1043,6 @@ class FundraiseService:
             contributor_name = f"{c.user.first_name} {c.user.last_name}".strip()
             rfp_title = ""
             if c.source_contribution_id:
-                # Allocated from a funding pool gift: name the RFP it came from.
                 pool = c.source_contribution.funding_pool
                 if pool.id not in rfp_titles:
                     rfp_document = pool.grant.unified_document.get_document()

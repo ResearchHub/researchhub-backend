@@ -34,14 +34,11 @@ class FundraiseNotificationService:
                 "user__author_profile", "fundraise__unified_document"
             ).get(id=contribution_id)
             if contribution.fundraise_id is None:
-                # A DAF gift to a funding pool, not to a proposal.
                 self.notify_grant_authors_usd(contribution.id)
                 return
             fundraise = contribution.fundraise
             usd_amount = contribution.amount_cents / 100
             rsc_amount = str(RscExchangeRate.usd_to_rsc(usd_amount))
-            # An allocation moves pool dollars the donor already gave (and got
-            # a receipt for), so it sends no second receipt.
             receipt_target = (
                 None if contribution.source_contribution_id else "a proposal"
             )

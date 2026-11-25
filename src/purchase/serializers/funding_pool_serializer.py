@@ -55,9 +55,6 @@ class FundingPoolContributionSerializer(serializers.Serializer):
         choices=[(RSC, RSC), (USD, USD)], default=RSC
     )
     use_credits = serializers.BooleanField(default=True)
-    # Endaoment fund (DAF) the donor gives from; USD only. Pairing with
-    # `amount_currency` is checked by the service so the error reaches the
-    # client as a plain `message`.
     origin_fund_id = serializers.CharField(
         max_length=255, required=False, allow_blank=True, allow_null=True
     )
@@ -68,7 +65,6 @@ class FundingPoolContributionSerializer(serializers.Serializer):
         return value
 
     def validate(self, data):
-        # USD amounts are whole cents.
         if data.get("amount_currency") == USD and (
             data["amount"] != data["amount"].to_integral_value()
         ):
