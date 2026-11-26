@@ -1,11 +1,13 @@
 import logging
 import time
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from analytics.tasks import track_revenue_event
 from purchase.endaoment import EndaomentService
@@ -61,6 +63,8 @@ USD_CONTRIBUTION_CSV_HEADERS = [
     "contribution_date",
     "status",
     "is_refunded",
+    "source_contribution_id",
+    "rfp_title",
 ]
 
 logger = logging.getLogger(__name__)
@@ -181,17 +185,9 @@ class FundraiseService:
         if currency == USD:
             # USD contributions use cents
             try:
-                amount_cents = int(amount)
-            except ValueError, TypeError:
-                return None, "Invalid amount"
-
-            # Check if amount is within limits
-            if (
-                amount_cents < MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS
-                or amount_cents > MAXIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS
-            ):
-                min_dollars = MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS / 100
-                return None, f"Invalid amount. Minimum is ${min_dollars:.2f}"
+                amount_cents = self.validate_usd_amount_cents(amount)
+            except ValueError as error:
+                return None, str(error)
 
             return self.create_usd_contribution(
                 user=user,
@@ -304,6 +300,53 @@ class FundraiseService:
         fundraise.save()
 
         return fundraise
+
+    def validate_goal_amount(
+        self, fundraise, goal_amount, goal_currency=USD
+    ) -> Decimal:
+        """Reject a goal change that the update would not apply."""
+        try:
+            goal_amount = Decimal(goal_amount)
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValidationError("Invalid goal_amount") from exc
+
+        if not goal_amount.is_finite():
+            raise ValidationError("Invalid goal_amount")
+
+        if goal_amount <= 0:
+            raise ValidationError("goal_amount must be greater than 0")
+
+        try:
+            Fundraise._meta.get_field("goal_amount").run_validators(goal_amount)
+        except DjangoValidationError as exc:
+            raise ValidationError("goal_amount is out of range") from exc
+
+        if goal_currency != USD:
+            raise ValidationError("goal_currency must be USD")
+
+        if fundraise.status != Fundraise.OPEN:
+            raise ValidationError("Only OPEN fundraises can update their goal")
+
+        return goal_amount
+
+    def update_goal_amount(
+        self,
+        fundraise: Fundraise,
+        goal_amount: Decimal,
+        goal_currency: str = USD,
+    ) -> Fundraise:
+        """Update an OPEN fundraise goal."""
+        goal_amount = self.validate_goal_amount(fundraise, goal_amount, goal_currency)
+
+        with transaction.atomic():
+            locked = Fundraise.objects.select_for_update().get(pk=fundraise.pk)
+            if locked.status != Fundraise.OPEN:
+                raise ValidationError("Only OPEN fundraises can update their goal")
+
+            locked.goal_amount = goal_amount
+            locked.goal_currency = goal_currency
+            locked.save(update_fields=["goal_amount", "goal_currency", "updated_date"])
+            return locked
 
     def create_rsc_contribution(
         self,
@@ -581,19 +624,11 @@ class FundraiseService:
             return None, error
 
         try:
-            # Note: The destination fund is ResearchHub's fund.
-            # The actual transfer to the nonprofit org is handled manually.
-            transfer_result = self.endaoment_service.transfer_to_researchhub_fund(
-                user=user,
-                origin_fund_id=origin_fund_id,
-                amount_cents=total_amount_cents,
+            endaoment_transfer_id = self.submit_daf_transfer(
+                user, origin_fund_id, total_amount_cents
             )
-            endaoment_transfer_id = transfer_result.get("id")
-        except EndaomentAccount.DoesNotExist:
-            return None, "Endaoment account not connected"
-        except Exception:
-            logger.exception("Failed to create Endaoment grant")
-            return None, "Failed to submit Endaoment grant"
+        except ValueError as error:
+            return None, str(error)
 
         try:
             contribution, error = self._record_usd_contribution(
@@ -687,6 +722,63 @@ class FundraiseService:
             )
 
         return contribution, None
+
+    @staticmethod
+    def validate_usd_amount_cents(amount) -> int:
+        """
+        Return ``amount`` as whole cents within the USD contribution limits.
+
+        Raises:
+            ValueError: If the amount is not whole cents or is out of range.
+        """
+        try:
+            amount_decimal = Decimal(str(amount))
+        except ArithmeticError, TypeError, ValueError:
+            raise ValueError("Invalid amount") from None
+
+        if (
+            not amount_decimal.is_finite()
+            or amount_decimal != amount_decimal.to_integral_value()
+        ):
+            raise ValueError("Invalid amount")
+
+        amount_cents = int(amount_decimal)
+        if (
+            amount_cents < MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS
+            or amount_cents > MAXIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS
+        ):
+            min_dollars = MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS / 100
+            raise ValueError(f"Invalid amount. Minimum is ${min_dollars:.2f}")
+
+        return amount_cents
+
+    def submit_daf_transfer(
+        self, user: User, origin_fund_id: str, total_amount_cents: int
+    ) -> str | None:
+        """
+        Move ``total_amount_cents`` from the donor's fund to the ResearchHub
+        Charitable Fund in Endaoment and return the transfer ID.
+
+        The transfer knows nothing about proposals or pools: staff later grant
+        the dollars to the right nonprofit by hand.
+
+        Raises:
+            ValueError: If the donor has no Endaoment account or the transfer
+                fails.
+        """
+        try:
+            transfer_result = self.endaoment_service.transfer_to_researchhub_fund(
+                user=user,
+                origin_fund_id=origin_fund_id,
+                amount_cents=total_amount_cents,
+            )
+        except EndaomentAccount.DoesNotExist:
+            raise ValueError("Endaoment account not connected") from None
+        except Exception:
+            logger.exception("Failed to create Endaoment grant")
+            raise ValueError("Failed to submit Endaoment grant") from None
+
+        return transfer_result.get("id")
 
     def _refund_contribution_debit(
         self,
@@ -862,6 +954,9 @@ class FundraiseService:
         """
         Mark all USD contributions as refunded/cancelled.
         Actual refunds are handled externally via Endaoment.
+
+        Allocations from a funding pool go back to the pool, not to the donor,
+        so they get RETURNED_TO_POOL and must not be refunded through Endaoment.
         """
         for usd_contribution in fundraise.usd_contributions.filter(is_refunded=False):
             usd_contribution.mark_refunded()
@@ -871,9 +966,9 @@ class FundraiseService:
     def complete_fundraise(self, fundraise: Fundraise) -> None:
         """
         Complete a fundraise and payout funds to the recipient.
-        Only works if the fundraise is in OPEN status and has escrow funds or
-        non-refunded USD contributions. USD is transferred to the nonprofit
-        outside this flow, so a USD-only fundraise just settles its empty escrow.
+        Only works if the fundraise is in OPEN status and has escrow RSC or
+        non-refunded USD contributions (paid out by staff, outside the escrow),
+        so a USD-only fundraise just settles its empty escrow.
         Marks any APPLIED FundingDistribution rows as SETTLED after payout.
 
         Args:
@@ -1007,9 +1102,13 @@ class FundraiseService:
 
         contributions = (
             fundraise.usd_contributions.all()
-            .select_related("user")
+            .select_related(
+                "user",
+                "source_contribution__funding_pool__grant__unified_document",
+            )
             .order_by("created_date")
         )
+        rfp_titles: dict[int, str] = {}
 
         rows = []
         for c in contributions.iterator():
@@ -1017,6 +1116,13 @@ class FundraiseService:
             fee_usd = c.fee_cents / 100
             net_usd = (c.amount_cents - c.fee_cents) / 100
             contributor_name = f"{c.user.first_name} {c.user.last_name}".strip()
+            rfp_title = ""
+            if c.source_contribution_id:
+                pool = c.source_contribution.funding_pool
+                if pool.id not in rfp_titles:
+                    rfp_document = pool.grant.unified_document.get_document()
+                    rfp_titles[pool.id] = rfp_document.title if rfp_document else ""
+                rfp_title = rfp_titles[pool.id]
 
             rows.append(
                 [
@@ -1037,6 +1143,8 @@ class FundraiseService:
                     c.created_date.strftime("%Y-%m-%d %H:%M:%S"),
                     c.status,
                     c.is_refunded,
+                    c.source_contribution_id or "",
+                    rfp_title,
                 ]
             )
 

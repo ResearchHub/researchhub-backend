@@ -8,7 +8,6 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import (
-    AllowAny,
     IsAuthenticated,
     IsAuthenticatedOrReadOnly,
 )
@@ -38,6 +37,7 @@ from researchhub_comment.constants.rh_comment_view_constants import (
     PAPER,
     RESEARCHHUB_POST,
 )
+from researchhub_comment.events import publish_comment_submitted
 from researchhub_comment.filters import RHCommentFilter
 from researchhub_comment.models import RhCommentModel
 from researchhub_comment.permissions import (
@@ -349,6 +349,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                 }
             )
             rh_comment, _ = RhCommentModel.create_from_data(data)
+            publish_comment_submitted(sender=RhCommentModel, comment_id=rh_comment.id)
 
             unified_document = rh_comment.unified_document
             self.add_upvote(user, rh_comment)
@@ -594,6 +595,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
     def perform_update(self, serializer):
         instance = serializer.save()
         instance.update_comment_content()
+        publish_comment_submitted(sender=RhCommentModel, comment_id=instance.id)
 
     @action(
         detail=True,
@@ -615,11 +617,11 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
     @action(
         detail=True,
         methods=["GET"],
-        permission_classes=[AllowAny],
+        permission_classes=[ThreadViewingPermissions],
     )
     def get_comment(self, request, model=None, model_object_id=None, pk=None):
+        comment = self.get_object()
         try:
-            comment = self.get_object()
             context = self._get_retrieve_context()
             serializer = self.get_serializer(
                 comment,

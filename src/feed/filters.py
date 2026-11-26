@@ -23,6 +23,7 @@ from django.utils import timezone
 from rest_framework.filters import OrderingFilter
 from rest_framework.request import Request
 
+from feed.services.proposal_ranking_service import ProposalRankingService
 from purchase.related_models.fundraise_model import Fundraise
 from purchase.related_models.grant_application_model import approved_proposal_filters
 from purchase.related_models.grant_model import Grant
@@ -94,14 +95,10 @@ class FundOrderingFilter(OrderingFilter):
         """Apply custom sorting based on order value."""
         ordering_list = self.get_ordering(request, queryset, view)
         ordering = ordering_list[0].lstrip("-") if ordering_list else "newest"
-        grant_id = request.query_params.get("grant_id")
 
         if ordering == "newest":
             return self._apply_newest_sorting(queryset, model_config)
         elif ordering == "best":
-            # For RFP applications (when grant_id is passed), sort by most funded
-            if grant_id:
-                return self._apply_amount_raised_sorting(queryset, Fundraise)
             return self._apply_best_sorting(queryset, model_config)
         elif ordering == "upvotes":
             return self._apply_upvotes_sorting(queryset)
@@ -206,70 +203,8 @@ class FundOrderingFilter(OrderingFilter):
         queryset: QuerySet,
         model_config: dict[str, type[Grant] | type[Fundraise] | str],
     ) -> QuerySet:
-        """
-        Sort by best with conditional logic (for fundraises/proposals only):
-        - Active open items: sort by amount raised (desc), then created date (desc)
-        - Expired open items: sort by created date (desc) only
-        - Closed items: sort by created date (desc) only
-        """
-        open_status = Fundraise.OPEN
-        now = timezone.now()
-
-        amount_expr = Coalesce(
-            Sum(
-                F("unified_document__fundraises__escrow__amount_holding")
-                + F("unified_document__fundraises__escrow__amount_paid"),
-                filter=Q(unified_document__fundraises__status=open_status),
-            ),
-            Value(0),
-            output_field=DecimalField(max_digits=19, decimal_places=10),
-        )
-
-        has_open_item = Exists(
-            Fundraise.objects.filter(
-                unified_document_id=OuterRef("unified_document_id"), status=open_status
-            )
-        )
-
-        earliest_open_end_date = (
-            Fundraise.objects.filter(
-                unified_document_id=OuterRef("unified_document_id"), status=open_status
-            )
-            .values("end_date")
-            .order_by("end_date")[:1]
-        )
-
-        queryset = queryset.annotate(
-            has_open=has_open_item,
-            earliest_open_end_date=Subquery(
-                earliest_open_end_date, output_field=DateTimeField()
-            ),
-            sort_option=Case(
-                When(
-                    has_open=True, earliest_open_end_date__gte=now, then=Value(0)
-                ),  # Active
-                When(
-                    has_open=True, earliest_open_end_date__isnull=True, then=Value(0)
-                ),  # Active (no end date)
-                When(
-                    has_open=True, earliest_open_end_date__lt=now, then=Value(1)
-                ),  # Expired
-                default=Value(2),  # Closed
-                output_field=IntegerField(),
-            ),
-        )
-
-        queryset = queryset.annotate(
-            amount=Case(
-                When(
-                    sort_option=0, then=amount_expr
-                ),  # Only active items sorted by amount
-                default=Value(0),
-                output_field=DecimalField(max_digits=19, decimal_places=10),
-            ),
-        )
-
-        return queryset.order_by("sort_option", "-amount", "-created_date")
+        """Rank proposals with ProposalRankingService (see its module docstring)."""
+        return ProposalRankingService().order_posts(queryset)
 
     def _apply_upvotes_sorting(self, queryset: QuerySet) -> QuerySet:
         """Use document_filter upvotes if available, otherwise fallback to post score"""

@@ -13,6 +13,7 @@ def get_funded_fundraise_ids(user_id: int) -> set[int]:
     )
     usd_funded = set(
         UsdFundraiseContribution.objects.for_user(user_id)
+        .direct()
         .not_refunded()
         .values_list("fundraise_id", flat=True)
     )

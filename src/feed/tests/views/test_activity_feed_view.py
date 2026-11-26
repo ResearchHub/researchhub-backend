@@ -1679,15 +1679,6 @@ class UserActivityAuthTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
-    def test_requires_user_id(self):
-        """The user activity feed requires a user ID."""
-        # Act
-        resp = self.client.get(USER_ACTIVITY_URL)
-
-        # Assert
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("user_id", resp.data)
-
     def test_requires_authentication(self):
         """The user activity feed rejects anonymous requests."""
         # Arrange
@@ -1826,6 +1817,21 @@ class UserActivityFeedTests(APITestCase):
             },
         )
         self.assertEqual(resp.data["count"], len(ids))
+
+    def test_defaults_to_the_requesting_user(self):
+        """Without a user ID, the feed returns the requesting user's activity."""
+        # Arrange
+        explicit = self.client.get(USER_ACTIVITY_URL, {"user_id": self.user.id})
+
+        # Act
+        resp = self.client.get(USER_ACTIVITY_URL)
+
+        # Assert
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            {entry["id"] for entry in resp.data["results"]},
+            {entry["id"] for entry in explicit.data["results"]},
+        )
 
     def test_hides_private_proposals_from_co_applicants(self):
         """The feed hides a co-applicant's private proposal."""

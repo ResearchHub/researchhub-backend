@@ -23,6 +23,7 @@ class UsdFundraiseContributionSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "fundraise",
+            "funding_pool",
             "amount_cents",
             "amount_usd",
             "amount_rsc",
