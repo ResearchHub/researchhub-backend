@@ -32,6 +32,7 @@ from feed.grant_feed_cache import (
 from feed.services.proposal_ranking_service import assessed_review_queryset
 from feed.views.feed_view_mixin import FeedViewMixin
 from feed.views.grant_cache_mixin import GrantCacheMixin
+from purchase.related_models.funding_pool_model import FundingPool
 from purchase.related_models.fundraise_model import Fundraise
 from purchase.related_models.grant_model import Grant
 from researchhub_document.related_models.constants.document_type import GRANT
@@ -105,7 +106,10 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
 
         prefetch_related = [
             "unified_document__hubs",
-            "unified_document__grants__funding_pool",
+            Prefetch(
+                "unified_document__grants__funding_pool",
+                queryset=FundingPool.objects.with_daf_totals(),
+            ),
             "unified_document__grants__applications__applicant__author_profile",
             Prefetch(
                 "unified_document__grants__applications__preregistration_post__unified_document__reviews",

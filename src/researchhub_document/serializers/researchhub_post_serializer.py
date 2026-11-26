@@ -336,6 +336,7 @@ class ResearchhubPostSerializer(
                     "applicant_count": applicant_counts.get(grant.id, 0),
                     "application_visibility": grant.application_visibility,
                     "funding_mechanism": grant.funding_mechanism,
+                    "accepts_daf": grant.accepts_daf,
                     "application_id": application.id,
                     "created_by": {"id": grant.created_by_id},
                     "funding_pool": self._serialize_grant_funding_pool(grant),
@@ -351,6 +352,7 @@ class ResearchhubPostSerializer(
     def _serialize_grant_funding_pool(self, grant):
         """Expose pool holding/distributed/raised on nested grants[]."""
         from purchase.serializers.funding_pool_serializer import (
+            FUNDING_POOL_AMOUNT_FIELDS,
             DynamicFundingPoolSerializer,
         )
 
@@ -366,13 +368,7 @@ class ResearchhubPostSerializer(
         return DynamicFundingPoolSerializer(
             pool,
             context=self.context,
-            _include_fields=(
-                "id",
-                "amount_holding",
-                "amount_distributed",
-                "amount_raised",
-                "status",
-            ),
+            _include_fields=FUNDING_POOL_AMOUNT_FIELDS,
         ).data
 
     @staticmethod

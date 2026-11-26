@@ -444,6 +444,7 @@ class PostSerializer(ContentObjectSerializer):
                     "applications",
                     "funding_pool",
                     "funding_mechanism",
+                    "accepts_daf",
                 ],
             )
             return serializer.data
@@ -593,7 +594,8 @@ class FundraiseContributionContentSerializer(serializers.Serializer):
             except Fundraise.DoesNotExist:
                 return None
         elif hasattr(obj, "amount_cents"):
-            # UsdFundraiseContribution
+            if obj.funding_pool_id is not None:
+                return getattr(obj.funding_pool.grant, "unified_document", None)
             return getattr(obj.fundraise, "unified_document", None)
         return None
 
@@ -1300,6 +1302,7 @@ class RelatedWorkSerializer(serializers.Serializer):
                     "amount_distributed",
                     "amount_raised",
                     "status",
+                    "accepts_daf",
                 ),
             ).data
 
