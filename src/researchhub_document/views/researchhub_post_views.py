@@ -572,16 +572,24 @@ class ResearchhubPostViewSet(
                     ):
                         grant_data["application_visibility"] = application_visibility
 
+                    draft_settings = (
+                        getattr(note, "grant_settings", None)
+                        if note is not None
+                        else None
+                    )
                     if "grant_funding_mechanism" in data:
                         grant_data["funding_mechanism"] = data.get(
                             "grant_funding_mechanism"
                         )
-                    elif note is not None:
-                        draft_settings = getattr(note, "grant_settings", None)
-                        if draft_settings is not None:
-                            grant_data["funding_mechanism"] = (
-                                draft_settings.funding_mechanism
-                            )
+                    elif draft_settings is not None:
+                        grant_data["funding_mechanism"] = (
+                            draft_settings.funding_mechanism
+                        )
+
+                    if data.get("grant_accepts_daf") is not None:
+                        grant_data["accepts_daf"] = data.get("grant_accepts_daf")
+                    elif draft_settings is not None:
+                        grant_data["accepts_daf"] = draft_settings.accepts_daf
 
                     grant_serializer = GrantCreateSerializer(data=grant_data)
                     grant_serializer.is_valid(raise_exception=True)
@@ -670,6 +678,7 @@ class ResearchhubPostViewSet(
                         "contacts",
                         "application_visibility",
                         "funding_mechanism",
+                        "accepts_daf",
                         "funding_pool",
                     ],
                 ).data
@@ -797,6 +806,9 @@ class ResearchhubPostViewSet(
                     ):
                         grant_data["application_visibility"] = application_visibility
 
+                    if data.get("grant_accepts_daf") is not None:
+                        grant_data["accepts_daf"] = data.get("grant_accepts_daf")
+
                     grant_serializer = GrantCreateSerializer(data=grant_data)
                     grant_serializer.is_valid(raise_exception=True)
 
@@ -825,6 +837,10 @@ class ResearchhubPostViewSet(
                     else:
                         existing_grant.contacts.clear()
 
+                    if "accepts_daf" in grant_serializer.validated_data:
+                        existing_grant.accepts_daf = grant_serializer.validated_data[
+                            "accepts_daf"
+                        ]
                     existing_grant.save()
                     grant = existing_grant
                     cache.delete("grant_available_funding")
@@ -892,6 +908,7 @@ class ResearchhubPostViewSet(
                         "contacts",
                         "application_visibility",
                         "funding_mechanism",
+                        "accepts_daf",
                         "funding_pool",
                     ],
                 ).data

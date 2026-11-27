@@ -27,6 +27,7 @@ POST_GRANT_FIELDS = [
     "applications",
     "application_visibility",
     "funding_mechanism",
+    "accepts_daf",
     "funding_pool",
 ]
 

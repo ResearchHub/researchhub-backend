@@ -127,13 +127,38 @@ def handle_usd_contribution_feed_entry(sender, instance, created, **kwargs):
         return
 
     try:
+        if instance.funding_pool_id is not None:
+            pool = FundingPool.objects.select_related("grant__unified_document").get(
+                id=instance.funding_pool_id
+            )
+            unified_document = getattr(pool.grant, "unified_document", None)
+            if not unified_document:
+                logger.warning("No unified document found for funding pool %s", pool.id)
+                return
+            _create_contribution_feed_entry(instance, unified_document)
+            _refresh_document_feed_entries(unified_document)
+            return
+
         fundraise = instance.fundraise
         unified_document = fundraise.unified_document
         if not unified_document:
             logger.warning(f"No unified document found for fundraise {fundraise.id}")
             return
 
-        _create_contribution_feed_entry(instance, unified_document)
+        if instance.source_contribution_id is None:
+            _create_contribution_feed_entry(instance, unified_document)
+        else:
+            if instance.distributed_by_id is not None:
+                _create_contribution_feed_entry(
+                    instance, unified_document, user_id=instance.distributed_by_id
+                )
+            source = UsdFundraiseContribution.objects.select_related(
+                "funding_pool__grant__unified_document"
+            ).get(id=instance.source_contribution_id)
+            pool_document = getattr(source.funding_pool.grant, "unified_document", None)
+            if pool_document:
+                _refresh_document_feed_entries(pool_document)
+
         _maybe_create_fully_funded_feed_entry(fundraise.id)
         _refresh_document_feed_entries(unified_document)
 
@@ -229,10 +254,12 @@ def _maybe_create_fully_funded_feed_entry(fundraise_id: int) -> None:
     transaction.on_commit(_create_if_fully_funded)
 
 
-def _create_contribution_feed_entry(instance, unified_document):
+def _create_contribution_feed_entry(instance, unified_document, user_id=None):
     """
-    Create a feed entry for a fundraise or funding-pool contribution.
+    Create a feed entry for a fundraise or funding-pool contribution, credited
+    to ``user_id`` (default: the contribution's user).
     """
+    user_id = user_id or instance.user_id
     content_type = ContentType.objects.get_for_model(instance)
     hub_ids = list(unified_document.hubs.values_list("id", flat=True))
     transaction.on_commit(
@@ -242,7 +269,7 @@ def _create_contribution_feed_entry(instance, unified_document):
                 content_type.id,
                 FeedEntry.PUBLISH,
                 hub_ids,
-                instance.user.id,
+                user_id,
             ),
             priority=1,
         )

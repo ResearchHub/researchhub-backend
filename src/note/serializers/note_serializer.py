@@ -106,6 +106,7 @@ class GrantSettingsSerializer(ModelSerializer):
             "description",
             "end_date",
             "funding_mechanism",
+            "accepts_daf",
             "organization",
         ]
 
@@ -184,6 +185,7 @@ class NoteSerializer(ModelSerializer):
             "amount",
             "application_visibility",
             "funding_mechanism",
+            "accepts_daf",
             "id",
             "image_url",
             "organization",
