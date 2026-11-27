@@ -19,6 +19,9 @@ from reputation.serializers.staking_yield_serializer import (
     StakingYieldDetailsSerializer,
     StakingYieldEarnedSinceSerializer,
 )
+from reputation.services.staking_yield_prepayment_service import (
+    StakingYieldPrepaymentService,
+)
 from reputation.services.staking_yield_service import StakingYieldService
 
 HISTORY_RANGE_DAYS = {"7d": 7, "30d": 30, "90d": 90, "all": None}
@@ -77,6 +80,9 @@ class StakingYieldViewSet(viewsets.GenericViewSet):
             ),
             "apy": apy,
             "balance_lots": balance_lots,
+            "prepaid_yield_remaining": (
+                StakingYieldPrepaymentService.remaining_for_user(user)
+            ),
         }
         serializer = StakingYieldDetailsSerializer(data)
         return Response(serializer.data)
