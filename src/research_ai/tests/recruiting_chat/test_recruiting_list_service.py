@@ -187,6 +187,45 @@ class RecruitingListServiceTests(TestCase):
         self.assertEqual(ids(result), ["A1"])
         self.assertIn("unchanged", result["notes"][-1])
 
+    def test_a_request_of_only_malformed_ids_leaves_the_list_alone(self):
+        # Arrange
+        self._found(1)
+        self.lists.set_list(self.conversation, [{"openalex_id": "A1", "reason": "R."}])
+
+        # Act
+        result = self.lists.set_list(
+            self.conversation, [{"openalex_id": "not an id", "reason": "Fits."}]
+        )
+
+        # Assert
+        self.assertFalse(result["changed"])
+        self.assertEqual(ids(result), ["A1"])
+        self.assertIn("unchanged", result["notes"][-1])
+
+    def test_a_person_the_agent_dropped_can_be_added_back(self):
+        # Arrange
+        self._found(1, 2)
+        self.lists.set_list(
+            self.conversation,
+            [
+                {"openalex_id": "A1", "reason": "R."},
+                {"openalex_id": "A2", "reason": "R."},
+            ],
+        )
+        self.lists.set_list(self.conversation, [{"openalex_id": "A1"}])
+
+        # Act
+        result = self.lists.set_list(
+            self.conversation,
+            [{"openalex_id": "A1"}, {"openalex_id": "A2", "reason": "Back."}],
+        )
+
+        # Assert: dropped, not removed by the user, so it comes back.
+        self.assertEqual(ids(result), ["A1", "A2"])
+        self.assertEqual(result["added"], ["A2"])
+        self.assertNotIn("notes", result)
+        self.assertEqual(self.lists.read(self.conversation)["removed_by_user"], [])
+
     def test_an_empty_list_clears_it(self):
         # Arrange
         self._found(1)
