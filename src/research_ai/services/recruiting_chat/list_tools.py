@@ -111,14 +111,14 @@ class RecruitingListToolset:
     def _set_list(self, args: dict) -> dict:
         try:
             return self._lists.set_list(self._conversation, (args or {}).get("people"))
-        except Exception:  # noqa: BLE001 - handlers report, never raise
+        except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception("set_list failed (conversation=%s)", self._conversation.id)
             return {"error": "The list could not be saved; try again."}
 
     def _read_list(self, args: dict) -> dict:
         try:
             return self._lists.read(self._conversation)
-        except Exception:  # noqa: BLE001 - handlers report, never raise
+        except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception(
                 "read_list failed (conversation=%s)", self._conversation.id
             )
