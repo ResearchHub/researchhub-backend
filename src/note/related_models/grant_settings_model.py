@@ -43,6 +43,7 @@ class GrantSettings(DefaultModel):
         default=Grant.FUNDING,
         max_length=16,
     )
+    accepts_daf = models.BooleanField(default=False)
     contacts = models.ManyToManyField(
         "user.User",
         blank=True,
