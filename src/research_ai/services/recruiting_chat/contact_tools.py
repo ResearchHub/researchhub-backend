@@ -75,7 +75,7 @@ class RecruitingContactToolset:
             return self._contacts.find_emails(
                 self._conversation, (args or {}).get("openalex_ids")
             )
-        except Exception:  # noqa: BLE001 - handlers report, never raise
+        except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception(
                 "find_emails failed (conversation=%s)", self._conversation.id
             )

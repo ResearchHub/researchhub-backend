@@ -301,14 +301,15 @@ class _Deadline:
     """An inner loop recorder that refuses model calls past the hard deadline."""
 
     def __init__(self, deadline: float, clock: Callable[[], float]):
-        self._deadline = deadline
+        self._ends_at = deadline
         self._clock = clock
 
     def before_model_call(self) -> None:
-        if self._clock() > self._deadline:
+        if self._clock() > self._ends_at:
             raise TimeoutError("contact lookup ran out of time")
 
     def record_message(self, message, *, turn=None) -> None:
+        # This recorder only enforces the deadline; it keeps no messages.
         pass
 
 
@@ -408,7 +409,7 @@ class _LookupRun:
         self.searches += 1
         try:
             results = self.search.search(query, count=self.config.search_results)
-        except Exception:  # noqa: BLE001 - handlers report, never raise
+        except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.warning("contact lookup search failed", exc_info=True)
             return {"error": "The search failed."}
         shown = []
@@ -443,7 +444,7 @@ class _LookupRun:
             page = self.reader.read(url)
         except PageUnavailableError as exc:
             return {"error": str(exc)}
-        except Exception:  # noqa: BLE001 - handlers report, never raise
+        except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.warning("contact lookup fetch failed", exc_info=True)
             return {"error": "The page could not be read."}
         self._record(url, page.text)
@@ -597,7 +598,7 @@ class ContactLookupService:
             agent.run(build_contact_lookup_user_prompt(query, config.max_papers))
         except BudgetExceededError as exc:
             raise ContactLookupRefusedError(str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001 - any failure is "not found"
+        except Exception as exc:  # noqa: BLE001  # any failure is "not found"
             logger.warning(
                 "contact lookup for %s ended without a result: %s",
                 query.openalex_id,

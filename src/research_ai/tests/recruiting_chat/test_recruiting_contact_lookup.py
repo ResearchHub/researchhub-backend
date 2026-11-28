@@ -474,10 +474,16 @@ class PageReaderTests(PlainTestCase):
         def handler(request):
             return httpx.Response(200, headers={"content-type": "application/pdf"})
 
+        reader = self._reader(handler)
+
         # Act / Assert
         with self.assertRaises(PageUnavailableError):
-            self._reader(handler).read(PAPER_URL)
+            reader.read(PAPER_URL)
 
     def test_refuses_a_url_that_is_not_http(self):
+        # Arrange
+        reader = self._reader(lambda request: httpx.Response(200))
+
+        # Act / Assert
         with self.assertRaises(PageUnavailableError):
-            self._reader(lambda request: httpx.Response(200)).read("file:///etc/passwd")
+            reader.read("file:///etc/passwd")
