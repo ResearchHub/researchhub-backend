@@ -131,6 +131,9 @@ from research_ai.services.notebook_chat.grant_tools import (
     GrantSearchToolset,
     SelectedRFPToolset,
 )
+from research_ai.services.notebook_chat.people_search_tools import (
+    PeopleSearchToolset,
+)
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     ResearcherProfileToolset,
 )
@@ -257,6 +260,7 @@ class NotebookChatService:
         web_search_client=None,
         grant_toolset_factory=None,
         researcher_profile_toolset_factory=None,
+        people_search_toolset_factory=PeopleSearchToolset,
         chat_service: AgentChatService | None = None,
         conversation_service: AgentConversationService | None = None,
         note_conversation_service: NoteAgentConversationService | None = None,
@@ -287,6 +291,7 @@ class NotebookChatService:
             if researcher_profile_toolset_factory is None
             else researcher_profile_toolset_factory
         )
+        self._people_search_toolset_factory = people_search_toolset_factory
         self.chat = AgentChatService() if chat_service is None else chat_service
         self.conversations = (
             AgentConversationService()
@@ -993,6 +998,12 @@ class NotebookChatService:
                 page_images=self.page_images if vision else None,
                 # At zero the tool is still offered, and refuses.
                 page_image_room=page_image_room,
+            ),
+            # Staff-only while its result quality and cost are being judged.
+            people_search_toolset=(
+                self._people_search_toolset_factory(oa_client=oa_client)
+                if resolve_ai_tier(conversation.user).name == "privileged"
+                else None
             ),
             native_tool_names=provider.native_tool_names,
         )
