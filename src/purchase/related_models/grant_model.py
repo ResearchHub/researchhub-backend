@@ -121,6 +121,13 @@ class Grant(DefaultModel):
             "allocated separately."
         ),
     )
+    accepts_daf = models.BooleanField(
+        default=False,
+        db_comment=(
+            "Whether the funding pool accepts donor-advised fund (Endaoment) "
+            "gifts. Ignored for AWARD grants."
+        ),
+    )
     flags = GenericRelation("discussion.Flag")
 
     # Time fields

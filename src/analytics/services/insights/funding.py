@@ -108,10 +108,14 @@ def get_funding_metrics(period):
         created_date__gte=period.start,
         created_date__lt=period.end,
     )
-    usd_contributions = UsdFundraiseContribution.objects.not_refunded().filter(
-        status=UsdFundraiseContribution.Status.SUBMITTED,
-        created_date__gte=period.start,
-        created_date__lt=period.end,
+    usd_contributions = (
+        UsdFundraiseContribution.objects.direct()
+        .not_refunded()
+        .filter(
+            status=UsdFundraiseContribution.Status.SUBMITTED,
+            created_date__gte=period.start,
+            created_date__lt=period.end,
+        )
     )
 
     rsc_totals = _sum_rsc_with_usd_snapshot(rsc_contributions)
