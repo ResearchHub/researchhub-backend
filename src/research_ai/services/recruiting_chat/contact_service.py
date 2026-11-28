@@ -5,7 +5,8 @@ Two ways in, both for extended accounts only (the caller checks; see
 
 - ``request_lookup``: one person, from the API. The entry is marked
   ``searching`` and a Celery task (``run_lookup``) does the work; a person
-  already being looked up is not queued again.
+  already being looked up is not queued again, and a user may have at most
+  ``MAX_ACTIVE_LOOKUPS_PER_USER`` lookups running at once.
 - ``find_emails``: several people, from the agent's ``find_emails`` tool,
   looked up inside the turn with bounded parallelism.
 
@@ -22,7 +23,9 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import timedelta
 
-from django.db import connections
+from django.contrib.auth import get_user_model
+from django.db import connections, transaction
+from django.utils import timezone
 
 from research_ai.models import AgentConversation, RecruitingListEntry
 from research_ai.services.notebook_chat.events import ConversationEventPublisher
@@ -46,11 +49,18 @@ logger = logging.getLogger(__name__)
 # A lookup marked searching longer ago than this is taken to have died.
 STALE_LOOKUP_AFTER = timedelta(minutes=15)
 MAX_PARALLEL_LOOKUPS = 5
+# Lookups one user may have searching at once, across chats; bounds how far
+# queued lookups can overshoot the daily budget, which counts only spend.
+MAX_ACTIVE_LOOKUPS_PER_USER = 10
 # The most one find_emails call waits; slower lookups count as not found.
 BATCH_TIMEOUT_SECONDS = 10 * 60
 _PAPERS = 5
 # Stored when a lookup was refused: the person keeps their earlier state.
 REFUSED = RecruitingListEntry.EmailStatus.NONE
+
+
+class EmailLookupBusyError(RuntimeError):
+    """The user already has ``MAX_ACTIVE_LOOKUPS_PER_USER`` lookups running."""
 
 
 def _enqueue_lookup(entry_id: int) -> None:
@@ -120,12 +130,23 @@ class RecruitingContactService:
         """Queue a lookup for one listed person; their API object, or ``None``.
 
         ``None`` when they are not on the list. Raises
-        ``UsageLimitExceededError`` when the user's daily AI budget is spent.
+        ``UsageLimitExceededError`` when the user's daily AI budget is spent,
+        and ``EmailLookupBusyError`` when they have too many lookups running.
         """
         check_spend_admission(conversation.user)
-        started, _skipped = self.lists.begin_email_lookups(
-            conversation, [openalex_id], stale_after=STALE_LOOKUP_AFTER
-        )
+        with transaction.atomic():
+            # Locking the user makes two requests at once count each other.
+            get_user_model().objects.select_for_update().filter(
+                id=conversation.user_id
+            ).first()
+            if (
+                self._active_lookups(conversation, openalex_id)
+                >= MAX_ACTIVE_LOOKUPS_PER_USER
+            ):
+                raise EmailLookupBusyError("Too many email lookups are running.")
+            started, _skipped = self.lists.begin_email_lookups(
+                conversation, [openalex_id], stale_after=STALE_LOOKUP_AFTER
+            )
         entry = self._entry(conversation, openalex_id)
         if entry is None:
             return None
@@ -133,7 +154,7 @@ class RecruitingContactService:
             self._changed(conversation)
             try:
                 self.enqueue(entry.id)
-            except Exception:  # noqa: BLE001 - broker clients vary
+            except Exception:  # noqa: BLE001  # broker clients vary
                 logger.exception("could not queue email lookup for entry %s", entry.id)
                 self._store(conversation, {entry.openalex_id: ContactResult(NOT_FOUND)})
                 entry.refresh_from_db()
@@ -250,7 +271,7 @@ class RecruitingContactService:
             return self.lookup.find(query, user=user)
         except ContactLookupRefusedError:
             return ContactResult(REFUSED)
-        except Exception:  # noqa: BLE001 - a failed lookup is "not found"
+        except Exception:  # noqa: BLE001  # a failed lookup is "not found"
             logger.exception("email lookup for %s failed", query.openalex_id)
             return ContactResult(NOT_FOUND)
 
@@ -262,6 +283,22 @@ class RecruitingContactService:
 
     def _changed(self, conversation) -> None:
         self.events.publish(conversation.id, None, LIST_UPDATED)
+
+    @staticmethod
+    def _active_lookups(conversation, openalex_id) -> int:
+        """The user's lookups still searching, other than this person's."""
+        return (
+            RecruitingListEntry.objects.filter(
+                recruiting_list__conversation__user_id=conversation.user_id,
+                email_status=RecruitingListEntry.EmailStatus.SEARCHING,
+                email_checked_at__gt=timezone.now() - STALE_LOOKUP_AFTER,
+            )
+            .exclude(
+                recruiting_list__conversation=conversation,
+                openalex_id=author_id(openalex_id),
+            )
+            .count()
+        )
 
     @staticmethod
     def _entry(conversation, openalex_id) -> RecruitingListEntry | None:
