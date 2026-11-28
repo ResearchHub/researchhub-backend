@@ -1,0 +1,145 @@
+"""The recruiting chat's turn setup on the notebook chat engine.
+
+A recruiting turn gets its own system prompt, its own message screen, and a
+toolset of people search, the list tools, OpenAlex author and work lookups,
+``search_works``, the attachment tools, and ``web_fetch`` for a link the user
+pasted. It gets no note, grant, RFP, cover image or profile tools, and no open
+web search (``native_tools`` is empty, and no local ``web_search`` is added).
+"""
+
+from collections.abc import Callable
+from functools import cached_property
+
+from research_ai.prompts.recruiting_chat_prompts import (
+    build_recruiting_chat_system_prompt,
+)
+from research_ai.services.agent import Toolset
+from research_ai.services.citation_tools import SEARCH_WORKS, CitationToolset
+from research_ai.services.message_screening import MessageScreeningService
+from research_ai.services.notebook_chat.people_search_tools import (
+    PeopleSearchToolset,
+)
+from research_ai.services.notebook_chat.workflows import WorkflowTurn
+from research_ai.services.recruiting_chat.list_service import RecruitingListService
+from research_ai.services.recruiting_chat.list_tools import RecruitingListToolset
+from research_ai.services.researcher_profile.openalex_tools import (
+    SUBMIT_PROFILE,
+    OpenAlexToolset,
+)
+
+RECRUITING_WORKFLOW = "recruiting_chat"
+
+# One question, stored in the ``off_purpose`` column; ``promotional`` stays
+# null. Same mechanics as the assistant's screen: reject at the shared
+# threshold, let a message through when the screen is down.
+SCREENING_QUESTIONS = {
+    "off_purpose": {
+        "type": "noul",
+        "instructions": (
+            "ResearchHub Recruiting helps recruiters find researchers to hire: "
+            "the user describes a role or the expertise wanted, pastes or "
+            "attaches a job description or a link to one, and refines a "
+            "ranked list of researchers. Judging the latest message together "
+            "with the earlier messages and the attached files: is the user "
+            "using it for something other than finding researchers, such as "
+            "general chat, marketing copy, essays or articles, or coding help?"
+        ),
+        "criteria": {
+            "true": (
+                "The request has nothing to do with finding or assessing "
+                "researchers: general chat, marketing or promotional copy, "
+                "essays, articles or homework, coding help, or other "
+                "unrelated work."
+            ),
+            "false": (
+                "The request is about finding researchers: describing a role, "
+                "expertise or the people wanted; a job description or a link "
+                "to one; refining, filtering or questioning the list; asking "
+                "about a person or their papers; asking for contact details; "
+                "or anything commercial about hiring, even if short or vague."
+            ),
+        },
+    },
+}
+
+
+def compose_recruiting_toolset(
+    *,
+    people_search_toolset,
+    list_toolset,
+    openalex_toolset,
+    citation_toolset,
+    attachment_toolset,
+    web_fetch_toolset,
+    native_tool_names: frozenset[str] = frozenset(),
+) -> Toolset:
+    """People search + the list + OpenAlex lookups + files and pasted links."""
+    candidates = list(people_search_toolset.build_tools())
+    candidates.extend(list_toolset.build_tools())
+    candidates.extend(
+        tool for tool in openalex_toolset.build_tools() if tool.name != SUBMIT_PROFILE
+    )
+    candidates.extend(
+        tool for tool in citation_toolset.build_tools() if tool.name == SEARCH_WORKS
+    )
+    candidates.extend(attachment_toolset.build_tools())
+    candidates.extend(web_fetch_toolset.build_tools())
+    return Toolset([tool for tool in candidates if tool.name not in native_tool_names])
+
+
+class RecruitingWorkflow:
+    """``ChatWorkflow`` for recruiting chats.
+
+    Every collaborator is injectable for tests. ``people_search_toolset_factory``
+    is called with ``oa_client`` and ``people_sink``; the sink records each
+    search's people so ``set_list`` can accept them in any later turn.
+    """
+
+    native_tools = frozenset()
+
+    def __init__(
+        self,
+        *,
+        screening_service: MessageScreeningService | None = None,
+        list_service: RecruitingListService | None = None,
+        people_search_toolset_factory: Callable[..., PeopleSearchToolset] | None = None,
+    ):
+        self._screening = screening_service
+        self.lists = RecruitingListService() if list_service is None else list_service
+        self._people_search_toolset_factory = (
+            PeopleSearchToolset
+            if people_search_toolset_factory is None
+            else people_search_toolset_factory
+        )
+
+    @cached_property
+    def screening(self) -> MessageScreeningService:
+        # Built on first use: the engine looks the workflow up on every turn.
+        if self._screening is not None:
+            return self._screening
+        return MessageScreeningService(questions=SCREENING_QUESTIONS)
+
+    def system_prompt(self) -> str:
+        return build_recruiting_chat_system_prompt()
+
+    def build_toolset(self, turn: WorkflowTurn) -> Toolset:
+        conversation = turn.conversation
+        return compose_recruiting_toolset(
+            people_search_toolset=self._people_search_toolset_factory(
+                oa_client=turn.oa_client,
+                people_sink=lambda people: self.lists.record_candidates(
+                    conversation, people
+                ),
+            ),
+            list_toolset=RecruitingListToolset(
+                conversation=conversation, list_service=self.lists
+            ),
+            # Closed-access works too, as in the assistant.
+            openalex_toolset=OpenAlexToolset(
+                client=turn.oa_client, open_access_only_default=False
+            ),
+            citation_toolset=CitationToolset(oa_client=turn.oa_client),
+            attachment_toolset=turn.attachment_toolset,
+            web_fetch_toolset=turn.web_fetch_toolset,
+            native_tool_names=turn.native_tool_names,
+        )

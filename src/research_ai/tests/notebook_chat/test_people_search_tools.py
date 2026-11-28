@@ -874,3 +874,57 @@ class ComposeWithPeopleSearchTests(TestCase):
 
         # Assert
         self.assertNotIn(FIND_PEOPLE, toolset.names)
+
+
+class FindPeopleSinkTests(TestCase):
+    def _client(self):
+        # One person leads five matching papers.
+        return FakeOpenAlex(
+            semantic=[
+                _work(
+                    f"W{i}",
+                    f"Paper {i}",
+                    [_authorship("A1", "Ash Placeholder", "first")],
+                )
+                for i in range(1, 6)
+            ]
+        )
+
+    def test_sink_gets_every_matched_work_while_the_model_gets_three(self):
+        # Arrange
+        kept = []
+        toolset = PeopleSearchToolset(oa_client=self._client(), people_sink=kept.extend)
+
+        # Act
+        result = toolset.find_people({"description": "spike sorting"})
+
+        # Assert
+        self.assertEqual(len(result["people"][0]["matched_works"]), 3)
+        self.assertEqual(result["people"][0]["matched_works_count"], 5)
+        (person,) = kept
+        self.assertEqual(person["openalex_id"], "A1")
+        self.assertEqual(len(person["matched_works"]), 5)
+
+    def test_a_failing_sink_leaves_the_result_and_adds_a_note(self):
+        # Arrange
+        sink = Mock(side_effect=RuntimeError("database down"))
+        toolset = PeopleSearchToolset(oa_client=self._client(), people_sink=sink)
+
+        # Act
+        result = toolset.find_people({"description": "spike sorting"})
+
+        # Assert
+        self.assertEqual(_ids(result), ["A1"])
+        self.assertTrue(any("could not be saved" in note for note in result["notes"]))
+
+    def test_without_a_sink_the_result_is_unchanged(self):
+        # Arrange
+        with_sink = PeopleSearchToolset(oa_client=self._client(), people_sink=Mock())
+        without_sink = PeopleSearchToolset(oa_client=self._client())
+
+        # Act
+        a = with_sink.find_people({"description": "spike sorting"})
+        b = without_sink.find_people({"description": "spike sorting"})
+
+        # Assert
+        self.assertEqual(json.dumps(a), json.dumps(b))

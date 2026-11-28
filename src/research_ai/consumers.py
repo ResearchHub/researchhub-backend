@@ -3,7 +3,10 @@
 ``NotebookChatConsumer`` subscribes one client to one chat's turn events
 (``ws/notebook/notes/<note_id>/chats/<conversation_id>/``);
 ``AssistantChatConsumer`` does the same for a note-less assistant chat
-(``ws/assistant/chats/<conversation_id>/``). Lifecycle events
+(``ws/assistant/chats/<conversation_id>/``), and ``RecruitingChatConsumer``
+for a recruiting chat (``ws/recruiting/chats/<conversation_id>/``), whose
+group also carries ``list_updated`` when the user changes the list by hand.
+Lifecycle events
 are small refetch nudges; ``stream_delta`` events append transient text or
 readable thinking to the matching active execution. The payload is forwarded
 verbatim. The ``?activity=live`` projection remains the recovery path: it
@@ -28,9 +31,11 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 
 from note.related_models.note_model import Note
+from research_ai.permissions import RecruitingChatPermission
 from research_ai.services.assistant_chat import AssistantChatService
 from research_ai.services.notebook_chat import NotebookChatService
 from research_ai.services.notebook_chat.events import conversation_group
+from research_ai.services.recruiting_chat.service import RecruitingChatService
 from research_ai.services.usage_budget import resolve_ai_tier
 
 # Private-use WebSocket close codes (4000-4999), mapped to the REST statuses
@@ -73,6 +78,20 @@ def _assistant_rejection_code(user, conversation_id: int) -> int | None:
     if rejection is not None:
         return rejection
     if AssistantChatService().get_conversation(user, conversation_id) is None:
+        return CLOSE_NOT_FOUND
+    return None
+
+
+@database_sync_to_async
+def _recruiting_rejection_code(user, conversation_id: int) -> int | None:
+    """Why ``user`` may not watch this recruiting chat, or ``None`` to admit them.
+
+    Mirrors ``RECRUITING_CHAT_PERMISSIONS``: the recruiting gate, then
+    ownership.
+    """
+    if not RecruitingChatPermission.allows(user):
+        return CLOSE_FORBIDDEN
+    if RecruitingChatService().get_conversation(user, conversation_id) is None:
         return CLOSE_NOT_FOUND
     return None
 
@@ -128,3 +147,8 @@ class NotebookChatConsumer(_ConversationConsumer):
 class AssistantChatConsumer(_ConversationConsumer):
     async def rejection_code(self, user, kwargs: dict) -> int | None:
         return await _assistant_rejection_code(user, kwargs["conversation_id"])
+
+
+class RecruitingChatConsumer(_ConversationConsumer):
+    async def rejection_code(self, user, kwargs: dict) -> int | None:
+        return await _recruiting_rejection_code(user, kwargs["conversation_id"])

@@ -28,6 +28,7 @@ import math
 import re
 import threading
 import unicodedata
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -484,8 +485,17 @@ def _work_view(match: _Match) -> dict:
     return view
 
 
-def _person_view(candidate: _Candidate, record: dict | None, rank: int) -> dict:
-    """One returned person: OpenAlex's author record over the matched works'."""
+def _person_view(
+    candidate: _Candidate,
+    record: dict | None,
+    rank: int,
+    *,
+    works: int | None = _WORKS_PER_PERSON,
+) -> dict:
+    """One returned person: OpenAlex's author record over the matched works'.
+
+    ``works`` bounds the matched works listed; ``None`` lists every one.
+    """
     record = record or {}
     institutions = [i for i in record.get("last_known_institutions") or [] if i]
     if institutions:
@@ -514,7 +524,7 @@ def _person_view(candidate: _Candidate, record: dict | None, rank: int) -> dict:
             else {}
         ),
         "matched_works_count": len(candidate.matches),
-        "matched_works": [_work_view(match) for match in matches[:_WORKS_PER_PERSON]],
+        "matched_works": [_work_view(match) for match in matches[:works]],
     }
 
 
@@ -543,6 +553,11 @@ class PeopleSearchToolset:
         oa_client: OpenAlex client; defaults to a real one. Injected so tests
             mock it.
         max_calls: Per-turn ceiling on calls; a toolset lives for one turn.
+        people_sink: Optional callable given every returned person with all
+            of their matched works, before the result is abbreviated for the
+            model. A flow that must keep what the search found (the
+            recruiting list) records it here. A sink that raises leaves the
+            result intact and adds a note.
     """
 
     def __init__(
@@ -550,10 +565,12 @@ class PeopleSearchToolset:
         *,
         oa_client: OpenAlex | None = None,
         max_calls: int = _DEFAULT_MAX_CALLS,
+        people_sink: Callable[[list[dict]], None] | None = None,
     ):
         self._oa = oa_client or OpenAlex()
         self.max_calls = max_calls
         self._calls_used = 0
+        self._people_sink = people_sink
 
     def build_tools(self) -> list[Tool]:
         return [
@@ -655,6 +672,8 @@ class PeopleSearchToolset:
             _person_view(candidate, records.get(candidate.author_id), rank)
             for rank, candidate in enumerate(chosen, start=1)
         ]
+        if self._people_sink is not None and chosen:
+            self._keep(call, chosen, records)
         result = {
             "description": description,
             "people": people,
@@ -678,6 +697,20 @@ class PeopleSearchToolset:
             call.requests,
         )
         return _fit(result)
+
+    def _keep(self, call: _Call, chosen: list[_Candidate], records: dict) -> None:
+        full = [
+            _person_view(candidate, records.get(candidate.author_id), rank, works=None)
+            for rank, candidate in enumerate(chosen, start=1)
+        ]
+        try:
+            self._people_sink(full)
+        except Exception:  # noqa: BLE001 - the search result still stands
+            logger.exception("find_people: could not keep the people found")
+            call.notes.append(
+                "These people could not be saved, so they cannot be put on a "
+                "list yet; search again shortly."
+            )
 
 
 def _filter_param(filters: dict) -> str:
