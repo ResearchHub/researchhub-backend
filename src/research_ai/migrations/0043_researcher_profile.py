@@ -8,7 +8,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("research_ai", "0040_recruiter_profile"),
+        ("research_ai", "0042_recruiting_list_entry_email"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

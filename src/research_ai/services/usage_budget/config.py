@@ -13,7 +13,12 @@ BUDGETS_ENFORCED = True
 # Usage recorded under these features spends the daily dollar budget but never
 # counts as a turn.
 COVER_IMAGE_FEATURE = "cover_image_generation"
-DOLLAR_ONLY_FEATURES = frozenset({COVER_IMAGE_FEATURE})
+RECRUITING_CONTACT_LOOKUP_FEATURE = "recruiting_contact_lookup"
+DOLLAR_ONLY_FEATURES = frozenset(
+    {COVER_IMAGE_FEATURE, RECRUITING_CONTACT_LOOKUP_FEATURE}
+)
+# Tiers on the extended budget, which also unlock paid recruiting features.
+EXTENDED_TIERS = frozenset({"invited", "privileged"})
 # Usage recorded under this tier is work the platform starts and pays for. It
 # spends the platform budgets below, never a user's own or a tier's shared one.
 PLATFORM_TIER = "platform"

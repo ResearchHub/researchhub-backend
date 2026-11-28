@@ -31,6 +31,9 @@ from research_ai.services.proposal_draft.cancel_service import ACTIVE_STATUSES
 from research_ai.services.proposal_draft.liveness_service import (
     ProposalDraftLivenessService,
 )
+from research_ai.services.recruiting_chat.contact_service import (
+    RecruitingContactService,
+)
 from research_ai.services.researcher_profile import ResearcherProfileService
 from research_ai.services.social_share_service import (
     GENERATION_TIME_LIMIT_SECONDS,
@@ -51,6 +54,8 @@ PROPOSAL_DRAFT_TIME_LIMIT = 4 * 60 * 60
 HARD_TIME_LIMIT_GRACE = 5 * 60
 # A lost file task is failed by the first status read past its timeout.
 AGENT_FILE_PROCESSING_TIME_LIMIT = 5 * 60
+# One lookup bounds itself to about two minutes; this is the backstop.
+RECRUITING_EMAIL_LOOKUP_TIME_LIMIT = 5 * 60
 # A build past this is killed; its lease lapses and a later trigger retries it.
 RESEARCHER_PROFILE_TIME_LIMIT = 20 * 60
 # Builds the nightly sweep queues at most, bounding its LLM spend.
@@ -284,6 +289,21 @@ def run_notebook_chat_turn_task(execution_id: int):
             extra={"execution_id": execution_id, "error": result["error"]},
         )
     return result
+
+
+@app.task(
+    queue=QUEUE_AGENTS,
+    soft_time_limit=RECRUITING_EMAIL_LOOKUP_TIME_LIMIT,
+    time_limit=RECRUITING_EMAIL_LOOKUP_TIME_LIMIT + HARD_TIME_LIMIT_GRACE,
+)
+def find_recruiting_email_task(entry_id: int):
+    """
+    Look up the email address of one person on a recruiting list.
+    """
+    return {
+        "entry_id": entry_id,
+        "status": RecruitingContactService().run_lookup(entry_id),
+    }
 
 
 @app.task(queue=QUEUE_AGENTS)

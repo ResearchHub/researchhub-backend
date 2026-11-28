@@ -343,7 +343,7 @@ class RecruitingListServiceTests(TestCase):
         header, first, second = rows
         self.assertEqual(header, CSV_HEADER)
         self.assertEqual(
-            first[:10],
+            first[:12],
             [
                 "1",
                 "Person2 Placeholder",
@@ -351,6 +351,8 @@ class RecruitingListServiceTests(TestCase):
                 "DE",
                 "'=HYPERLINK(evil)",
                 "0000-0000-0000-0002",
+                "",
+                "",
                 "https://openalex.org/A2",
                 "12",
                 "102",
@@ -358,7 +360,7 @@ class RecruitingListServiceTests(TestCase):
             ],
         )
         self.assertEqual(
-            first[10:],
+            first[12:],
             [
                 "Paper 2.1",
                 "https://doi.org/10.1/2.1",

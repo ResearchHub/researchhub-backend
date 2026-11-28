@@ -23,6 +23,7 @@ from research_ai.services.assistant_chat import AssistantChatService
 from research_ai.services.jev_client import MODEL, Decision, DecisionError
 from research_ai.services.message_screening.service import QUESTIONS
 from research_ai.services.notebook_chat import NotebookChatService
+from research_ai.services.recruiting_chat.contact_tools import FIND_EMAILS
 from research_ai.services.recruiting_chat.list_tools import READ_LIST, SET_LIST
 from research_ai.services.recruiting_chat.service import (
     WORKFLOW,
@@ -48,10 +49,12 @@ MODEL_SETTINGS = {
     "AWS_REGION_NAME": "us-east-1",
     "OPENROUTER_API_KEY": "or-test",
 }
+# For an extended account (the test user is staff).
 RECRUITING_TOOLS = [
     "find_people",
     SET_LIST,
     READ_LIST,
+    FIND_EMAILS,
     "search_institutions",
     "search_authors",
     "get_author",
@@ -334,6 +337,72 @@ class RecruitingChatServiceTests(TestCase):
         ]
         self.assertEqual([item["list_version"] for item in set_list_calls], [1, 2])
         self.assertEqual(set_list_calls[0]["label"], "Updated the list")
+
+    def test_find_emails_in_a_turn_stores_results_on_the_list(self):
+        # Arrange: turn 1 lists A1; turn 2 looks up their email.
+        from research_ai.services.recruiting_chat.contact_lookup import (
+            ContactResult,
+        )
+        from research_ai.services.recruiting_chat.contact_service import (
+            RecruitingContactService,
+        )
+
+        first, _delay = self._submit()
+        self._run(
+            first,
+            [
+                tool_turn("t1", "find_people", {"description": "spike sorting"}),
+                tool_turn(
+                    "t2",
+                    SET_LIST,
+                    {"people": [{"openalex_id": "A1", "reason": "Leads it."}]},
+                ),
+                text_turn("Listed one person."),
+            ],
+        )
+        self._finish(first)
+        lookup = Mock()
+        lookup.find.return_value = ContactResult(
+            "found", "ash@uni.example.edu", "https://uni.example.edu/ash"
+        )
+        contacts = RecruitingContactService(lookup=lookup, events=Mock())
+        second, _delay = self._submit("Find their emails.")
+
+        # Act
+        _result, complete = self._run(
+            second,
+            [
+                tool_turn("t3", FIND_EMAILS, {"openalex_ids": ["A1"]}),
+                text_turn("Found 1 address from public web pages."),
+            ],
+            contact_service=contacts,
+        )
+
+        # Assert
+        self.assertEqual(second.status, AgentExecution.Status.SUCCEEDED)
+        entry = RecruitingListEntry.objects.get(openalex_id="A1")
+        self.assertEqual(
+            (entry.email_status, entry.email, entry.email_source_url),
+            ("found", "ash@uni.example.edu", "https://uni.example.edu/ash"),
+        )
+        tool_result = next(
+            block
+            for message in complete.call_args_list[-1].kwargs["messages"]
+            for block in message.content
+            if getattr(block, "tool_use_id", None) == "t3"
+        )
+        self.assertEqual(tool_result.content["found"], 1)
+        self.assertNotIn("ash@uni.example.edu", str(tool_result.content))
+
+    def test_the_prompt_explains_email_lookup_for_both_kinds_of_account(self):
+        # Act
+        prompt = build_recruiting_chat_system_prompt()
+
+        # Assert
+        self.assertIn("find_emails", prompt)
+        self.assertIn("comes with the ResearchHub Recruiting pass", prompt)
+        self.assertIn("25 people per call", prompt)
+        self.assertNotIn("not available yet", prompt)
 
     def test_run_turn_accounts_usage_to_the_recruiting_feature(self):
         # Arrange

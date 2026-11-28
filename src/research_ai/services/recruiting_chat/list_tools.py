@@ -97,8 +97,10 @@ class RecruitingListToolset:
                 name=READ_LIST,
                 description=(
                     "Read the chat's current list: each person's rank, "
-                    "OpenAlex id, name, institution, country, reason, metrics "
-                    "and key paper titles, plus the people the user removed "
+                    "OpenAlex id, name, institution, country, reason, metrics, "
+                    "key paper titles, and email with its lookup status "
+                    "(none, searching, found, not_found), plus the people the "
+                    "user removed "
                     "by hand, who cannot be listed again. Read it before "
                     "revising the list in a new turn; the user may have "
                     "removed people since."

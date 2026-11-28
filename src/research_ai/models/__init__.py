@@ -20,6 +20,7 @@ from .recruiting import (
     RecruitingCandidate,
     RecruitingList,
     RecruitingListEntry,
+    RecruitingPass,
 )
 from .researcher_profile import ResearcherProfile
 from .search_expert import SearchExpert
@@ -47,6 +48,7 @@ __all__ = [
     "RecruitingCandidate",
     "RecruitingList",
     "RecruitingListEntry",
+    "RecruitingPass",
     "ResearcherProfile",
     "SearchExpert",
 ]

@@ -6,7 +6,7 @@ from django.db import migrations
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("research_ai", "0041_researcher_profile"),
+        ("research_ai", "0043_researcher_profile"),
     ]
 
     operations = [

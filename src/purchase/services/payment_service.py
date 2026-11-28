@@ -8,6 +8,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from paper.related_models.paper_model import Paper
+from purchase.events import checkout_payment_recorded
 from purchase.related_models.balance_model import Balance
 from purchase.related_models.constants.currency import RSC
 from purchase.related_models.funding_pool_model import FundingPool
@@ -34,6 +35,16 @@ logger = logging.getLogger(__name__)
 # Stripe fee structure (as of 2024)
 STRIPE_FEE_PERCENT = Decimal("0.029")  # 2.9%
 STRIPE_FEE_FIXED_CENTS = 30  # $0.30
+
+# Purposes a Checkout Session can be created for.
+CHECKOUT_PURPOSES = frozenset(
+    {PaymentPurpose.RSC_PURCHASE, PaymentPurpose.RECRUITING_PASS}
+)
+# Purposes another app fulfils on ``checkout_payment_recorded``.
+EXTERNALLY_FULFILLED_PURPOSES = frozenset({PaymentPurpose.RECRUITING_PASS})
+_CHECKOUT_PRODUCT_NAMES = {
+    PaymentPurpose.RSC_PURCHASE: "ResearchCoin (RSC) Purchase",
+}
 
 
 class PaymentService:
@@ -73,6 +84,7 @@ class PaymentService:
         amount: int,
         success_url: str | None = None,
         cancel_url: str | None = None,
+        product_name: str | None = None,
     ) -> dict[str, Any]:
         """
         Create a Stripe checkout session.
@@ -83,15 +95,22 @@ class PaymentService:
             amount: Amount to charge.
             success_url: URL to redirect to after successful payment.
             cancel_url: URL to redirect to after cancelled payment.
+            product_name: The line item's name; defaults to the purpose's.
 
         Returns:
             Dict containing session ID and URL
 
         Raises:
-            ValueError: If the payment purpose is not an RSC purchase.
+            ValueError: If the payment purpose is not one in
+                ``CHECKOUT_PURPOSES``.
         """
-        if purpose != PaymentPurpose.RSC_PURCHASE:
-            raise ValueError("Checkout sessions only support RSC purchases.")
+        if purpose not in CHECKOUT_PURPOSES:
+            raise ValueError(
+                "Checkout sessions only support RSC purchases and recruiting passes."
+            )
+        product_name = product_name or _CHECKOUT_PRODUCT_NAMES.get(
+            purpose, PaymentPurpose(purpose).label
+        )
 
         try:
             session = stripe.checkout.Session.create(
@@ -101,7 +120,7 @@ class PaymentService:
                         "price_data": {
                             "currency": "usd",
                             "product_data": {
-                                "name": "ResearchCoin (RSC) Purchase",
+                                "name": product_name,
                             },
                             "unit_amount": amount,
                         },
@@ -186,6 +205,44 @@ class PaymentService:
 
         return payment
 
+    @transaction.atomic
+    def _record_externally_fulfilled_payment(
+        self, checkout_session: stripe.checkout.Session, user_id: int, purpose: str
+    ) -> Payment:
+        """
+        Record a checkout payment another app fulfils, and tell it once.
+
+        ``checkout_payment_recorded`` is sent only when the payment is new, and
+        inside this transaction, so a repeated Stripe event is recorded once
+        and a failing receiver rolls the payment back for Stripe to retry.
+        """
+        external_payment_id = (
+            checkout_session["payment_intent"] or checkout_session["id"]
+        )
+        payment, created = self._get_or_create_payment(
+            external_payment_id=external_payment_id,
+            defaults={
+                "amount": checkout_session["amount_total"],
+                "currency": checkout_session["currency"].upper(),
+                "payment_processor": PaymentProcessor.STRIPE,
+                "purpose": purpose,
+                "user_id": user_id,
+                "object_id": user_id,
+                "content_type": ContentType.objects.get(app_label="user", model="user"),
+            },
+        )
+        if not created:
+            logger.info(
+                "Duplicate Stripe payment %s, skipping %s fulfilment",
+                external_payment_id,
+                purpose,
+            )
+            return payment
+        checkout_payment_recorded.send(
+            sender=type(self), payment=payment, checkout_session=checkout_session
+        )
+        return payment
+
     def insert_payment_from_checkout_session(
         self, checkout_session: stripe.checkout.Session
     ) -> Payment:
@@ -209,6 +266,11 @@ class PaymentService:
 
         if purpose == PaymentPurpose.RSC_PURCHASE:
             return self._process_rsc_purchase(checkout_session, int(user_id))
+
+        elif purpose in EXTERNALLY_FULFILLED_PURPOSES:
+            return self._record_externally_fulfilled_payment(
+                checkout_session, int(user_id), purpose
+            )
 
         elif purpose == PaymentPurpose.APC:
             # Handle APC
