@@ -97,3 +97,30 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
                 name="ra_recruiting_entry_unique",
             )
         ]
+
+
+class RecruiterProfile(DefaultModel):
+    """The recruiter mark: the account completed recruiting onboarding.
+
+    One per user, created by the onboarding screen and needed (with being
+    allowed to onboard) to use ResearchHub Recruiting. It has no other
+    effect on the account.
+    """
+
+    user = models.OneToOneField(
+        "user.User",
+        on_delete=models.CASCADE,
+        related_name="recruiter_profile",
+    )
+    company = models.CharField(max_length=200)
+    hiring_focus = models.CharField(
+        max_length=500, db_comment="What the recruiter hires for, in their words."
+    )
+    terms_version = models.CharField(
+        max_length=32,
+        db_comment="Label of the terms text accepted at onboarding, e.g. tos-2026-11.",
+    )
+    terms_accepted_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "research_ai_recruiter_profile"

@@ -639,6 +639,14 @@ RESEARCH_AI_GENERATOR_PROVIDER = os.environ.get(
     "RESEARCH_AI_GENERATOR_PROVIDER", "claude_platform"
 )
 
+# Who may onboard to ResearchHub Recruiting. Off (default): only the
+# privileged Research AI tier (staff, moderators, hub editors), so the flow can
+# be exercised before launch. On: any authenticated user whose tier is not
+# blocked.
+RESEARCH_AI_RECRUITING_OPEN = (
+    os.environ.get("RESEARCH_AI_RECRUITING_OPEN", "false").lower() == "true"
+)
+
 AI_PEER_REVIEW_EXPERT_EMAIL = os.environ.get(
     "AI_PEER_REVIEW_EXPERT_EMAIL",
     getattr(keys, "AI_PEER_REVIEW_EXPERT_EMAIL", ""),
