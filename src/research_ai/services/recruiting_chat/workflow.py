@@ -3,8 +3,11 @@
 A recruiting turn gets its own system prompt, its own message screen, and a
 toolset of people search, the list tools, OpenAlex author and work lookups,
 ``search_works``, the attachment tools, and ``web_fetch`` for a link the user
-pasted. It gets no note, grant, RFP, cover image or profile tools, and no open
-web search (``native_tools`` is empty, and no local ``web_search`` is added).
+pasted, plus ``find_emails`` when the acting user is extended (has a pass, or
+is on the invited or privileged tier otherwise). It gets no note, grant, RFP,
+cover image or profile tools, and no open web search (``native_tools`` is
+empty, and no local ``web_search`` is added; email lookups search inside their
+own tool).
 """
 
 from collections.abc import Callable
@@ -20,8 +23,15 @@ from research_ai.services.notebook_chat.people_search_tools import (
     PeopleSearchToolset,
 )
 from research_ai.services.notebook_chat.workflows import WorkflowTurn
+from research_ai.services.recruiting_chat.contact_service import (
+    RecruitingContactService,
+)
+from research_ai.services.recruiting_chat.contact_tools import (
+    RecruitingContactToolset,
+)
 from research_ai.services.recruiting_chat.list_service import RecruitingListService
 from research_ai.services.recruiting_chat.list_tools import RecruitingListToolset
+from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
 from research_ai.services.researcher_profile.openalex_tools import (
     SUBMIT_PROFILE,
     OpenAlexToolset,
@@ -71,11 +81,15 @@ def compose_recruiting_toolset(
     citation_toolset,
     attachment_toolset,
     web_fetch_toolset,
+    contact_toolset=None,
     native_tool_names: frozenset[str] = frozenset(),
 ) -> Toolset:
-    """People search + the list + OpenAlex lookups + files and pasted links."""
+    """People search + the list (+ email lookup) + OpenAlex lookups + files
+    and pasted links. ``contact_toolset`` is given for extended users only."""
     candidates = list(people_search_toolset.build_tools())
     candidates.extend(list_toolset.build_tools())
+    if contact_toolset is not None:
+        candidates.extend(contact_toolset.build_tools())
     candidates.extend(
         tool for tool in openalex_toolset.build_tools() if tool.name != SUBMIT_PROFILE
     )
@@ -93,6 +107,8 @@ class RecruitingWorkflow:
     Every collaborator is injectable for tests. ``people_search_toolset_factory``
     is called with ``oa_client`` and ``people_sink``; the sink records each
     search's people so ``set_list`` can accept them in any later turn.
+    ``pass_service`` decides who is extended; ``contact_service`` runs their
+    email lookups.
     """
 
     native_tools = frozenset()
@@ -103,9 +119,13 @@ class RecruitingWorkflow:
         screening_service: MessageScreeningService | None = None,
         list_service: RecruitingListService | None = None,
         people_search_toolset_factory: Callable[..., PeopleSearchToolset] | None = None,
+        pass_service: RecruitingPassService | None = None,
+        contact_service: RecruitingContactService | None = None,
     ):
         self._screening = screening_service
         self.lists = RecruitingListService() if list_service is None else list_service
+        self.passes = RecruitingPassService() if pass_service is None else pass_service
+        self._contact_service = contact_service
         self._people_search_toolset_factory = (
             PeopleSearchToolset
             if people_search_toolset_factory is None
@@ -124,6 +144,15 @@ class RecruitingWorkflow:
 
     def build_toolset(self, turn: WorkflowTurn) -> Toolset:
         conversation = turn.conversation
+        contact_toolset = None
+        # Decided per turn, from the tier as it is now: a pass bought or
+        # lapsed between turns shows up in the next one.
+        if self.passes.is_extended(conversation.user):
+            contact_toolset = RecruitingContactToolset(
+                conversation=conversation,
+                contact_service=self._contact_service
+                or RecruitingContactService(list_service=self.lists),
+            )
         return compose_recruiting_toolset(
             people_search_toolset=self._people_search_toolset_factory(
                 oa_client=turn.oa_client,
@@ -141,5 +170,6 @@ class RecruitingWorkflow:
             citation_toolset=CitationToolset(oa_client=turn.oa_client),
             attachment_toolset=turn.attachment_toolset,
             web_fetch_toolset=turn.web_fetch_toolset,
+            contact_toolset=contact_toolset,
             native_tool_names=turn.native_tool_names,
         )

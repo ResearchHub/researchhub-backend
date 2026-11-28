@@ -2,11 +2,14 @@
 
 The chat routes mirror the assistant's under ``recruiting/chats/`` and reuse
 its views with the recruiting service; the list routes add reading the list,
-removing a person, and exporting it as CSV. Chats are private to their
-creator, so another user's chat id is a 404. Access is ``RecruitingChatPermission``
-(may onboard and has onboarded); budget admission applies to each message as
-for the assistant. ``access/`` and ``onboarding/`` report and complete the
-one-time recruiter onboarding.
+removing a person, looking up their email, and exporting it as CSV. Chats are
+private to their creator, so another user's chat id is a 404. Access is
+``RecruitingChatPermission`` (may onboard and has onboarded); budget admission
+applies to each message as for the assistant, and to each email lookup, which
+also needs an extended account (``RecruitingPassPermission``). ``access/`` and
+``onboarding/`` report and complete the one-time recruiter onboarding; both
+report the account's ``plan``.
+``pass/checkout/`` starts buying a ResearchHub Recruiting pass.
 """
 
 from django.http import Http404, HttpResponse
@@ -18,17 +21,27 @@ from rest_framework.views import APIView
 from research_ai.permissions import (
     RecruitingChatPermission,
     RecruitingOnboardingPermission,
+    RecruitingPassPermission,
 )
 from research_ai.serializers import (
     RecruiterOnboardingSerializer,
     RecruitingAccessSerializer,
 )
 from research_ai.services.agent_persistence import AgentConversationBusyError
+from research_ai.services.recruiting_chat.contact_service import (
+    RecruitingContactService,
+)
 from research_ai.services.recruiting_chat.onboarding_service import (
     RecruiterOnboardingService,
     RecruitingUnavailableError,
 )
+from research_ai.services.recruiting_chat.pass_service import (
+    CHECKOUT_FAILED_DETAIL,
+    RecruitingCheckoutError,
+    RecruitingPassService,
+)
 from research_ai.services.recruiting_chat.service import RecruitingChatService
+from research_ai.services.usage_budget import UsageLimitExceededError
 from research_ai.views.assistant_chat_views import (
     AssistantChatCancelView,
     AssistantChatDetailView,
@@ -40,6 +53,16 @@ from research_ai.views.assistant_chat_views import (
 RECRUITING_CHAT_PERMISSIONS = [IsAuthenticated, RecruitingChatPermission]
 
 
+def _access_data(access, user) -> dict:
+    return RecruitingAccessSerializer(
+        {
+            "status": access.status,
+            "profile": access.profile,
+            "plan": RecruitingPassService().plan(user),
+        }
+    ).data
+
+
 class RecruitingAccessView(APIView):
     """Whether the user is ready, needs onboarding, or may not use the tool."""
 
@@ -48,7 +71,7 @@ class RecruitingAccessView(APIView):
 
     def get(self, request):
         access = self.service_class().access(request.user)
-        return Response(RecruitingAccessSerializer(access).data)
+        return Response(_access_data(access, request.user))
 
 
 class RecruitingOnboardingView(APIView):
@@ -72,9 +95,29 @@ class RecruitingOnboardingView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         return Response(
-            RecruitingAccessSerializer(access).data,
+            _access_data(access, request.user),
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
+
+
+class RecruitingPassCheckoutView(APIView):
+    """Start a Stripe Checkout for one pass; the body may name ``return_path``."""
+
+    permission_classes = RECRUITING_CHAT_PERMISSIONS
+    service_class = RecruitingPassService
+
+    def post(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            url = self.service_class().create_checkout(
+                request.user, data.get("return_path")
+            )
+        except RecruitingCheckoutError as error:
+            return Response(
+                {"detail": CHECKOUT_FAILED_DETAIL, "code": error.code},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({"checkout_url": url})
 
 
 class RecruitingChatListCreateView(AssistantChatListCreateView):
@@ -140,6 +183,36 @@ class RecruitingListPersonView(APIView):
         if summary is None:
             raise Http404
         return Response(summary)
+
+
+class RecruitingListPersonEmailView(APIView):
+    """Look up one listed person's public email address (extended accounts).
+
+    Marks them ``searching`` and queues the lookup; 202 with the person. The
+    list's ``list_updated`` event says when the result is stored.
+    """
+
+    permission_classes = [*RECRUITING_CHAT_PERMISSIONS, RecruitingPassPermission]
+    service_class = RecruitingContactService
+
+    def post(self, request, conversation_id, openalex_id):
+        conversation = _get_conversation_or_404(
+            RecruitingChatService(), request.user, conversation_id
+        )
+        try:
+            person = self.service_class().request_lookup(conversation, openalex_id)
+        except UsageLimitExceededError as error:
+            return Response(
+                {
+                    "detail": "Daily AI usage limit reached.",
+                    "code": error.code,
+                    **error.status.as_dict(),
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        if person is None:
+            raise Http404
+        return Response(person, status=status.HTTP_202_ACCEPTED)
 
 
 class RecruitingListExportView(APIView):

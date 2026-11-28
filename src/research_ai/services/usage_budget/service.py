@@ -17,6 +17,7 @@ from research_ai.models import (
     Expert,
     LLMUsageEvent,
     ProposalDraft,
+    RecruitingPass,
 )
 from research_ai.services.agent.errors import BudgetExceededError
 from research_ai.services.agent.model_capabilities import EFFORT_LEVELS
@@ -143,6 +144,7 @@ def resolve_ai_tier(user) -> TierPolicy:
     if getattr(user, "pk", None) and (
         Expert.objects.filter(registered_user=user).exists()
         or has_manual_invited_grant(user)
+        or RecruitingPass.objects.filter(user=user).active().exists()
     ):
         return policies["invited"]
     return policies["default"]

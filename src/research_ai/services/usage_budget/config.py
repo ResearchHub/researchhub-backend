@@ -13,7 +13,12 @@ BUDGETS_ENFORCED = True
 # Usage recorded under these features spends the daily dollar budget but never
 # counts as a turn.
 COVER_IMAGE_FEATURE = "cover_image_generation"
-DOLLAR_ONLY_FEATURES = frozenset({COVER_IMAGE_FEATURE})
+RECRUITING_CONTACT_LOOKUP_FEATURE = "recruiting_contact_lookup"
+DOLLAR_ONLY_FEATURES = frozenset(
+    {COVER_IMAGE_FEATURE, RECRUITING_CONTACT_LOOKUP_FEATURE}
+)
+# Tiers on the extended budget, which also unlock paid recruiting features.
+EXTENDED_TIERS = frozenset({"invited", "privileged"})
 MAX_IN_FLIGHT_JOBS_PER_USER = 5
 DEFAULT_DAILY_BUDGET_MICROUSD = 1_000_000
 # Shared by every default-tier user combined, on top of the per-user budget.

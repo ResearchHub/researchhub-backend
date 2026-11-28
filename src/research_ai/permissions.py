@@ -104,3 +104,26 @@ class RecruitingOnboardingPermission(BasePermission):
                 {"detail": UNAVAILABLE_DETAIL, "code": UNAVAILABLE_CODE}
             )
         return True
+
+
+class RecruitingPassPermission(BasePermission):
+    """Who may use the paid recruiting features: extended accounts.
+
+    Runs after ``RecruitingChatPermission``. A refused request gets a 403 with
+    ``code: recruiting_pass_required``.
+    """
+
+    def has_permission(self, request, view):
+        from research_ai.services.recruiting_chat.pass_service import (
+            PASS_REQUIRED_CODE,
+            PASS_REQUIRED_DETAIL,
+            RecruitingPassService,
+        )
+
+        if not getattr(request.user, "is_authenticated", False):
+            return False
+        if not RecruitingPassService().is_extended(request.user):
+            raise PermissionDenied(
+                {"detail": PASS_REQUIRED_DETAIL, "code": PASS_REQUIRED_CODE}
+            )
+        return True

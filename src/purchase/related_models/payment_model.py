@@ -17,6 +17,8 @@ class PaymentPurpose(models.TextChoices):
 
     APC = "APC", _("Article Processing Charge")
     RSC_PURCHASE = "RSC_PURCHASE", _("RSC Purchase")
+    # Fulfilled by research_ai through ``purchase.events``.
+    RECRUITING_PASS = "RECRUITING_PASS", _("ResearchHub Recruiting Pass")
 
 
 class Payment(DefaultModel):

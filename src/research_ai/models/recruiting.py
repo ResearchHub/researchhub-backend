@@ -1,4 +1,5 @@
 from django.db import models
+from django.utils import timezone
 
 from research_ai.models.agent import AgentConversation
 from utils.models import DefaultModel, SoftDeletableModel
@@ -89,6 +90,31 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
         db_comment="Every matched work, strongest first; the first three are shown.",
     )
 
+    class EmailStatus(models.TextChoices):
+        NONE = "none", "Not looked up"
+        SEARCHING = "searching", "Searching"
+        FOUND = "found", "Found"
+        NOT_FOUND = "not_found", "Not found"
+
+    email = models.CharField(
+        max_length=254,
+        blank=True,
+        db_comment="A public address that appeared on email_source_url.",
+    )
+    email_source_url = models.URLField(
+        max_length=2048,
+        blank=True,
+        db_comment="The page the address was read from.",
+    )
+    email_status = models.CharField(
+        max_length=16, choices=EmailStatus.choices, default=EmailStatus.NONE
+    )
+    email_checked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment="When the last lookup started or, once done, finished.",
+    )
+
     class Meta:
         db_table = "research_ai_recruiting_list_entry"
         constraints = [
@@ -124,3 +150,57 @@ class RecruiterProfile(DefaultModel):
 
     class Meta:
         db_table = "research_ai_recruiter_profile"
+
+
+class RecruitingPassQuerySet(models.QuerySet):
+    def active(self, at=None):
+        """Passes covering ``at`` (now by default)."""
+        at = at or timezone.now()
+        return self.filter(starts_at__lte=at, expires_at__gt=at)
+
+
+class RecruitingPass(DefaultModel):
+    """A stretch of time a ResearchHub Recruiting pass covers.
+
+    While a row covers the present the account is on the ``invited`` Research
+    AI tier (``resolve_ai_tier``); nothing is cleaned up when it lapses. A
+    purchase adds a row starting where the account's cover ends, so buying
+    again extends it; staff grant one by adding a row by hand.
+    """
+
+    class Source(models.TextChoices):
+        PURCHASE = "purchase", "Purchase"
+        MANUAL = "manual", "Granted by hand"
+
+    user = models.ForeignKey(
+        "user.User",
+        on_delete=models.CASCADE,
+        related_name="recruiting_passes",
+        db_index=False,
+    )
+    starts_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    source = models.CharField(
+        max_length=16, choices=Source.choices, default=Source.MANUAL
+    )
+    payment = models.OneToOneField(
+        "purchase.Payment",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="recruiting_pass",
+        db_comment="The Stripe payment that bought it; one pass per payment.",
+    )
+
+    objects = RecruitingPassQuerySet.as_manager()
+
+    class Meta:
+        db_table = "research_ai_recruiting_pass"
+        indexes = [
+            models.Index(
+                fields=["user", "expires_at"], name="ra_recruiting_pass_user_exp"
+            )
+        ]
+
+    def __str__(self):
+        return f"Recruiting pass {self.id} for user {self.user_id}"

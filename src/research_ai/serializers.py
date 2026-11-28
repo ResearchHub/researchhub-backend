@@ -1211,8 +1211,22 @@ class RecruiterProfileSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class RecruitingPlanSerializer(serializers.Serializer):
+    """``RecruitingPassService.plan``: the extended flag and the pass on offer."""
+
+    extended = serializers.BooleanField(read_only=True)
+    pass_expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    pass_price_usd = serializers.IntegerField(read_only=True)
+    pass_days = serializers.IntegerField(read_only=True)
+
+
 class RecruitingAccessSerializer(serializers.Serializer):
-    """A ``RecruitingAccess``: ``status`` and, when ready, the profile."""
+    """A ``RecruitingAccess``: ``status``, the profile when ready, and ``plan``.
+
+    Serializes ``{"status", "profile", "plan"}``; ``plan`` is left out when
+    the instance has none.
+    """
 
     status = serializers.CharField(read_only=True)
     profile = RecruiterProfileSerializer(read_only=True, allow_null=True)
+    plan = RecruitingPlanSerializer(read_only=True, required=False)
