@@ -12,13 +12,17 @@ Who may be on it is the server's rule, not the model's:
 - A person the user removed by hand stays removed: the row is soft-deleted
   and the agent's attempts to add them back are refused with a note.
 
-Every change bumps ``RecruitingList.version`` so a client knows to refetch.
+Every change bumps ``RecruitingList.version`` so a client knows to refetch,
+including an email lookup starting or finishing (``begin_email_lookups``,
+``store_email_results``; the lookup itself is ``contact_service``'s).
 """
 
 import csv
 import io
 import json
 import re
+from datetime import timedelta
+from typing import TYPE_CHECKING
 
 from django.db import transaction
 from django.utils import timezone
@@ -29,10 +33,16 @@ from research_ai.models import (
     RecruitingList,
     RecruitingListEntry,
 )
+
+if TYPE_CHECKING:
+    from research_ai.services.recruiting_chat.contact_lookup import ContactResult
 from utils.openalex import normalize_openalex_id
 
 DEFAULT_LIST_PEOPLE = 25
 MAX_LIST_PEOPLE = 100
+MAX_EMAIL_LOOKUPS = 25  # people per find_emails call
+# WebSocket event kind for a list change made outside a turn's own tools.
+LIST_UPDATED = "list_updated"
 KEY_PAPERS = 3  # papers shown per person; every matched one is stored
 MAX_REASON_CHARS = 300
 _MAX_TITLE_CHARS = 200
@@ -52,6 +62,8 @@ CSV_HEADER = [
     "Country",
     "Why they fit",
     "ORCID",
+    "Email",
+    "Email source",
     "OpenAlex URL",
     "h-index",
     "Works",
@@ -407,6 +419,129 @@ class RecruitingListService:
             recruiting_list.save(update_fields=["version", "updated_date"])
         return self.summary(conversation)
 
+    # -- email lookups -------------------------------------------------------
+
+    def begin_email_lookups(
+        self,
+        conversation: AgentConversation,
+        openalex_ids: list[str],
+        *,
+        skip_found: bool = False,
+        stale_after: timedelta | None = None,
+    ) -> tuple[list[RecruitingListEntry], dict[str, str]]:
+        """Mark the listed people among ``openalex_ids`` as being looked up.
+
+        Returns the entries now ``searching`` and, for each id left alone, why:
+        ``not_on_list``, ``searching`` (a lookup is already running; one
+        started more than ``stale_after`` ago is taken over instead), or
+        ``found`` when ``skip_found``. Bumps the version when anything starts.
+        """
+        wanted = [author_id(value) for value in openalex_ids]
+        skipped = {
+            str(value): "not_on_list"
+            for value, bare in zip(openalex_ids, wanted, strict=True)
+            if not bare
+        }
+        wanted = list(dict.fromkeys(bare for bare in wanted if bare))
+        now = timezone.now()
+        with transaction.atomic():
+            recruiting_list = (
+                RecruitingList.objects.select_for_update()
+                .filter(conversation=conversation)
+                .first()
+            )
+            entries = (
+                {
+                    entry.openalex_id: entry
+                    for entry in recruiting_list.entries.filter(openalex_id__in=wanted)
+                }
+                if recruiting_list is not None
+                else {}
+            )
+            started = []
+            searching = RecruitingListEntry.EmailStatus.SEARCHING
+            for openalex_id in wanted:
+                entry = entries.get(openalex_id)
+                if entry is None:
+                    skipped[openalex_id] = "not_on_list"
+                elif (
+                    entry.email_status == RecruitingListEntry.EmailStatus.SEARCHING
+                    and (
+                        stale_after is None
+                        or entry.email_checked_at is None
+                        or entry.email_checked_at > now - stale_after
+                    )
+                ):
+                    skipped[openalex_id] = "searching"
+                elif skip_found and (
+                    entry.email_status == RecruitingListEntry.EmailStatus.FOUND
+                ):
+                    skipped[openalex_id] = "found"
+                else:
+                    entry.email_status = searching
+                    entry.email_checked_at = now
+                    entry.updated_date = now
+                    started.append(entry)
+            if started:
+                RecruitingListEntry.objects.bulk_update(
+                    started, ["email_status", "email_checked_at", "updated_date"]
+                )
+                recruiting_list.version += 1
+                recruiting_list.save(update_fields=["version", "updated_date"])
+        return started, skipped
+
+    def store_email_results(
+        self, conversation: AgentConversation, results: dict[str, ContactResult]
+    ) -> list[RecruitingListEntry]:
+        """Record finished lookups, keyed by OpenAlex id; bumps the version.
+
+        A ``found`` result keeps its address and source; ``not_found`` clears
+        them; ``none`` (refused before it ran) keeps an address found earlier.
+        People no longer on the list are skipped.
+        """
+        now = timezone.now()
+        with transaction.atomic():
+            recruiting_list = (
+                RecruitingList.objects.select_for_update()
+                .filter(conversation=conversation)
+                .first()
+            )
+            if recruiting_list is None or not results:
+                return []
+            entries = list(
+                recruiting_list.entries.filter(openalex_id__in=list(results))
+            )
+            for entry in entries:
+                result = results[entry.openalex_id]
+                if result.status == RecruitingListEntry.EmailStatus.NONE:
+                    # Refused before it ran: an address found earlier stays.
+                    entry.email_status = (
+                        RecruitingListEntry.EmailStatus.FOUND
+                        if entry.email
+                        else RecruitingListEntry.EmailStatus.NONE
+                    )
+                else:
+                    found = result.status == RecruitingListEntry.EmailStatus.FOUND
+                    entry.email_status = result.status
+                    entry.email = result.email if found else ""
+                    entry.email_source_url = result.source_url if found else ""
+                entry.email_checked_at = now
+                entry.updated_date = now
+            if entries:
+                RecruitingListEntry.objects.bulk_update(
+                    entries,
+                    [
+                        "email_status",
+                        "email",
+                        "email_source_url",
+                        "email_checked_at",
+                        "updated_date",
+                    ],
+                )
+                recruiting_list.version += 1
+                recruiting_list.save(update_fields=["version", "updated_date"])
+        return entries
+
     # -- reads ---------------------------------------------------------------
 
     def summary(self, conversation: AgentConversation) -> dict:
@@ -447,6 +582,8 @@ class RecruitingListService:
                     "h_index": entry.h_index,
                     "works_count": entry.works_count,
                     "cited_by_count": entry.cited_by_count,
+                    "email": entry.email,
+                    "email_status": entry.email_status,
                     "key_papers": [
                         _line(work.get("title"), _MAX_READ_TITLE_CHARS)
                         for work in entry.works[:KEY_PAPERS]
@@ -478,7 +615,7 @@ class RecruitingListService:
         ).order_by("-is_removed_date", "-id")
         return {
             **summary,
-            "people": [self._person(entry) for entry in entries],
+            "people": [self.person(entry) for entry in entries],
             "removed": [
                 {
                     "openalex_id": entry.openalex_id,
@@ -490,7 +627,8 @@ class RecruitingListService:
         }
 
     @staticmethod
-    def _person(entry: RecruitingListEntry) -> dict:
+    def person(entry: RecruitingListEntry) -> dict:
+        """One person as the API returns them."""
         return {
             "rank": entry.rank,
             "openalex_id": entry.openalex_id,
@@ -501,6 +639,9 @@ class RecruitingListService:
             "orcid": entry.orcid,
             "orcid_url": orcid_url(entry.orcid),
             "openalex_url": openalex_url(entry.openalex_id),
+            "email": entry.email,
+            "email_source_url": entry.email_source_url,
+            "email_status": entry.email_status,
             "h_index": entry.h_index,
             "works_count": entry.works_count,
             "cited_by_count": entry.cited_by_count,
@@ -542,6 +683,8 @@ class RecruitingListService:
                         entry.country,
                         entry.reason,
                         entry.orcid,
+                        entry.email,
+                        entry.email_source_url,
                         openalex_url(entry.openalex_id),
                         entry.h_index,
                         entry.works_count,

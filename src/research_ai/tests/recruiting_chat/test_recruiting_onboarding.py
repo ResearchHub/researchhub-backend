@@ -123,6 +123,12 @@ class RecruitingAccessViewTests(APITestCase):
                         "+00:00", "Z"
                     ),
                 },
+                "plan": {
+                    "extended": True,
+                    "pass_expires_at": None,
+                    "pass_price_usd": 50,
+                    "pass_days": 30,
+                },
             },
         )
 

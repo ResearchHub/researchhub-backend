@@ -18,7 +18,10 @@ from research_ai.services.notebook_chat.service import (
     ACTIVITY_ALL,
     NotebookChatService,
 )
-from research_ai.services.recruiting_chat.list_service import RecruitingListService
+from research_ai.services.recruiting_chat.list_service import (
+    LIST_UPDATED,
+    RecruitingListService,
+)
 from research_ai.services.recruiting_chat.workflow import (
     RECRUITING_WORKFLOW,
     RecruitingWorkflow,
@@ -26,17 +29,14 @@ from research_ai.services.recruiting_chat.workflow import (
 
 WORKFLOW = RECRUITING_WORKFLOW
 
-# WebSocket event kind for a list change made outside a turn.
-LIST_UPDATED = "list_updated"
-
 
 class RecruitingChatService:
     """User-scoped recruiting chat operations over the shared turn engine.
 
     ``engine`` is injectable for tests. ``screening_service``,
-    ``list_service`` and ``people_search_toolset_factory`` configure the
-    recruiting turn; every other keyword argument is passed through to
-    ``NotebookChatService``.
+    ``list_service``, ``people_search_toolset_factory``, ``pass_service`` and
+    ``contact_service`` configure the recruiting turn; every other keyword
+    argument is passed through to ``NotebookChatService``.
     """
 
     def __init__(
@@ -46,6 +46,8 @@ class RecruitingChatService:
         list_service: RecruitingListService | None = None,
         screening_service=None,
         people_search_toolset_factory=None,
+        pass_service=None,
+        contact_service=None,
         **engine_kwargs,
     ):
         self.lists = RecruitingListService() if list_service is None else list_service
@@ -54,6 +56,8 @@ class RecruitingChatService:
                 screening_service=screening_service,
                 list_service=self.lists,
                 people_search_toolset_factory=people_search_toolset_factory,
+                pass_service=pass_service,
+                contact_service=contact_service,
             )
             engine = NotebookChatService(
                 workflow=WORKFLOW, workflows={WORKFLOW: workflow}, **engine_kwargs
