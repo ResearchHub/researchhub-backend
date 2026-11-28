@@ -35,6 +35,9 @@ from research_ai.services.usage_budget.config import (
     BUDGETS_ENFORCED,
     DOLLAR_ONLY_FEATURES,
     MAX_IN_FLIGHT_JOBS_PER_USER,
+    PLATFORM_DAILY_BUDGET_MICROUSD,
+    PLATFORM_DAILY_BUDGET_PER_USER_MICROUSD,
+    PLATFORM_TIER,
     TierPolicy,
     tier_policies,
 )
@@ -201,7 +204,10 @@ def budget_status(user, *, now: datetime | None = None) -> BudgetStatus:
     policy = resolve_ai_tier(user)
     start, reset = _utc_window(now)
     usage = LLMUsageEvent.objects.filter(
-        user=user, created_date__gte=start, created_date__lt=reset
+        ~Q(tier=PLATFORM_TIER),
+        user=user,
+        created_date__gte=start,
+        created_date__lt=reset,
     ).aggregate(
         spent=Coalesce(Sum("cost_microusd"), 0, output_field=BigIntegerField()),
         turns=Count("id", filter=~Q(feature__in=DOLLAR_ONLY_FEATURES)),
@@ -432,20 +438,61 @@ def ensure_budget_available(user) -> str:
 
     Returns the tier the call was checked under, read from a reloaded user.
     """
-    user_id = getattr(user, "pk", None)
-    if user_id is not None:
-        manager = getattr(type(user), "all_objects", type(user)._default_manager)
-        try:
-            user = manager.get(pk=user_id)
-        except type(user).DoesNotExist:
-            user = None
-
-    policy = resolve_ai_tier(user)
-    if policy.name == "blocked":
-        raise BudgetExceededError("Research AI access is blocked")
+    user = _reload_user(user)
+    policy = _unblocked_policy(user)
     if not policy.is_budgeted or not BUDGETS_ENFORCED:
         return policy.name
     status = budget_status(user)
     if status.exhausted:
         raise BudgetExceededError("Daily Research AI usage limit exceeded")
     return policy.name
+
+
+def check_platform_admission(user) -> None:
+    """Admit new platform-paid work for ``user``, or raise.
+
+    The per-user allowance is checked only here, so work already under way is
+    not cut off, and paid for, without a result.
+    """
+    ensure_platform_budget_available(user)
+    if (
+        BUDGETS_ENFORCED
+        and _platform_spent_microusd(user=user)
+        >= PLATFORM_DAILY_BUDGET_PER_USER_MICROUSD
+    ):
+        raise BudgetExceededError("Daily platform AI allowance for this user is spent")
+
+
+def ensure_platform_budget_available(user) -> str:
+    """Between-call guard for platform-paid work; returns the tier to record."""
+    _unblocked_policy(_reload_user(user))
+    if BUDGETS_ENFORCED and (
+        _platform_spent_microusd() >= PLATFORM_DAILY_BUDGET_MICROUSD
+    ):
+        logger.warning("Research AI platform daily budget is spent")
+        raise BudgetExceededError("Daily platform AI budget is spent")
+    return PLATFORM_TIER
+
+
+def _platform_spent_microusd(**filters) -> int:
+    start, reset = _utc_window()
+    return LLMUsageEvent.objects.filter(
+        tier=PLATFORM_TIER, created_date__gte=start, created_date__lt=reset, **filters
+    ).aggregate(
+        spent=Coalesce(Sum("cost_microusd"), 0, output_field=BigIntegerField())
+    )["spent"]
+
+
+def _reload_user(user):
+    user_id = getattr(user, "pk", None)
+    if user_id is None:
+        return user
+    manager = getattr(type(user), "all_objects", type(user)._default_manager)
+    return manager.filter(pk=user_id).first()
+
+
+def _unblocked_policy(user) -> TierPolicy:
+    policy = resolve_ai_tier(user)
+    if policy.name == "blocked":
+        raise BudgetExceededError("Research AI access is blocked")
+    return policy

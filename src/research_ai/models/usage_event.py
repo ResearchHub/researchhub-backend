@@ -14,7 +14,8 @@ class LLMUsageEvent(DefaultModel):
         related_name="research_ai_usage_events",
     )
     feature = models.CharField(max_length=64, db_index=True)
-    # The user's Research AI tier when the call was charged.
+    # The user's Research AI tier when the call was charged, or "platform" for
+    # work done for the user that the platform pays for.
     tier = models.CharField(max_length=32, blank=True, db_default="")
     provider = models.CharField(max_length=64)
     model = models.CharField(max_length=255)

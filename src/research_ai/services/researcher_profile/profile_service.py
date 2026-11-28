@@ -40,6 +40,7 @@ from research_ai.services.researcher_profile.user_expert import expert_for_user
 from research_ai.services.usage_budget import (
     AgentLoopBudgetRecorder,
     ModelNotAllowedError,
+    check_platform_admission,
     effective_generation_options,
     resolve_ai_tier,
     resolve_default_model,
@@ -53,7 +54,9 @@ MAX_ATTEMPTS = 5
 REFRESH_AFTER = timedelta(days=180)
 RETRY_BASE = timedelta(hours=1)  # doubled per consecutive failure
 _MAX_ERROR_CHARS = 2000
-DEFER = timedelta(days=1)  # sweep holds off a row it could not build
+# The sweep holds off a row it could not build. Under a day, so the next nightly
+# sweep is not a few minutes too early for it.
+DEFER = timedelta(hours=20)
 _BUILD_FIELDS = [
     "data",
     "status",
@@ -216,10 +219,10 @@ class ResearcherProfileService:
         return profile
 
     def ensure_for_user(self, user) -> ResearcherProfile:
-        """Background build for ``user``, charged to their Research AI budget.
+        """Background build for ``user``, paid for by the platform.
 
         A row that cannot be built now (nothing to search on, blocked tier,
-        exhausted budget) is deferred, so the sweep moves on to other rows
+        platform budget spent) is deferred, so the sweep moves on to other rows
         instead of selecting it again every night.
         """
         profile = self.get_or_create_for_user(user)
@@ -230,12 +233,13 @@ class ResearcherProfileService:
         if not self.needs_build(profile, seed):
             return profile
         try:
-            provider, recorder = _user_runtime(user)
+            provider, recorder = _background_runtime(user)
         except ModelNotAllowedError as exc:
             logger.info("researcher profile for user %s skipped: %s", user.pk, exc)
             self._defer(profile)
             return profile
         try:
+            check_platform_admission(user)
             return self.ensure(profile, provider=provider, recorder=recorder)
         except BudgetExceededError as exc:
             logger.info("researcher profile for user %s deferred: %s", user.pk, exc)
@@ -370,11 +374,11 @@ def _lease_live(profile: ResearcherProfile, now) -> bool:
     return profile.lease_expires_at is not None and profile.lease_expires_at > now
 
 
-def _user_runtime(user):
+def _background_runtime(user):
     """The provider and budget recorder a background build runs on for ``user``.
 
-    Mirrors the user's tier: its default model and effort/thinking defaults,
-    and spend charged to their daily Research AI budget.
+    Mirrors the user's tier: its default model and effort/thinking defaults.
+    The user did not ask for the build, so the platform pays for it.
     """
     policy = resolve_ai_tier(user)
     if policy.name == "blocked":
@@ -395,5 +399,6 @@ def _user_runtime(user):
         feature=FEATURE,
         provider=provider_name,
         model_id=getattr(provider, "model_id", None) or model_id or "",
+        platform_paid=True,
     )
     return provider, recorder

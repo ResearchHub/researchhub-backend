@@ -6,8 +6,15 @@ from unittest.mock import Mock, patch
 from django.test import TestCase
 from django.utils import timezone
 
-from research_ai.models import Expert, ResearcherProfile
+from research_ai.models import Expert, LLMUsageEvent, ResearcherProfile
+from research_ai.services.agent import LLMProvider
 from research_ai.services.agent.errors import BudgetExceededError
+from research_ai.services.agent.types import (
+    AssistantTurn,
+    StopReason,
+    TextBlock,
+    TurnUsage,
+)
 from research_ai.services.researcher_profile import (
     ResearcherProfileService,
     profile_service,
@@ -22,11 +29,37 @@ from research_ai.services.researcher_profile.profile_service import (
     REFRESH_AFTER,
 )
 from research_ai.services.researcher_profile.seed import seed_for_profile
-from research_ai.services.usage_budget import ModelNotAllowedError
+from research_ai.services.usage_budget import ModelNotAllowedError, budget_status
+from research_ai.services.usage_budget.config import (
+    DEFAULT_DAILY_BUDGET_MICROUSD,
+    DEFAULT_MODEL,
+    PLATFORM_DAILY_BUDGET_PER_USER_MICROUSD,
+    PLATFORM_TIER,
+)
 from user.tests.helpers import create_user
 
 Status = ResearcherProfile.Status
-_RUNTIME = "research_ai.services.researcher_profile.profile_service._user_runtime"
+_RUNTIME = "research_ai.services.researcher_profile.profile_service._background_runtime"
+
+
+class _PlainAnswerProvider(LLMProvider):
+    """Ends the run on its first turn, at a known cost."""
+
+    def render_tools(self, _tools):
+        return {"tools": []}
+
+    def complete(self, *, before_retry=None, on_usage=None, **_kwargs):
+        if before_retry is not None:
+            before_retry()
+        usage = TurnUsage(provider_cost_microusd=250_000)
+        if on_usage is not None:
+            on_usage(usage)
+        return AssistantTurn(
+            text_blocks=[TextBlock(text="No confident match.")],
+            tool_calls=[],
+            stop_reason=StopReason.END_TURN,
+            usage=usage,
+        )
 
 
 def _built(openalex_author_id="A1", errors=None):
@@ -459,6 +492,72 @@ class EnsureForUserTests(TestCase):
         build.assert_not_called()
         self.assertGreater(profile.next_attempt_at, timezone.now())
 
+    def test_spent_platform_allowance_defers_without_building(self):
+        # Arrange: rebuilds the user triggered today used up their allowance.
+        user = _user()
+        LLMUsageEvent.objects.create(
+            user=user,
+            feature=FEATURE,
+            tier=PLATFORM_TIER,
+            cost_microusd=PLATFORM_DAILY_BUDGET_PER_USER_MICROUSD,
+        )
+        build = Mock()
+        # Act
+        with patch(_RUNTIME, return_value=(object(), object())):
+            profile = ResearcherProfileService(build=build).ensure_for_user(user)
+        # Assert
+        build.assert_not_called()
+        self.assertEqual(profile.status, Status.PENDING)
+        self.assertGreater(profile.next_attempt_at, timezone.now())
+
+    def test_users_own_spent_budget_does_not_block_the_build(self):
+        # Arrange
+        user = _user()
+        LLMUsageEvent.objects.create(
+            user=user,
+            feature="assistant_chat",
+            tier="default",
+            cost_microusd=DEFAULT_DAILY_BUDGET_MICROUSD,
+        )
+        build = Mock(return_value=_built())
+        # Act
+        with patch(_RUNTIME, return_value=(object(), object())):
+            profile = ResearcherProfileService(build=build).ensure_for_user(user)
+        # Assert
+        self.assertEqual(profile.status, Status.READY)
+
+    def test_deferred_row_is_due_by_the_next_nightly_sweep(self):
+        # Arrange: deferred a few minutes into one night's sweep.
+        swept_at = timezone.now()
+        deferred_at = swept_at + timedelta(minutes=5)
+        profile = ResearcherProfile.objects.create(user=_user())
+        ResearcherProfileService(now=lambda: deferred_at)._defer(profile)
+        next_sweep = ResearcherProfileService(now=lambda: swept_at + timedelta(days=1))
+        # Act
+        due = next_sweep.due_for_sweep(limit=10)
+        # Assert
+        self.assertEqual(due, [profile.user_id])
+
+    def test_agent_run_is_recorded_to_the_platform_not_the_user(self):
+        # Arrange: the real agent loop and recorder over a one-turn provider.
+        user = _user()
+        provider = _PlainAnswerProvider()
+        with (
+            patch.object(profile_service, "resolve_provider", return_value=provider),
+            patch.object(
+                profile_service, "resolve_default_model", return_value=DEFAULT_MODEL
+            ),
+        ):
+            # Act
+            ResearcherProfileService().ensure_for_user(user)
+        # Assert
+        event = LLMUsageEvent.objects.get()
+        self.assertEqual((event.user, event.feature), (user, FEATURE))
+        self.assertEqual(event.tier, PLATFORM_TIER)
+        self.assertEqual(event.cost_microusd, 250_000)
+        status = budget_status(user)
+        self.assertEqual((status.spent_today_microusd, status.turns_used), (0, 0))
+
     def test_exhausted_budget_defers_the_build(self):
         # Arrange
         user = _user()
@@ -510,8 +609,8 @@ class DueForSweepTests(TestCase):
         self.assertEqual(len(ResearcherProfileService().due_for_sweep(limit=2)), 2)
 
 
-class UserRuntimeTests(TestCase):
-    def test_builds_on_the_tier_default_model_charged_to_the_user(self):
+class BackgroundRuntimeTests(TestCase):
+    def test_builds_on_the_tier_default_model_paid_by_the_platform(self):
         # Arrange
         user = _user()
         policy = Mock()
@@ -532,7 +631,7 @@ class UserRuntimeTests(TestCase):
             ) as resolve_provider,
         ):
             # Act
-            built_provider, recorder = profile_service._user_runtime(user)
+            built_provider, recorder = profile_service._background_runtime(user)
         # Assert
         self.assertIs(built_provider, provider)
         resolve_provider.assert_called_once_with("bedrock:m", effort="low")
@@ -550,7 +649,7 @@ class UserRuntimeTests(TestCase):
             patch.object(profile_service, "resolve_ai_tier", return_value=policy),
             self.assertRaises(ModelNotAllowedError),
         ):
-            profile_service._user_runtime(_user())
+            profile_service._background_runtime(_user())
 
 
 class ProfileModelTests(TestCase):

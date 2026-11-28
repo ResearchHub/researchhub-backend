@@ -2,8 +2,8 @@
 Queue researcher-profile builds for users who already use the AI chats.
 
 New chats trigger a build on their own; this covers users whose chats predate
-``ResearcherProfile``. Each queued build is an LLM run charged to that user's
-Research AI budget, and is a no-op when their profile is already current.
+``ResearcherProfile``. Each queued build is an LLM run the platform pays for, and
+is a no-op when their profile is already current.
 
 At most ``DEFAULT_LIMIT`` users are queued per run unless ``--limit`` says
 otherwise, so a backfill cannot flood the agents queue. Users who already have
@@ -13,7 +13,7 @@ continues with the users not yet queued.
 Usage:
     python manage.py backfill_researcher_profiles --dry-run
     python manage.py backfill_researcher_profiles --limit 100
-    python manage.py backfill_researcher_profiles --user-ids 73794,1234
+    python manage.py backfill_researcher_profiles --user-ids 123,456
 """
 
 from django.core.management.base import BaseCommand, CommandError
