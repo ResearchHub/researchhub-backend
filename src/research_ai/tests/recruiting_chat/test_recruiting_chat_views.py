@@ -12,6 +12,7 @@ from research_ai.services.recruiting_chat.service import (
     WORKFLOW,
     RecruitingChatService,
 )
+from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 
 MODEL_SETTINGS = {
     "ANTHROPIC_AWS_WORKSPACE_ID": "ws-test",
@@ -54,11 +55,20 @@ class RecruitingChatViewTests(APITestCase):
             email="other@researchhub_test.com",
             moderator=True,
         )
-        # Default Research AI tier: not yet allowed to use Recruiting.
+        onboard_recruiter(self.owner)
+        onboard_recruiter(self.other)
+        # Default Research AI tier: may not onboard while Recruiting is closed.
         self.regular_user = user_model.objects.create_user(
             username="regular@researchhub_test.com",
             password="password",
             email="regular@researchhub_test.com",
+        )
+        # Privileged, so may onboard, but has not.
+        self.new_staff = user_model.objects.create_user(
+            username="newstaff@researchhub_test.com",
+            password="password",
+            email="newstaff@researchhub_test.com",
+            is_staff=True,
         )
 
     def _chat_url(self, conversation_id, suffix=""):
@@ -98,28 +108,139 @@ class RecruitingChatViewTests(APITestCase):
         # Assert
         self.assertEqual(response.status_code, 401)
 
-    def test_users_below_the_privileged_tier_are_refused_everywhere(self):
-        # Arrange
-        self.client.force_authenticate(self.owner)
-        chat_id = self._create_chat_id()
-        self.client.force_authenticate(self.regular_user)
-
-        for method, url in (
+    def _endpoints(self, chat_id):
+        return (
             ("get", CHATS_URL),
             ("post", CHATS_URL),
             ("get", self._chat_url(chat_id)),
+            ("patch", self._chat_url(chat_id)),
+            ("delete", self._chat_url(chat_id)),
             ("post", self._chat_url(chat_id, "messages/")),
             ("post", self._chat_url(chat_id, "cancel/")),
             ("get", self._chat_url(chat_id, "list/")),
             ("get", self._chat_url(chat_id, "list/export/")),
             ("delete", self._chat_url(chat_id, "list/people/A1/")),
-        ):
-            with self.subTest(method=method, url=url):
+        )
+
+    def _assert_refused_everywhere(self, user, chat_id, code):
+        self.client.force_authenticate(user)
+        for method, url in self._endpoints(chat_id):
+            with self.subTest(user=user.email, method=method, url=url):
                 # Act
-                response = getattr(self.client, method)(url, {}, format="json")
+                response = getattr(self.client, method)(
+                    url, {"title": "x", "message": "x"}, format="json"
+                )
 
                 # Assert
                 self.assertEqual(response.status_code, 403)
+                body = response.json()
+                self.assertEqual(body["code"], code)
+                self.assertTrue(body["detail"])
+
+    def test_users_who_may_not_onboard_are_refused_everywhere(self):
+        # Arrange: a default-tier user while Recruiting is closed.
+        self.client.force_authenticate(self.owner)
+        chat_id = self._create_chat_id()
+
+        # Act / Assert
+        self._assert_refused_everywhere(
+            self.regular_user, chat_id, "recruiting_unavailable"
+        )
+
+    def test_users_who_have_not_onboarded_are_refused_everywhere(self):
+        # Arrange
+        self.client.force_authenticate(self.owner)
+        chat_id = self._create_chat_id()
+
+        # Act / Assert
+        self._assert_refused_everywhere(
+            self.new_staff, chat_id, "recruiting_onboarding_required"
+        )
+
+    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
+    def test_with_recruiting_open_default_users_must_still_onboard(self):
+        # Arrange
+        self.client.force_authenticate(self.owner)
+        chat_id = self._create_chat_id()
+
+        # Act / Assert
+        self._assert_refused_everywhere(
+            self.regular_user, chat_id, "recruiting_onboarding_required"
+        )
+
+    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
+    def test_with_recruiting_open_blocked_users_are_refused_even_if_onboarded(self):
+        # Arrange
+        self.client.force_authenticate(self.owner)
+        chat_id = self._create_chat_id()
+        onboard_recruiter(self.regular_user)
+        self.regular_user.probable_spammer = True
+        self.regular_user.save(update_fields=["probable_spammer"])
+
+        # Act / Assert
+        self._assert_refused_everywhere(
+            self.regular_user, chat_id, "recruiting_unavailable"
+        )
+
+    def test_a_profile_alone_is_not_enough_while_recruiting_is_closed(self):
+        # Arrange: onboarded while open, then Recruiting closed again.
+        self.client.force_authenticate(self.owner)
+        chat_id = self._create_chat_id()
+        onboard_recruiter(self.regular_user)
+
+        # Act / Assert
+        self._assert_refused_everywhere(
+            self.regular_user, chat_id, "recruiting_unavailable"
+        )
+
+    def test_an_onboarded_user_gets_through_everywhere(self):
+        # Arrange
+        self.client.force_authenticate(self.owner)
+        chat_id = self._create_chat_id()
+        self._with_list(chat_id, 1)
+        chat_url = self._chat_url(chat_id)
+        # Deleting the chat goes last, once its turn was cancelled.
+        expected = [
+            ("get", CHATS_URL, 200),
+            ("post", CHATS_URL, 201),
+            ("get", chat_url, 200),
+            ("patch", chat_url, 200),
+            ("post", self._chat_url(chat_id, "messages/"), 202),
+            ("post", self._chat_url(chat_id, "cancel/"), 200),
+            ("get", self._chat_url(chat_id, "list/"), 200),
+            ("get", self._chat_url(chat_id, "list/export/"), 200),
+            ("delete", self._chat_url(chat_id, "list/people/A1/"), 200),
+            ("delete", chat_url, 204),
+        ]
+        self.assertEqual(
+            {(method, url) for method, url, _status in expected},
+            set(self._endpoints(chat_id)),
+        )
+
+        with patch("research_ai.tasks.run_notebook_chat_turn_task.delay"):
+            for method, url, status_code in expected:
+                with self.subTest(method=method, url=url):
+                    # Act
+                    response = getattr(self.client, method)(
+                        url, {"title": "x", "message": "x"}, format="json"
+                    )
+
+                    # Assert
+                    self.assertEqual(response.status_code, status_code)
+
+    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
+    def test_with_recruiting_open_an_onboarded_default_user_may_use_it(self):
+        # Arrange
+        onboard_recruiter(self.regular_user)
+        self.client.force_authenticate(self.regular_user)
+
+        # Act
+        created = self.client.post(CHATS_URL, {}, format="json")
+        read = self.client.get(self._chat_url(created.data["conversation_id"]))
+
+        # Assert
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(read.status_code, 200)
 
     def test_moderators_and_staff_may_use_it(self):
         # Arrange

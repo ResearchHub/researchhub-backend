@@ -86,8 +86,8 @@ def _assistant_rejection_code(user, conversation_id: int) -> int | None:
 def _recruiting_rejection_code(user, conversation_id: int) -> int | None:
     """Why ``user`` may not watch this recruiting chat, or ``None`` to admit them.
 
-    Mirrors ``RECRUITING_CHAT_PERMISSIONS``: the recruiting gate, then
-    ownership.
+    Mirrors ``RECRUITING_CHAT_PERMISSIONS``: the recruiting gate (may onboard
+    and has onboarded; either refusal closes with 4403), then ownership.
     """
     if not RecruitingChatPermission.allows(user):
         return CLOSE_FORBIDDEN
