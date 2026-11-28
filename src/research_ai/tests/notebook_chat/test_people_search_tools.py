@@ -359,6 +359,36 @@ class FindPeopleDedupeTests(TestCase):
         # Assert
         self.assertEqual(_ids(result), ["A1", "A2"])
 
+    def test_initial_only_profile_absorbs_one_full_name_not_two(self):
+        # Arrange: "A. Placeholder" ranks first, ahead of two full names that
+        # each match it but not each other, all at one institution.
+        institution = ("I1", "Uni", "US")
+        client = FakeOpenAlex(
+            semantic=[
+                _work(
+                    f"W{index}",
+                    f"Paper {index}",
+                    [_authorship(author_id, name, "first", institution=institution)],
+                )
+                for index, (author_id, name) in enumerate(
+                    [
+                        ("A1", "A. Placeholder"),
+                        ("A2", "Ash Placeholder"),
+                        ("A3", "Avery Placeholder"),
+                    ],
+                    start=1,
+                )
+            ]
+        )
+
+        # Act
+        result = _find(client)
+
+        # Assert
+        self.assertEqual(_ids(result), ["A1", "A3"])
+        self.assertEqual(result["people"][0]["merged_openalex_ids"], ["A2"])
+        self.assertNotIn("merged_openalex_ids", result["people"][1])
+
     def test_name_without_a_given_part_is_never_merged(self):
         # Arrange
         client = self._two_at_one_institution("Ash Placeholder", "Placeholder")
