@@ -1,13 +1,18 @@
 """The recruiting chat's turn setup on the notebook chat engine.
 
 A recruiting turn gets its own system prompt, its own message screen, and a
-toolset of people search, the list tools, OpenAlex author and work lookups,
+toolset of people search, the list tools, ``set_filters``, OpenAlex author
+and work lookups,
 ``search_works``, the attachment tools, and ``web_fetch`` for a link the user
 pasted, plus ``find_emails`` when the acting user is extended (has a pass, or
 is on the invited or privileged tier otherwise). It gets no note, grant, RFP,
 cover image or profile tools, and no open web search (``native_tools`` is
 empty, and no local ``web_search`` is added; email lookups search inside their
 own tool).
+
+``find_people`` reads the search's saved filters at every call (never the
+model's word for them), so a ``set_filters`` call or a recruiter's change
+applies to the next search, and records each person's filter values.
 """
 
 from collections.abc import Callable
@@ -29,6 +34,7 @@ from research_ai.services.recruiting_chat.contact_service import (
 from research_ai.services.recruiting_chat.contact_tools import (
     RecruitingContactToolset,
 )
+from research_ai.services.recruiting_chat.filter_tools import RecruitingFilterToolset
 from research_ai.services.recruiting_chat.list_service import RecruitingListService
 from research_ai.services.recruiting_chat.list_tools import RecruitingListToolset
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
@@ -38,6 +44,8 @@ from research_ai.services.researcher_profile.openalex_tools import (
 )
 
 RECRUITING_WORKFLOW = "recruiting_chat"
+# Author record fields the filters need beyond find_people's own.
+PERSON_AUTHOR_FIELDS = ("counts_by_year",)
 
 # One question, stored in the ``off_purpose`` column; ``promotional`` stays
 # null. Same mechanics as the assistant's screen: reject at the shared
@@ -77,6 +85,7 @@ def compose_recruiting_toolset(
     *,
     people_search_toolset,
     list_toolset,
+    filter_toolset,
     openalex_toolset,
     citation_toolset,
     attachment_toolset,
@@ -84,10 +93,12 @@ def compose_recruiting_toolset(
     contact_toolset=None,
     native_tool_names: frozenset[str] = frozenset(),
 ) -> Toolset:
-    """People search + the list (+ email lookup) + OpenAlex lookups + files
-    and pasted links. ``contact_toolset`` is given for extended users only."""
+    """People search + the list + filters (+ email lookup) + OpenAlex lookups
+    + files and pasted links. ``contact_toolset`` is given for extended users
+    only."""
     candidates = list(people_search_toolset.build_tools())
     candidates.extend(list_toolset.build_tools())
+    candidates.extend(filter_toolset.build_tools())
     if contact_toolset is not None:
         candidates.extend(contact_toolset.build_tools())
     candidates.extend(
@@ -105,8 +116,10 @@ class RecruitingWorkflow:
     """``ChatWorkflow`` for recruiting chats.
 
     Every collaborator is injectable for tests. ``people_search_toolset_factory``
-    is called with ``oa_client`` and ``people_sink``; the sink records each
-    search's people so ``set_list`` can accept them in any later turn.
+    is called with ``oa_client``, ``people_sink``, ``people_filter``,
+    ``author_fields`` and ``report_pool_size`` (off); the sink records each
+    search's people so ``set_list`` can accept them in any later turn, and
+    ``people_filter`` returns the search's saved filters at each call.
     ``pass_service`` decides who is extended; ``contact_service`` runs their
     email lookups.
     """
@@ -159,8 +172,14 @@ class RecruitingWorkflow:
                 people_sink=lambda people: self.lists.record_candidates(
                     conversation, people
                 ),
+                people_filter=lambda: self.lists.filter_check(conversation),
+                author_fields=PERSON_AUTHOR_FIELDS,
+                report_pool_size=False,
             ),
             list_toolset=RecruitingListToolset(
+                conversation=conversation, list_service=self.lists
+            ),
+            filter_toolset=RecruitingFilterToolset(
                 conversation=conversation, list_service=self.lists
             ),
             # Closed-access works too, as in the assistant.

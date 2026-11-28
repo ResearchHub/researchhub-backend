@@ -24,6 +24,7 @@ from research_ai.services.jev_client import MODEL, Decision, DecisionError
 from research_ai.services.message_screening.service import QUESTIONS
 from research_ai.services.notebook_chat import NotebookChatService
 from research_ai.services.recruiting_chat.contact_tools import FIND_EMAILS
+from research_ai.services.recruiting_chat.filter_tools import SET_FILTERS
 from research_ai.services.recruiting_chat.list_tools import READ_LIST, SET_LIST
 from research_ai.services.recruiting_chat.service import (
     WORKFLOW,
@@ -54,6 +55,7 @@ RECRUITING_TOOLS = [
     "find_people",
     SET_LIST,
     READ_LIST,
+    SET_FILTERS,
     FIND_EMAILS,
     "search_institutions",
     "search_authors",
@@ -337,6 +339,95 @@ class RecruitingChatServiceTests(TestCase):
         ]
         self.assertEqual([item["list_version"] for item in set_list_calls], [1, 2])
         self.assertEqual(set_list_calls[0]["label"], "Updated the list")
+
+    def test_set_filters_in_a_turn_applies_to_the_next_search_and_shows(self):
+        # Arrange: A1 works in Germany, A2 in the US.
+        def record(index, country):
+            return {
+                "id": f"https://openalex.org/A{index}",
+                "display_name": f"Person{index} Placeholder",
+                "last_known_institutions": [
+                    {
+                        "id": f"https://openalex.org/I{index}",
+                        "country_code": country,
+                        "type": "education",
+                        "lineage": [f"https://openalex.org/I{index}"],
+                    }
+                ],
+                "counts_by_year": [{"year": 2020, "works_count": 1}],
+            }
+
+        client = _openalex()
+        client.authors = {"A1": record(1, "DE"), "A2": record(2, "US")}
+        execution, _delay = self._submit("Spike sorting, must be based in the EU.")
+
+        # Act
+        self._run(
+            execution,
+            [
+                tool_turn("t1", SET_FILTERS, {"countries": ["EU"]}),
+                tool_turn("t2", "find_people", {"description": "spike sorting"}),
+                text_turn("Set the EU filter and searched."),
+            ],
+            oa_client=client,
+        )
+
+        # Assert: the search ran under the saved filter and kept only A1.
+        lookup = client.calls_to("authors")[-1]
+        self.assertIn("last_known_institutions.country_code:AT|BE|", lookup["filter"])
+        self.assertIn("counts_by_year", lookup["select"])
+        self.assertEqual(
+            list(RecruitingCandidate.objects.values_list("openalex_id", flat=True)),
+            ["A1"],
+        )
+        data = self.service.representation(self.conversation)
+        item = next(
+            item
+            for item in data["executions"][0]["activity"]
+            if item.get("tool") == SET_FILTERS
+        )
+        self.assertEqual(item["label"], "Set filters")
+        self.assertTrue(item["detail"].startswith("Austria, Belgium, Bulgaria"))
+        self.assertEqual(item["list_version"], 1)
+        self.assertEqual(
+            self.service.get_list(self.conversation)["filters_from_brief"],
+            ["countries"],
+        )
+
+    def test_recruiting_searches_never_report_pool_sizes(self):
+        # Arrange
+        from research_ai.services.notebook_chat.people_search_tools import (
+            PeopleSearchToolset,
+        )
+        from research_ai.services.notebook_chat.workflows import WorkflowTurn
+        from research_ai.services.recruiting_chat.workflow import RecruitingWorkflow
+
+        built = []
+
+        def factory(**kwargs):
+            built.append(PeopleSearchToolset(**kwargs))
+            return built[-1]
+
+        empty = Mock(build_tools=Mock(return_value=[]))
+        turn = WorkflowTurn(
+            conversation=self.conversation,
+            oa_client=_openalex(),
+            attachment_toolset=empty,
+            web_fetch_toolset=empty,
+            native_tool_names=frozenset(),
+        )
+        RecruitingWorkflow(people_search_toolset_factory=factory).build_toolset(turn)
+
+        # Act
+        result = built[0].find_people({"description": "spike sorting"})
+
+        # Assert
+        self.assertEqual(len(result["people"]), 2)
+        self.assertNotIn("works_matched", result)
+        self.assertNotIn("people_found", result)
+        self.assertFalse(
+            any(char.isdigit() for note in result.get("notes", []) for char in note)
+        )
 
     def test_find_emails_in_a_turn_stores_results_on_the_list(self):
         # Arrange: turn 1 lists A1; turn 2 looks up their email.

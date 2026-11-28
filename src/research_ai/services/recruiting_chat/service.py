@@ -11,23 +11,42 @@ The chat representation carries the list's ``version``, and a ``set_list``
 call in the activity feed carries the version it left, so a client knows when
 to refetch the list. Removing a person by hand also publishes
 ``LIST_UPDATED`` to the chat's WebSocket group.
+
+The search's filters are changed by the agent (``set_filters``) or by the
+recruiter through ``update_filters``. A recruiter's change drops whoever now
+fails, writes a ``Filters changed: ...`` line into the chat as the
+recruiter's own message, and makes that line the trigger of one ordinary
+turn that refills the list; when the daily budget is spent, the line is
+written without a turn.
 """
 
+from django.db import transaction
+
 from research_ai.models import AgentConversation, AgentExecution
+from research_ai.services.agent_persistence import AgentConversationBusyError
 from research_ai.services.notebook_chat.service import (
     ACTIVITY_ALL,
     NotebookChatService,
+)
+from research_ai.services.recruiting_chat.filters import (
+    changed_line,
+    validate_filters,
 )
 from research_ai.services.recruiting_chat.list_service import (
     LIST_UPDATED,
     RecruitingListService,
 )
+from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
 from research_ai.services.recruiting_chat.workflow import (
     RECRUITING_WORKFLOW,
     RecruitingWorkflow,
 )
+from research_ai.services.usage_budget import UsageLimitExceededError
 
 WORKFLOW = RECRUITING_WORKFLOW
+REFILL_STARTED = "started"
+REFILL_SKIPPED_BUDGET = "skipped_budget"
+_ACTIVE = (AgentExecution.Status.PENDING, AgentExecution.Status.RUNNING)
 
 
 class RecruitingChatService:
@@ -51,6 +70,7 @@ class RecruitingChatService:
         **engine_kwargs,
     ):
         self.lists = RecruitingListService() if list_service is None else list_service
+        self.passes = RecruitingPassService() if pass_service is None else pass_service
         if engine is None:
             workflow = RecruitingWorkflow(
                 screening_service=screening_service,
@@ -129,6 +149,51 @@ class RecruitingChatService:
         return {
             "conversation_id": conversation.id,
             **self.lists.representation(conversation),
+            "filters_editable": self.may_edit_filters(conversation.user),
+        }
+
+    # -- filters ------------------------------------------------------------
+
+    def may_edit_filters(self, user) -> bool:
+        """Editing filters by hand comes with extended access (a pass)."""
+        return self.passes.is_extended(user)
+
+    def update_filters(self, conversation: AgentConversation, data: object) -> dict:
+        """Replace the search's filters with the recruiter's ``data``.
+
+        Raises ``AgentConversationBusyError`` while a turn runs, before
+        anything is validated or saved, and ``FiltersError`` for invalid
+        filters. Otherwise saves them, drops whoever now fails from the list,
+        and writes the ``Filters changed`` line: as the trigger of a refill
+        turn (``refill: "started"``), or alone when the daily budget is spent
+        (``"skipped_budget"``). ``UsageWorkInProgressError`` (too many of the
+        user's requests in flight) undoes everything and propagates.
+        """
+        # A dead worker's turn would otherwise hold the busy check below.
+        self.engine.reclaim_lost_work(user=conversation.user)
+        with transaction.atomic():
+            locked = AgentConversation.objects.select_for_update().get(
+                id=conversation.id
+            )
+            if locked.executions.filter(status__in=_ACTIVE).exists():
+                raise AgentConversationBusyError(
+                    "agent conversation already has an active execution"
+                )
+            filters = validate_filters(data)
+            change = self.lists.replace_filters(conversation, filters)
+            line = changed_line(filters)
+            try:
+                self.engine.submit_message(None, conversation, line)
+                refill = REFILL_STARTED
+            except UsageLimitExceededError:
+                self.engine.conversations.add_human_message(locked, line)
+                refill = REFILL_SKIPPED_BUDGET
+            self.engine.events.publish(conversation.id, None, LIST_UPDATED)
+        return {
+            "filters": change["filters"],
+            "filters_from_brief": change["filters_from_brief"],
+            "list": self.lists.summary(conversation),
+            "refill": refill,
         }
 
     def remove_person(
