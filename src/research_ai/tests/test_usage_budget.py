@@ -504,8 +504,8 @@ class PlatformPaidUsageTests(TestCase):
     def test_user_spend_takes_nothing_from_the_platform(self):
         # Arrange
         self._spend(PLATFORM_DAILY_BUDGET_MICROUSD, tier="default")
-        # Act & Assert
-        self.assertIsNone(check_platform_admission(self.user))
+        # Act & Assert: a refusal would raise.
+        check_platform_admission(self.user)
 
     def test_total_cap_refuses_admission_and_stops_work_under_way(self):
         # Arrange: another user's builds used up the platform's day.
@@ -523,7 +523,7 @@ class PlatformPaidUsageTests(TestCase):
         with self.assertRaises(BudgetExceededError):
             check_platform_admission(self.user)
         self.assertEqual(ensure_platform_budget_available(self.user), PLATFORM_TIER)
-        self.assertIsNone(check_platform_admission(self._other_user()))
+        check_platform_admission(self._other_user())
 
     def test_caps_reset_daily(self):
         # Arrange
@@ -531,8 +531,8 @@ class PlatformPaidUsageTests(TestCase):
         LLMUsageEvent.objects.filter(pk=event.pk).update(
             created_date=timezone.now() - timedelta(days=1)
         )
-        # Act & Assert
-        self.assertIsNone(check_platform_admission(self.user))
+        # Act & Assert: a refusal would raise.
+        check_platform_admission(self.user)
 
     def test_blocked_user_gets_no_platform_paid_work(self):
         # Arrange
