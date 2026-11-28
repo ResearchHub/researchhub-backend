@@ -36,7 +36,7 @@ from feed.funding_feed_cache import (
 )
 from feed.views.feed_view_mixin import FeedViewMixin
 from feed.views.funding_cache_mixin import FundingCacheMixin
-from purchase.models import Grant, GrantApplication
+from purchase.models import FundingPool, Grant, GrantApplication
 from purchase.related_models.fundraise_model import Fundraise
 from purchase.related_models.grant_application_model import approved_proposal_filters
 from reputation.related_models.bounty import Bounty
@@ -130,21 +130,20 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
         funded_by = self.request.query_params.get("funded_by")
 
         application_lookup = "applications"
-        annotated_grants = (
-            Grant.objects.annotate(
-                num_applicants=Count(
-                    application_lookup,
-                    distinct=True,
-                    filter=Q(**approved_proposal_filters(application_lookup)),
-                )
+        annotated_grants = Grant.objects.annotate(
+            num_applicants=Count(
+                application_lookup,
+                distinct=True,
+                filter=Q(**approved_proposal_filters(application_lookup)),
             )
-            .select_related("funding_pool")
-            .prefetch_related("unified_document__posts")
+        ).prefetch_related(
+            Prefetch("funding_pool", queryset=FundingPool.objects.with_daf_totals()),
+            "unified_document__posts",
         )
 
         grant_applications_prefetch = Prefetch(
             "grant_applications",
-            queryset=GrantApplication.objects.prefetch_related(
+            queryset=GrantApplication.objects.order_by("id").prefetch_related(
                 Prefetch("grant", queryset=annotated_grants)
             ),
         )

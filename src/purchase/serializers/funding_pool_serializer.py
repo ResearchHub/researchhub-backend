@@ -1,7 +1,12 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from purchase.models import FundingPool
-from purchase.related_models.constants.currency import RSC
+from purchase.related_models.constants import (
+    MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS,
+)
+from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from researchhub.serializers import DynamicModelFieldSerializer
 from user.serializers import DynamicUserSerializer
@@ -9,14 +14,19 @@ from user.serializers import DynamicUserSerializer
 # The pool shape for a single RFP: what the RFP page renders, contributors
 # included. Feeds and list endpoints never name `contributors`, so the
 # serializer leaves it out for them (see DynamicFundingPoolSerializer).
-FUNDING_POOL_DETAIL_FIELDS = (
+FUNDING_POOL_AMOUNT_FIELDS = (
     "id",
     "amount_holding",
     "amount_distributed",
     "amount_raised",
     "status",
-    "contributors",
+    "accepts_daf",
+    "daf_amount_raised",
+    "daf_amount_holding",
+    "daf_amount_distributed",
 )
+
+FUNDING_POOL_DETAIL_FIELDS = (*FUNDING_POOL_AMOUNT_FIELDS, "contributors")
 
 # Serializer context that asks for the detail shape above. Spread it in only
 # where one document is serialized: today that is the unified document
@@ -38,13 +48,27 @@ class FundingPoolContributionSerializer(serializers.Serializer):
     """Input validation for POST /api/funding_pool/{id}/create_contribution/."""
 
     amount = serializers.DecimalField(max_digits=19, decimal_places=10)
-    amount_currency = serializers.ChoiceField(choices=[(RSC, RSC)], default=RSC)
+    amount_currency = serializers.ChoiceField(
+        choices=[(RSC, RSC), (USD, USD)], default=RSC
+    )
     use_credits = serializers.BooleanField(default=True)
+    origin_fund_id = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, allow_null=True
+    )
 
     def validate_amount(self, value):
         if value <= 0:
             raise serializers.ValidationError("Amount must be greater than zero.")
         return value
+
+    def validate(self, data):
+        if data.get("amount_currency") == USD and (
+            data["amount"] != data["amount"].to_integral_value()
+        ):
+            raise serializers.ValidationError(
+                {"amount": "USD amounts must be whole cents."}
+            )
+        return data
 
 
 class FundingPoolDistributeSerializer(serializers.Serializer):
@@ -59,11 +83,24 @@ class FundingPoolDistributeSerializer(serializers.Serializer):
         return value
 
 
+class FundingPoolDistributeDafSerializer(serializers.Serializer):
+    """Input validation for POST /api/funding_pool/{id}/distribute_daf/."""
+
+    amount_cents = serializers.IntegerField(
+        min_value=MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS
+    )
+    application_id = serializers.IntegerField()
+
+
 class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
     created_by = serializers.SerializerMethodField()
     amount_holding = serializers.SerializerMethodField()
     amount_distributed = serializers.SerializerMethodField()
     amount_raised = serializers.SerializerMethodField()
+    accepts_daf = serializers.SerializerMethodField()
+    daf_amount_raised = serializers.SerializerMethodField()
+    daf_amount_holding = serializers.SerializerMethodField()
+    daf_amount_distributed = serializers.SerializerMethodField()
     contributors = serializers.SerializerMethodField()
 
     class Meta:
@@ -88,10 +125,13 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         return serializer.data
 
     def _amount_currency_dict(self, rsc_amount):
-        try:
-            usd_amount = RscExchangeRate.rsc_to_usd(float(rsc_amount))
-        except AttributeError:
-            usd_amount = None
+        if rsc_amount == 0:
+            usd_amount = 0
+        else:
+            try:
+                usd_amount = RscExchangeRate.rsc_to_usd(float(rsc_amount))
+            except AttributeError:
+                usd_amount = None
         return {
             "rsc": rsc_amount,
             "usd": usd_amount,
@@ -104,11 +144,53 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         return self._amount_currency_dict(pool.amount_distributed)
 
     def get_amount_raised(self, pool):
-        return self._amount_currency_dict(pool.amount_raised)
+        """RSC raised plus DAF dollars, as one total in both currencies."""
+        return self._with_daf_usd(
+            self._amount_currency_dict(pool.amount_raised),
+            pool.daf_raised_cents(),
+        )
+
+    @staticmethod
+    def _with_daf_usd(total: dict, daf_cents: int) -> dict:
+        """Fold DAF dollars into an RSC/USD total.
+
+        Without an exchange rate the DAF dollars can't be expressed in RSC, so
+        the total keeps its RSC figure and reports ``usd`` as unknown, the same
+        as the RSC-only missing-rate path. A zero RSC amount skips the rate
+        lookup in ``_amount_currency_dict``, so a DAF-only pool reaches the
+        conversion here even when no rate exists.
+        """
+        daf_usd = daf_cents / 100
+        if not daf_usd or total["usd"] is None:
+            return total
+        try:
+            daf_rsc = RscExchangeRate.usd_to_rsc(daf_usd)
+        except AttributeError:
+            return {"rsc": total["rsc"], "usd": None}
+        return {
+            "rsc": total["rsc"] + Decimal(str(daf_rsc)),
+            "usd": total["usd"] + daf_usd,
+        }
+
+    def get_accepts_daf(self, pool):
+        return pool.accepts_daf
+
+    @staticmethod
+    def _usd_dict(cents: int) -> dict:
+        return {"usd": cents / 100}
+
+    def get_daf_amount_raised(self, pool):
+        return self._usd_dict(pool.daf_raised_cents())
+
+    def get_daf_amount_holding(self, pool):
+        return self._usd_dict(pool.daf_holding_cents())
+
+    def get_daf_amount_distributed(self, pool):
+        return self._usd_dict(pool.daf_distributed_cents())
 
     def get_contributors(self, pool):
         """
-        Top contributors with their RSC/USD totals, plus the contributor count.
+        Every contributor with their RSC/USD totals, largest first, plus the count.
         """
         summary = pool.get_contributors_summary()
         context = self.context
@@ -120,8 +202,9 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
                 contributor["user"], context=context, **_context_fields
             )
             user_result = serializer.data
-            user_result["total_contribution"] = self._amount_currency_dict(
-                contributor["total_rsc"]
+            user_result["total_contribution"] = self._with_daf_usd(
+                self._amount_currency_dict(contributor["total_rsc"]),
+                contributor["total_daf_usd_cents"],
             )
             top.append(user_result)
 

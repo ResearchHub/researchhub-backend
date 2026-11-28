@@ -37,6 +37,10 @@ from research_ai.services.notebook_chat.events import (
     TURN_QUEUED,
     ConversationEventPublisher,
 )
+from research_ai.services.notebook_chat.people_search_tools import (
+    FIND_PEOPLE,
+    PeopleSearchToolset,
+)
 from research_ai.services.notebook_chat.service import TITLE_MAX_CHARS
 from research_ai.services.usage_budget import (
     ReservationHeartbeat,
@@ -134,6 +138,7 @@ class NotebookChatServiceTests(TestCase):
         self.assertIn("get_user_profile", execution.system_prompt)
         self.assertNotIn("read_selected_rfp", execution.system_prompt)
         self.assertNotIn("update_rfp_details", execution.system_prompt)
+        self.assertNotIn("## Writing a proposal", execution.system_prompt)
         self.assertEqual(execution.configuration["note_id"], self.note.id)
         self.assertEqual(execution.trigger_message.content, "Please add a summary.")
         delay.assert_called_once_with(execution.id)
@@ -149,6 +154,9 @@ class NotebookChatServiceTests(TestCase):
         # Assert
         self.assertIn("read_selected_rfp", execution.system_prompt)
         self.assertNotIn("update_rfp_details", execution.system_prompt)
+        # Proposal writing rules: replicable methods, no caveats in the note.
+        self.assertIn("## Writing a proposal", execution.system_prompt)
+        self.assertIn("an outside lab could run", execution.system_prompt)
 
     def test_submit_message_mentions_rfp_details_tools_for_an_rfp_note(self):
         # Arrange
@@ -663,6 +671,48 @@ class NotebookChatServiceTests(TestCase):
         self.assertEqual(result["final_text"], "Done.")
         grant_toolset_factory.assert_called_once_with(user=self.user)
         grant_toolset.build_tools.assert_called_once_with()
+
+    def test_run_turn_offers_people_search_to_a_privileged_user(self):
+        # Arrange: the owner is staff, so on the privileged tier.
+        execution, _delay = self._submit()
+        provider = FakeProvider([text_turn("Done.")])
+        oa_client = Mock()
+        people_search_toolset_factory = Mock(wraps=PeopleSearchToolset)
+        service = _make_service(
+            provider=provider,
+            oa_client=oa_client,
+            people_search_toolset_factory=people_search_toolset_factory,
+        )
+
+        # Act: FakeProvider renders a toolset as its tool names.
+        with patch.object(provider, "complete", wraps=provider.complete) as complete:
+            service.run_turn(execution.id)
+
+        # Assert
+        people_search_toolset_factory.assert_called_once_with(oa_client=oa_client)
+        self.assertIn(FIND_PEOPLE, complete.call_args.kwargs["rendered_tools"])
+
+    def test_run_turn_withholds_people_search_from_an_ordinary_user(self):
+        # Arrange: the same owner, no longer staff, falls to the default tier.
+        execution, _delay = self._submit()
+        get_user_model().objects.filter(pk=self.user.pk).update(is_staff=False)
+        provider = FakeProvider([text_turn("Done.")])
+        people_search_toolset_factory = Mock(wraps=PeopleSearchToolset)
+        service = _make_service(
+            provider=provider,
+            people_search_toolset_factory=people_search_toolset_factory,
+        )
+
+        # Act
+        with patch.object(provider, "complete", wraps=provider.complete) as complete:
+            result = service.run_turn(execution.id)
+
+        # Assert
+        self.assertEqual(result["final_text"], "Done.")
+        people_search_toolset_factory.assert_not_called()
+        tool_names = complete.call_args.kwargs["rendered_tools"]
+        self.assertNotIn(FIND_PEOPLE, tool_names)
+        self.assertIn("search_works", tool_names)
 
     def test_run_turn_passes_selected_rfp_toolset_for_preregistration(self):
         # Arrange

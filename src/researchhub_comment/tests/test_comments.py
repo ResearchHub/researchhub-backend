@@ -1,6 +1,6 @@
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection, transaction
@@ -21,6 +21,7 @@ from researchhub_comment.constants.rh_comment_thread_types import (
     GENERIC_COMMENT,
     PEER_REVIEW,
 )
+from researchhub_comment.events import comment_submitted
 from researchhub_comment.models import RhCommentModel
 from researchhub_comment.services.comment_notification_service import (
     notify_mentioned_users,
@@ -213,6 +214,32 @@ class CommentViewTests(APITestCase):
         )
 
         self.assertEqual(res.status_code, 200)
+
+    def test_publishes_comment_submitted_on_post_and_edit(self) -> None:
+        """Posting a comment and editing it each announce the comment once."""
+        # Arrange
+        receiver = Mock()
+        comment_submitted.connect(
+            receiver, dispatch_uid="test_comment_submitted_event", weak=False
+        )
+
+        # Act
+        try:
+            with self.captureOnCommitCallbacks(execute=True):
+                comment = self._create_paper_comment(self.paper.id, self.user_1)
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.patch(
+                    f"/api/paper/{self.paper.id}/comments/{comment.data['id']}/",
+                    {"comment_content_json": {"ops": [{"insert": "an edit"}]}},
+                )
+        finally:
+            comment_submitted.disconnect(dispatch_uid="test_comment_submitted_event")
+
+        # Assert
+        comment_ids = [
+            call.kwargs["event"].comment_id for call in receiver.call_args_list
+        ]
+        self.assertEqual(comment_ids, [comment.data["id"], comment.data["id"]])
 
     def test_comment_author_can_post_author_update(self):
         # Arrange
@@ -416,6 +443,27 @@ class CommentViewTests(APITestCase):
         send_email.assert_called_once()
         self.assertNotIn("this is a test comment", send_email.call_args.args[2])
 
+    def test_list_counts_the_replies_hidden_below_the_fifth_level(self) -> None:
+        """A level-5 reply nests none of its replies and counts all of them."""
+        # Arrange
+        chain = [create_rh_comment(paper=self.paper, created_by=self.user_1)]
+        for _ in range(7):
+            chain.append(
+                create_rh_comment(
+                    paper=self.paper, created_by=self.user_1, parent=chain[-1]
+                )
+            )
+
+        # Act
+        res = self.client.get(f"/api/paper/{self.paper.id}/comments/")
+
+        # Assert
+        level_five_reply = res.data["results"][0]
+        for _ in range(5):
+            level_five_reply = level_five_reply["children"][0]
+        self.assertEqual(level_five_reply["children"], [])
+        self.assertEqual(level_five_reply["hidden_replies_count"], 2)
+
     def test_get_frontend_view_link_opens_the_tab_of_the_root_comment(self) -> None:
         """Replies under reviews open the reviews tab and others the conversation."""
         # Arrange
@@ -470,6 +518,22 @@ class CommentViewTests(APITestCase):
         self.assertEqual(comments_res.status_code, 200)
         self.assertEqual(comments_res.data["count"], 0)
         self.assertEqual(len(comments_res.data["results"]), 0)
+
+    @patch("feed.activity_feed_cache.queue_activity_feed_cache_warm")
+    def test_censor_warms_activity_feed_cache(self, mock_warm):
+        # Arrange
+        comment = self._create_paper_comment(self.paper.id, self.user_1)
+        self.client.force_authenticate(self.moderator)
+
+        # Act
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.delete(
+                f"/api/paper/{self.paper.id}/comments/{comment.data['id']}/censor/"
+            )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        mock_warm.assert_called_once()
 
     def test_censored_nested_comments_excluded_from_children(self):
         """
@@ -808,3 +872,71 @@ class CommentViewTests(APITestCase):
         results = res.data["results"]
         self.assertEqual(results[0]["id"], verified.data["id"])
         self.assertEqual(results[1]["id"], unverified.data["id"])
+
+    def _create_private_comment(self):
+        comment = create_rh_comment(paper=self.paper, created_by=self.user_1)
+        Permission.objects.create(
+            access_type=ADMIN,
+            content_type=ContentType.objects.get_for_model(comment.thread),
+            object_id=comment.thread_id,
+            user=self.user_1,
+        )
+        return comment
+
+    def test_get_comment_hides_private_comment(self):
+        # Arrange
+        comment = self._create_private_comment()
+        url = f"/api/paper/{self.paper.id}/comments/{comment.id}/get_comment/"
+
+        for user in (None, self.user_2):
+            with self.subTest(user=user):
+                self.client.force_authenticate(user)
+
+                # Act
+                response = self.client.get(url)
+
+                # Assert
+                self.assertEqual(response.status_code, 404)
+
+    def test_get_comment_returns_private_comment_to_participant(self):
+        # Arrange
+        comment = self._create_private_comment()
+        self.client.force_authenticate(self.user_1)
+
+        # Act
+        response = self.client.get(
+            f"/api/paper/{self.paper.id}/comments/{comment.id}/get_comment/"
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], comment.id)
+
+    def test_get_comment_returns_public_comment_to_anonymous(self):
+        # Arrange
+        comment = create_rh_comment(paper=self.paper, created_by=self.user_1)
+        self.client.force_authenticate(None)
+
+        # Act
+        response = self.client.get(
+            f"/api/paper/{self.paper.id}/comments/{comment.id}/get_comment/"
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+
+    def test_retrieve_hides_private_comment_for_any_privacy_type(self):
+        # Arrange
+        comment = self._create_private_comment()
+        url = f"/api/paper/{self.paper.id}/comments/{comment.id}/"
+
+        for user in (None, self.user_2):
+            for query in ("", "?privacy_type=WORKSPACE", "?privacy_type=PUBLIC"):
+                with self.subTest(user=user, query=query):
+                    self.client.force_authenticate(user)
+
+                    # Act
+                    response = self.client.get(f"{url}{query}")
+
+                    # Assert
+                    self.assertEqual(response.status_code, 404)

@@ -15,6 +15,8 @@ from dj_rest_auth.views import (
 from django.conf import settings
 from django.urls import include, path, re_path
 from django_ses.views import SESEventWebhookView
+from health_check import Cache, Database
+from health_check.views import HealthCheckView
 from rest_framework import routers
 
 import hub.views
@@ -36,7 +38,6 @@ from feed.views import (
     FeedViewSet,
     FundingFeedViewSet,
     GrantFeedViewSet,
-    JournalFeedViewSet,
     JournalV2FeedViewSet,
     ModeratorFeedViewSet,
 )
@@ -53,6 +54,7 @@ from purchase.views import (
     EndaomentViewSet,
     stripe_webhook_view,
 )
+from researchhub.health_check import GitHashHealthCheck
 from researchhub.views import AssetUploadView
 from researchhub_comment.views.rh_comment_view import RhCommentViewSet
 from review.views.review_availability_view import ReviewAvailabilityView
@@ -184,8 +186,6 @@ router.register(r"funding_feed", FundingFeedViewSet, basename="funding_feed")
 
 router.register(r"grant_feed", GrantFeedViewSet, basename="grant_feed")
 
-router.register(r"journal_feed", JournalFeedViewSet, basename="journal_feed")
-
 router.register(r"journal_v2_feed", JournalV2FeedViewSet, basename="journal_v2_feed")
 
 urlpatterns = [
@@ -193,7 +193,8 @@ urlpatterns = [
     path(
         r"health/"
         + (settings.HEALTH_CHECK_TOKEN + "/" if settings.HEALTH_CHECK_TOKEN else ""),
-        include("health_check.urls"),
+        HealthCheckView.as_view(checks=[Cache, Database, GitHashHealthCheck]),
+        name="health_check",
     ),
     path(
         "api/researchhubpost/create_registered_report_draft/",
@@ -316,6 +317,8 @@ urlpatterns = [
         name="asset_upload",
     ),
     path("robots.txt", researchhub.views.robots_txt, name="robots_txt"),
+    # OAuth 2.0 authorization server
+    path("", include("oauth.urls")),
     #
     # Webhooks
     #

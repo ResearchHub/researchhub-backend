@@ -13,6 +13,10 @@ from research_ai.views.assistant_chat_views import (
     AssistantChatListCreateView,
     AssistantChatMessageView,
 )
+from research_ai.views.cover_image_views import (
+    CoverImageGenerationCreateView,
+    CoverImageGenerationDetailView,
+)
 from research_ai.views.email_views import (
     BulkGenerateEmailView,
     GeneratedEmailDetailView,
@@ -48,6 +52,15 @@ from research_ai.views.proposal_draft_views import (
     ProposalDraftCancelView,
     ProposalDraftCreateView,
     ProposalDraftDetailView,
+)
+from research_ai.views.recruiting_chat_views import (
+    RecruitingChatCancelView,
+    RecruitingChatDetailView,
+    RecruitingChatListCreateView,
+    RecruitingChatMessageView,
+    RecruitingListExportView,
+    RecruitingListPersonView,
+    RecruitingListView,
 )
 from research_ai.views.social_share_views import SharePostView
 from research_ai.views.template_views import TemplateDetailView, TemplateListView
@@ -160,7 +173,37 @@ urlpatterns = [
         "assistant/chats/<int:conversation_id>/cancel/",
         AssistantChatCancelView.as_view(),
     ),
+    path("recruiting/chats/", RecruitingChatListCreateView.as_view()),
+    path(
+        "recruiting/chats/<int:conversation_id>/",
+        RecruitingChatDetailView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/messages/",
+        RecruitingChatMessageView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/cancel/",
+        RecruitingChatCancelView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/list/",
+        RecruitingListView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/list/export/",
+        RecruitingListExportView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/list/people/<str:openalex_id>/",
+        RecruitingListPersonView.as_view(),
+    ),
     path("share/posts/<int:post_id>/social-post/", SharePostView.as_view()),
+    path("cover-images/", CoverImageGenerationCreateView.as_view()),
+    path(
+        "cover-images/<int:generation_id>/",
+        CoverImageGenerationDetailView.as_view(),
+    ),
     path("files/", AgentFileListCreateView.as_view()),
     path("files/limits/", AgentFileLimitsView.as_view()),
     path("files/<int:file_id>/", AgentFileDetailView.as_view()),

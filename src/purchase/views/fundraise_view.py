@@ -13,7 +13,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from analytics.amplitude import track_event
-from purchase.models import Fundraise
+from purchase.models import Fundraise, Purchase
 from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.related_models.usd_fundraise_contribution_model import (
@@ -197,7 +197,7 @@ class FundraiseViewSet(viewsets.ModelViewSet):
         amount = int(amount) if amount_currency == USD else Decimal(amount)
 
         # Create contribution via service
-        _, error = self.fundraise_service.create_contribution(
+        purchase, error = self.fundraise_service.create_contribution(
             user=user,
             fundraise=fundraise,
             amount=amount,
@@ -220,7 +220,10 @@ class FundraiseViewSet(viewsets.ModelViewSet):
         # return updated fundraise object
         context = self.get_serializer_context()
         serializer = self.get_serializer(fundraise, context=context)
-        return Response(serializer.data)
+        response = Response(serializer.data)
+        if isinstance(purchase, Purchase):
+            response.amplitude_data = {"purchase_id": purchase.id}
+        return response
 
     @action(
         methods=["GET"],
@@ -229,8 +232,8 @@ class FundraiseViewSet(viewsets.ModelViewSet):
     )
     def usd_contributions(self, request, *args, **kwargs):
         """
-        Return the authenticated user's USD fundraise contributions,
-        ordered by most recent first.
+        Return the authenticated user's USD (DAF) contributions, ordered by
+        most recent first: gifts to proposals and gifts to funding pools.
         """
         historical_rate_subquery = (
             RscExchangeRate.objects.filter(created_date__lte=OuterRef("created_date"))
@@ -242,6 +245,7 @@ class FundraiseViewSet(viewsets.ModelViewSet):
         contributions = (
             UsdFundraiseContribution.objects.for_user(request.user.id)
             .not_refunded()
+            .exclude(source_contribution__isnull=False)
             .select_related("fundraise")
             .annotate(
                 rsc_usd_rate_at_contribution=Subquery(

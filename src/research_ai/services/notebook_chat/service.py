@@ -35,6 +35,11 @@ without a note runs with ``create_note`` in its toolset, and every note that
 tool creates is attached to the conversation, so later turns can read and edit
 exactly those notes and nothing else.
 
+Other chat workflows (``services.recruiting_chat``) run on this engine with
+their own toolset, system prompt and message screen, supplied by a
+``ChatWorkflow`` the engine looks up by the conversation's workflow (see
+``workflows``).
+
 Files the user uploads (``services.agent_files``) are attached to the message
 they are sent with. The turn's prompt lists them and carries the short ones in
 full, and the attachment tools read or search them for the rest of the
@@ -44,7 +49,7 @@ tool.
 """
 
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
 
@@ -119,6 +124,7 @@ from research_ai.services.notebook_chat.attachment_tools import (
     attachment_usage,
 )
 from research_ai.services.notebook_chat.config import NotebookChatConfig
+from research_ai.services.notebook_chat.cover_image_tools import CoverImageToolset
 from research_ai.services.notebook_chat.events import (
     TURN_CANCELLED,
     TURN_FAILED,
@@ -130,6 +136,9 @@ from research_ai.services.notebook_chat.grant_tools import (
     GrantSearchToolset,
     SelectedRFPToolset,
 )
+from research_ai.services.notebook_chat.people_search_tools import (
+    PeopleSearchToolset,
+)
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     ResearcherProfileToolset,
 )
@@ -140,6 +149,11 @@ from research_ai.services.notebook_chat.toolset import (
     compose_notebook_toolset,
 )
 from research_ai.services.notebook_chat.web_fetch_tools import WebFetchToolset
+from research_ai.services.notebook_chat.workflows import (
+    ChatWorkflow,
+    WorkflowTurn,
+    default_chat_workflow,
+)
 from research_ai.services.researcher_profile import schedule_profile_build
 from research_ai.services.researcher_profile.openalex_tools import OpenAlexToolset
 from research_ai.services.usage_budget import (
@@ -257,6 +271,7 @@ class NotebookChatService:
         web_search_client=None,
         grant_toolset_factory=None,
         researcher_profile_toolset_factory=None,
+        people_search_toolset_factory=PeopleSearchToolset,
         chat_service: AgentChatService | None = None,
         conversation_service: AgentConversationService | None = None,
         note_conversation_service: NoteAgentConversationService | None = None,
@@ -272,8 +287,11 @@ class NotebookChatService:
         web_fetch_service: WebFetchService | None = None,
         screening_service: MessageScreeningService | None = None,
         workflow: str = WORKFLOW,
+        workflows: Mapping[str, ChatWorkflow] | None = None,
     ):
         self.workflow = workflow
+        # ``None`` looks workflows up in the default registry, per turn.
+        self._workflows = workflows
         self._provider = provider
         self._oa_client = oa_client
         self._web_search_client = web_search_client
@@ -287,6 +305,7 @@ class NotebookChatService:
             if researcher_profile_toolset_factory is None
             else researcher_profile_toolset_factory
         )
+        self._people_search_toolset_factory = people_search_toolset_factory
         self.chat = AgentChatService() if chat_service is None else chat_service
         self.conversations = (
             AgentConversationService()
@@ -719,7 +738,7 @@ class NotebookChatService:
                     provider=provider_name,
                     model=model,
                     configuration=configuration,
-                    system_prompt=self._system_prompt(note),
+                    system_prompt=self._system_prompt_for(locked_conversation, note),
                 )
                 attached = self.files.attach(prepared.human_message, file_ids)
                 # Held until a worker claims the turn and takes over renewal.
@@ -907,7 +926,11 @@ class NotebookChatService:
             )
             recorder.on_run_failed(error)
             return {"execution_id": execution.id, "error": str(error)}
-        if self._rejects_message(trigger, note):
+        # A workflow with its own turn setup; ``None`` for notebook and
+        # assistant turns, which the engine composes itself.
+        chat_workflow = self._chat_workflow(conversation.workflow)
+        screening = self.screening if chat_workflow is None else chat_workflow.screening
+        if self._rejects_message(trigger, note, screening=screening):
             error = MessageRejectedError(
                 f"chat message {trigger.id} was flagged as spam or off-purpose"
             )
@@ -921,7 +944,11 @@ class NotebookChatService:
         }
         provider = self._provider or resolve_provider(
             execution.model or None,
-            native_tools=frozenset({"web_search"}),
+            native_tools=(
+                frozenset({"web_search"})
+                if chat_workflow is None
+                else chat_workflow.native_tools
+            ),
             # One per turn: it keeps the images the turn's requests re-send.
             image_loader=PrivateStorageImageLoader(),
             refusal_fallback=True,
@@ -945,51 +972,45 @@ class NotebookChatService:
         if page_image_room > 0:
             # An attached page that failed to render left room the plan spent.
             attachments = [_pages_on_request(item) for item in attachments]
-        # One read, so the prompt lists exactly the notes the tools allow.
-        linked_notes = self._linked_notes(conversation) if note is None else []
-        note_toolset = self._note_toolset(conversation, note, linked_notes)
         oa_client = self._oa_client or OpenAlex()
-        toolset = compose_notebook_toolset(
-            note_toolset=note_toolset,
-            user_profile_toolset=UserProfileToolset(user=conversation.user),
-            researcher_profile_toolset=self._researcher_profile_toolset_factory(
-                user=conversation.user
-            ),
-            grant_toolset=self._grant_toolset_factory(user=conversation.user),
-            selected_rfp_toolset=(
-                SelectedRFPToolset(note=note, user=conversation.user)
-                if note is not None and note.document_type == PREREGISTRATION
-                else None
-            ),
-            # A note-less chat can create RFP notes, so it always gets the form.
-            rfp_details_toolset=(
-                RFPDetailsToolset(
-                    user=conversation.user, get_note=note_toolset.get_readable_note
-                )
-                if note is None or note.document_type == GRANT
-                else None
-            ),
-            # Unlike the profile builder, the chat lists closed-access works too.
-            openalex_toolset=OpenAlexToolset(
-                client=oa_client, open_access_only_default=False
-            ),
-            citation_toolset=CitationToolset(oa_client=oa_client),
-            web_search_toolset=NotebookWebSearchToolset(client=self._web_search_client),
-            # Read back from the durable rows, which hold every message so far.
-            web_fetch_toolset=WebFetchToolset(
-                conversation=conversation,
-                context=lambda: self.contexts.reconstruct(execution),
-                service=self.web_fetch,
-                pages_tool=vision,
-            ),
-            attachment_toolset=AttachmentToolset(
-                conversation=conversation,
-                page_images=self.page_images if vision else None,
-                # At zero the tool is still offered, and refuses.
-                page_image_room=page_image_room,
-            ),
-            native_tool_names=provider.native_tool_names,
+        # Read back from the durable rows, which hold every message so far.
+        web_fetch_toolset = WebFetchToolset(
+            conversation=conversation,
+            context=lambda: self.contexts.reconstruct(execution),
+            service=self.web_fetch,
+            pages_tool=vision,
         )
+        attachment_toolset = AttachmentToolset(
+            conversation=conversation,
+            page_images=self.page_images if vision else None,
+            # At zero the tool is still offered, and refuses.
+            page_image_room=page_image_room,
+        )
+        if chat_workflow is not None:
+            linked_notes = []
+            note_toolset = None
+            toolset = chat_workflow.build_toolset(
+                WorkflowTurn(
+                    conversation=conversation,
+                    oa_client=oa_client,
+                    attachment_toolset=attachment_toolset,
+                    web_fetch_toolset=web_fetch_toolset,
+                    native_tool_names=provider.native_tool_names,
+                )
+            )
+        else:
+            # One read, so the prompt lists exactly the notes the tools allow.
+            linked_notes = self._linked_notes(conversation) if note is None else []
+            note_toolset = self._note_toolset(conversation, note, linked_notes)
+            toolset = self._notebook_toolset(
+                conversation,
+                note,
+                note_toolset,
+                oa_client=oa_client,
+                web_fetch_toolset=web_fetch_toolset,
+                attachment_toolset=attachment_toolset,
+                native_tool_names=provider.native_tool_names,
+            )
         config = self._turn_config(execution)
         accounting_provider, accounting_model = split_model_ref(execution.model)
         budget_recorder = AgentLoopBudgetRecorder(
@@ -1021,7 +1042,11 @@ class NotebookChatService:
             prompt = f"{preamble}\n\n{prompt}" if prompt else preamble
         # The user may have edited a note between turns; the model's earlier
         # reads (and version ids) of it would otherwise look current.
-        notice = note_toolset.changed_notes_notice(context)
+        notice = (
+            note_toolset.changed_notes_notice(context)
+            if note_toolset is not None
+            else None
+        )
         if notice:
             prompt = f"{notice}\n\n{prompt}"
         # Listed here, not in the system prompt, so creating or renaming a
@@ -1044,11 +1069,16 @@ class NotebookChatService:
         }
 
     def _rejects_message(
-        self, message: AgentConversationMessage, note: Note | None
+        self,
+        message: AgentConversationMessage,
+        note: Note | None,
+        *,
+        screening: MessageScreeningService | None = None,
     ) -> bool:
         # A screening failure lets the message through; it must never fail the turn.
+        screening = self.screening if screening is None else screening
         try:
-            return self.screening.rejects(message, note=note)
+            return screening.rejects(message, note=note)
         except Exception:  # noqa: BLE001
             logger.exception("could not screen chat message %s", message.id)
             return False
@@ -1122,6 +1152,77 @@ class NotebookChatService:
             },
             max_message_chars=defaults.max_message_chars,
         )
+
+    def _notebook_toolset(
+        self,
+        conversation: AgentConversation,
+        note: Note | None,
+        note_toolset: NoteToolset,
+        *,
+        oa_client: OpenAlex,
+        web_fetch_toolset: WebFetchToolset,
+        attachment_toolset: AttachmentToolset,
+        native_tool_names: frozenset[str],
+    ):
+        """The notebook and assistant chats' toolset for one turn."""
+        return compose_notebook_toolset(
+            note_toolset=note_toolset,
+            user_profile_toolset=UserProfileToolset(user=conversation.user),
+            researcher_profile_toolset=self._researcher_profile_toolset_factory(
+                user=conversation.user
+            ),
+            grant_toolset=self._grant_toolset_factory(user=conversation.user),
+            selected_rfp_toolset=(
+                SelectedRFPToolset(note=note, user=conversation.user)
+                if note is not None and note.document_type == PREREGISTRATION
+                else None
+            ),
+            # A note-less chat can create RFP notes, so it always gets the form.
+            rfp_details_toolset=(
+                RFPDetailsToolset(
+                    user=conversation.user, get_note=note_toolset.get_readable_note
+                )
+                if note is None or note.document_type == GRANT
+                else None
+            ),
+            # Only a proposal or RFP has a generated cover.
+            cover_image_toolset=(
+                CoverImageToolset(
+                    note=note, conversation=conversation, user=conversation.user
+                )
+                if note is not None and note.document_type in (PREREGISTRATION, GRANT)
+                else None
+            ),
+            # Unlike the profile builder, the chat lists closed-access works too.
+            openalex_toolset=OpenAlexToolset(
+                client=oa_client, open_access_only_default=False
+            ),
+            citation_toolset=CitationToolset(oa_client=oa_client),
+            web_search_toolset=NotebookWebSearchToolset(client=self._web_search_client),
+            web_fetch_toolset=web_fetch_toolset,
+            attachment_toolset=attachment_toolset,
+            # Staff-only while its result quality and cost are being judged.
+            people_search_toolset=(
+                self._people_search_toolset_factory(oa_client=oa_client)
+                if resolve_ai_tier(conversation.user).name == "privileged"
+                else None
+            ),
+            native_tool_names=native_tool_names,
+        )
+
+    def _chat_workflow(self, name: str) -> ChatWorkflow | None:
+        """The workflow with its own turn setup called ``name``, if any."""
+        if self._workflows is not None:
+            return self._workflows.get(name)
+        return default_chat_workflow(name)
+
+    def _system_prompt_for(
+        self, conversation: AgentConversation, note: Note | None
+    ) -> str:
+        chat_workflow = self._chat_workflow(conversation.workflow)
+        if chat_workflow is not None:
+            return chat_workflow.system_prompt()
+        return self._system_prompt(note)
 
     @staticmethod
     def _system_prompt(note: Note | None) -> str:

@@ -1,10 +1,12 @@
 import logging
+import uuid
 
 import dj_rest_auth.registration.serializers as rest_auth_serializers
 from allauth.account.adapter import get_adapter
 from django.contrib.contenttypes.models import ContentType
 from django.db.models import Q, Value
 from django.db.models.functions import Lower
+from PIL import Image
 from rest_framework import serializers
 from rest_framework.serializers import (
     CharField,
@@ -48,6 +50,38 @@ from user.related_models.risk_score_model import RiskScoreEvent
 from utils.turnstile import TurnstileService
 
 logger = logging.getLogger(__name__)
+
+IMAGE_UPLOAD_FORMATS = {
+    "GIF": ("gif", "image/gif"),
+    "JPEG": ("jpg", "image/jpeg"),
+    "PNG": ("png", "image/png"),
+    "WEBP": ("webp", "image/webp"),
+}
+
+
+def validate_image_upload(upload):
+    """
+    Reject uploads that aren't a supported image.
+    Accepted uploads are renamed and typed by their actual content,
+    not by what the client provided.
+    """
+    if upload is None:
+        return None
+
+    try:
+        with Image.open(upload, formats=tuple(IMAGE_UPLOAD_FORMATS)) as image:
+            image.verify()
+            image_format = "JPEG" if image.format == "MPO" else image.format
+            extension, content_type = IMAGE_UPLOAD_FORMATS[image_format]
+    except Exception:
+        raise serializers.ValidationError(
+            "Upload a valid JPEG, PNG, GIF or WebP image."
+        )
+
+    upload.seek(0)
+    upload.name = f"{uuid.uuid4().hex}.{extension}"
+    upload.content_type = content_type
+    return upload
 
 
 def compute_user_balances(user):
@@ -100,6 +134,7 @@ class ModeratorUserSerializer(ModelSerializer):
             "research_ai_tier",
             "research_ai_invited_manually",
         ]
+        read_only_fields = fields
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -200,6 +235,7 @@ class AuthorSerializer(ModelSerializer):
             "num_posts",
             "orcid_id",
             "is_orcid_connected",
+            "is_x_connected",
             "reputation",
             "suspended_status",
             "total_score",
@@ -346,6 +382,9 @@ class AuthorEditableSerializer(ModelSerializer):
             "orcid_account",
             "user",
         ]
+
+    def validate_profile_image(self, upload):
+        return validate_image_upload(upload)
 
 
 class EditorContributionSerializer(ModelSerializer):
@@ -842,6 +881,9 @@ class OrganizationSerializer(ModelSerializer):
         model = Organization
         fields = "__all__"
         read_only_fields = ["id", "slug"]
+
+    def validate_cover_image(self, upload):
+        return validate_image_upload(upload)
 
     def get_member_count(self, organization):
         permissions = organization.permissions

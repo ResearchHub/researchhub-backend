@@ -122,7 +122,8 @@ def _create_author_update_notification(comment: RhCommentModel) -> None:
 
     if recipient_emails:
         subject = (
-            f"{author.full_name()} [Author] just shared an update on {document.title}"
+            f"{author.author_profile.full_name} just shared an update on "
+            f"{document.title}"
         )
         message = render_to_string(
             "email_activity_card.html",

@@ -1,0 +1,125 @@
+"""The recruiting agent's list tools: ``set_list`` and ``read_list``.
+
+``set_list`` takes the whole list in order, so one small schema covers
+publishing, adding, dropping, reordering and rewording; a person already on
+the list keeps their reason when it is left out, so unchanged reasons are not
+re-sent. The rules on who may be listed are the list service's (see
+``list_service``); refusals come back as ``notes``.
+"""
+
+import logging
+
+from research_ai.models import AgentConversation
+from research_ai.services.agent import Tool
+from research_ai.services.recruiting_chat.list_service import (
+    DEFAULT_LIST_PEOPLE,
+    MAX_LIST_PEOPLE,
+    MAX_REASON_CHARS,
+    RecruitingListService,
+)
+
+logger = logging.getLogger(__name__)
+
+SET_LIST = "set_list"
+READ_LIST = "read_list"
+
+_SET_LIST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "people": {
+            "type": "array",
+            "maxItems": MAX_LIST_PEOPLE,
+            "description": (
+                "The whole list, best fit first. Anyone on the list now but "
+                "missing here is dropped."
+            ),
+            "items": {
+                "type": "object",
+                "properties": {
+                    "openalex_id": {
+                        "type": "string",
+                        "description": "The person's OpenAlex author id from "
+                        "find_people or read_list, e.g. A5023888391.",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": (
+                            "One line on why they fit the brief, at most "
+                            f"{MAX_REASON_CHARS} characters. Required for a "
+                            "person not yet on the list; leave it out to keep "
+                            "the reason a listed person already has."
+                        ),
+                    },
+                },
+                "required": ["openalex_id"],
+            },
+        }
+    },
+    "required": ["people"],
+}
+
+
+class RecruitingListToolset:
+    """The list tools for one recruiting chat."""
+
+    def __init__(
+        self,
+        *,
+        conversation: AgentConversation,
+        list_service: RecruitingListService | None = None,
+    ):
+        self._conversation = conversation
+        self._lists = RecruitingListService() if list_service is None else list_service
+
+    def build_tools(self) -> list[Tool]:
+        return [
+            Tool(
+                name=SET_LIST,
+                description=(
+                    "Publish or revise the chat's list of researchers, which "
+                    "the user sees as a table beside the chat. Send the whole "
+                    "list in order, best fit first: add, drop and reorder "
+                    "people by sending the list as it should be, and give a "
+                    "reason only for people new to the list or whose reason "
+                    "changes. Only people find_people returned in this chat "
+                    "(in any turn) or already on the list can be listed; "
+                    "name, institution, metrics and papers are filled in from "
+                    "find_people's records. People the user removed stay "
+                    "removed. Aim for about "
+                    f"{DEFAULT_LIST_PEOPLE} people unless the user asks "
+                    f"otherwise; at most {MAX_LIST_PEOPLE}. Returns the new "
+                    "order and notes on anyone left off."
+                ),
+                input_schema=_SET_LIST_SCHEMA,
+                handler=self._set_list,
+            ),
+            Tool(
+                name=READ_LIST,
+                description=(
+                    "Read the chat's current list: each person's rank, "
+                    "OpenAlex id, name, institution, country, reason, metrics "
+                    "and key paper titles, plus the people the user removed "
+                    "by hand, who cannot be listed again. Read it before "
+                    "revising the list in a new turn; the user may have "
+                    "removed people since."
+                ),
+                input_schema={"type": "object", "properties": {}},
+                handler=self._read_list,
+            ),
+        ]
+
+    def _set_list(self, args: dict) -> dict:
+        try:
+            return self._lists.set_list(self._conversation, (args or {}).get("people"))
+        except Exception:  # noqa: BLE001  # handlers report, never raise
+            logger.exception("set_list failed (conversation=%s)", self._conversation.id)
+            return {"error": "The list could not be saved; try again."}
+
+    def _read_list(self, args: dict) -> dict:
+        try:
+            return self._lists.read(self._conversation)
+        except Exception:  # noqa: BLE001  # handlers report, never raise
+            logger.exception(
+                "read_list failed (conversation=%s)", self._conversation.id
+            )
+            return {"error": "The list could not be read; try again."}

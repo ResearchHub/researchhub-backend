@@ -209,6 +209,7 @@ INSTALLED_APPS = [
     "dj_rest_auth",
     "dj_rest_auth.mfa",
     "dj_rest_auth.registration",
+    "oauth2_provider",
     # Storage
     "storages",
     # Search
@@ -253,8 +254,6 @@ INSTALLED_APPS = [
     "ai_peer_review",
     # Health checks
     "health_check",
-    "health_check.db",
-    "health_check.cache",
 ]
 
 SITE_ID = 1
@@ -262,6 +261,7 @@ SITE_ID = 1
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
@@ -432,6 +432,73 @@ ORCID_CLIENT_SECRET = os.environ.get(
 ORCID_REDIRECT_URL = os.environ.get(
     "ORCID_REDIRECT_URL", getattr(keys, "ORCID_REDIRECT_URL", "")
 )
+
+
+# OAuth 2.0 Authorization Server
+OAUTH_ENABLED = (
+    os.environ.get(
+        "OAUTH_ENABLED",
+        getattr(keys, "OAUTH_ENABLED", "false"),
+    ).lower()
+    == "true"
+)
+if PRODUCTION:
+    OAUTH_ISSUER = "https://api.researchhub.com"
+    OAUTH_MCP_RESOURCE = "https://mcp.researchhub.com/v1/mcp"
+    OAUTH_API_RESOURCE = "https://api.researchhub.com"
+elif STAGING:
+    OAUTH_ISSUER = "https://api.staging.researchhub.com"
+    OAUTH_MCP_RESOURCE = "https://mcp.staging.researchhub.com/v1/mcp"
+    OAUTH_API_RESOURCE = "https://api.staging.researchhub.com"
+else:
+    OAUTH_ISSUER = os.environ.get("OAUTH_ISSUER", "http://localhost:8000")
+    OAUTH_MCP_RESOURCE = os.environ.get(
+        "OAUTH_MCP_RESOURCE", "http://localhost:8080/v1/mcp"
+    )
+    OAUTH_API_RESOURCE = os.environ.get("OAUTH_API_RESOURCE", "http://localhost:8000")
+
+# The MCP server's confidential client, the only one allowed to exchange tokens
+OAUTH_MCP_CLIENT_ID = os.environ.get(
+    "OAUTH_MCP_CLIENT_ID", getattr(keys, "OAUTH_MCP_CLIENT_ID", "")
+)
+OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL = "oauth2_provider.AccessToken"
+
+OAUTH2_PROVIDER = {
+    "OIDC_ISS_ENDPOINT": OAUTH_ISSUER,
+    "SCOPES": {"read": "Read your own and shared ResearchHub data"},
+    "OAUTH2_GRANT_TYPES_SUPPORTED": [
+        "authorization_code",
+        "refresh_token",
+    ],
+    "OAUTH2_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED": [
+        "none",
+        "client_secret_basic",
+    ],
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 60 * 60,  # 1 hour
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 180 * 24 * 60 * 60,  # 180 days
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,
+    # Let clients identify themselves through metadata at their client_id URL.
+    # See: https://django-oauth-toolkit.readthedocs.io/en/latest/cimd.html
+    "CIMD_ENABLED": True,
+    "CIMD_METADATA_FETCHER": "oauth.cimd.SupportedMetadataFetcher",
+    # Adds the token exchange grant for the MCP server:
+    "OAUTH2_SERVER_CLASS": "oauth.token_exchange.OAuthServer",
+    # No implicit grants allowed:
+    "COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT": True,
+    # No password grants allowed:
+    "COMPLIANT_BCP_RFC9700_PASSWORD_GRANT": True,
+    # S256 PKCE only:
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    # Bearer tokens only in headers:
+    "COMPLIANT_BCP_RFC9700_ACCESS_TOKEN_TRANSPORT": True,
+    # `iss` in authorization responses:
+    "COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS": True,
+    # Only hashes of tokens are stored:
+    "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
+    # Fail deploy checks if refresh token reuse protection is ever turned off:
+    "COMPLIANT_BCP_RFC9700_REFRESH_TOKEN": True,
+}
+
 # Database
 # https://docs.djangoproject.com/en/2.2/ref/settings/#databases
 
@@ -570,17 +637,6 @@ EXA_API_KEY = os.environ.get("EXA_API_KEY", getattr(keys, "EXA_API_KEY", ""))
 # names its own model and inference knobs as module constants.
 RESEARCH_AI_GENERATOR_PROVIDER = os.environ.get(
     "RESEARCH_AI_GENERATOR_PROVIDER", "claude_platform"
-)
-
-# Model a research_ai conversation moves to once its own model refuses a turn;
-# it needs reviewed pricing. Empty stops new moves, not ones already made.
-RESEARCH_AI_REFUSAL_FALLBACK_MODEL = os.environ.get(
-    "RESEARCH_AI_REFUSAL_FALLBACK_MODEL", "openrouter:moonshotai/kimi-k3.1-pro"
-)
-
-AI_PEER_REVIEW_BEDROCK_MODEL_ID = os.environ.get(
-    "AI_PEER_REVIEW_BEDROCK_MODEL_ID",
-    getattr(keys, "AI_PEER_REVIEW_BEDROCK_MODEL_ID", ""),
 )
 
 AI_PEER_REVIEW_EXPERT_EMAIL = os.environ.get(
