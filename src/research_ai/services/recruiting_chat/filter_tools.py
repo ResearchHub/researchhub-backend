@@ -139,7 +139,7 @@ class RecruitingFilterToolset:
             return {
                 "error": (
                     "Filters can be changed after the first message only with "
-                    "the ResearchHub Recruiting pass. Tell the recruiter that "
+                    "the Scientist Finder pass. Tell the recruiter that "
                     "changing filters comes with the pass; the filters in "
                     "force stay as they are."
                 ),

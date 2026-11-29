@@ -177,7 +177,7 @@ class RecruiterProfile(DefaultModel):
     """The recruiter mark: the account completed recruiting onboarding.
 
     One per user, created by the onboarding screen and needed (with being
-    allowed to onboard) to use ResearchHub Recruiting. It has no other
+    allowed to onboard) to use Scientist Finder. It has no other
     effect on the account.
     """
 
@@ -232,7 +232,7 @@ class RecruitingPassQuerySet(models.QuerySet):
 
 
 class RecruitingPass(DefaultModel):
-    """A stretch of time a ResearchHub Recruiting pass covers.
+    """A stretch of time a Scientist Finder pass covers.
 
     While a row gives access (``active``) the account is on the ``invited``
     Research AI tier (``resolve_ai_tier``); nothing is cleaned up when it

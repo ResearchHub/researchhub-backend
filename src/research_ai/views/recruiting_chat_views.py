@@ -1,4 +1,4 @@
-"""API for ResearchHub Recruiting chats.
+"""API for Scientist Finder chats.
 
 The chat routes mirror the assistant's under ``recruiting/chats/`` and reuse
 its views with the recruiting service; the list routes add reading the list,
@@ -9,7 +9,7 @@ applies to each message as for the assistant, and to each email lookup, which
 also needs an extended account (``RecruitingPassPermission``). ``access/`` and
 ``onboarding/`` report and complete the one-time recruiter onboarding; both
 report the account's ``plan``.
-``pass/checkout/`` starts subscribing to the ResearchHub Recruiting pass, and
+``pass/checkout/`` starts subscribing to the Scientist Finder pass, and
 ``pass/portal/`` opens the billing page where it is managed and cancelled.
 ``chats/<id>/filters/`` replaces a search's filters (extended accounts only;
 the agent may set them for anyone), and ``institutions/?q=`` finds
@@ -76,9 +76,7 @@ from research_ai.views.assistant_chat_views import (
 RECRUITING_CHAT_PERMISSIONS = [IsAuthenticated, RecruitingChatPermission]
 # The code the email lookup refuses with too, so a client handles one code.
 FILTERS_PASS_REQUIRED_CODE = PASS_REQUIRED_CODE
-FILTERS_PASS_REQUIRED_DETAIL = (
-    "Changing filters comes with the ResearchHub Recruiting pass."
-)
+FILTERS_PASS_REQUIRED_DETAIL = "Changing filters comes with the Scientist Finder pass."
 TURN_RUNNING_CODE = "turn_running"
 
 

@@ -1,4 +1,4 @@
-"""ResearchHub Recruiting chats, workflow ``recruiting_chat``.
+"""Scientist Finder chats, workflow ``recruiting_chat``.
 
 A user keeps any number of recruiting chats; each is one search, an
 ``AgentConversation`` scoped to its owner and resolved by id, with one ranked

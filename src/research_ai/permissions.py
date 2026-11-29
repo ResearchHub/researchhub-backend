@@ -44,7 +44,7 @@ class ResearchAIBudgetPermission(AuthorizationBasedPermission):
 
 
 class RecruitingChatPermission(AuthorizationBasedPermission):
-    """Who may use ResearchHub Recruiting -- the one place that decides it.
+    """Who may use Scientist Finder -- the one place that decides it.
 
     A user may if they may onboard and have onboarded
     (``RecruiterOnboardingService.access``). The REST views and the WebSocket
@@ -54,7 +54,7 @@ class RecruitingChatPermission(AuthorizationBasedPermission):
     left to ``IsAuthenticated``, which runs first.
     """
 
-    message = "Not allowed to use ResearchHub Recruiting."
+    message = "Not allowed to use Scientist Finder."
 
     def is_authorized(self, request, view, obj):
         return self._check(request.user)
@@ -85,7 +85,7 @@ class RecruitingChatPermission(AuthorizationBasedPermission):
 
 
 class RecruitingOnboardingPermission(BasePermission):
-    """Who may onboard to ResearchHub Recruiting.
+    """Who may onboard to Scientist Finder.
 
     A refused request gets a 403 with ``code: recruiting_unavailable``.
     """

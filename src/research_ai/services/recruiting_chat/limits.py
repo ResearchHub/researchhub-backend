@@ -1,4 +1,4 @@
-"""What a free ResearchHub Recruiting account may do, and the counts behind it.
+"""What a free Scientist Finder account may do, and the counts behind it.
 
 A free account (not ``RecruitingPassService.is_extended``) gets:
 
@@ -34,15 +34,15 @@ REASON_PASS_ENDED = "pass_ended"
 
 DETAILS = {
     SEARCH_LIMIT_CODE: (
-        "You have used your free searches. The ResearchHub Recruiting pass "
+        "You have used your free searches. The Scientist Finder pass "
         "gives you unlimited searches."
     ),
     FOLLOWUP_LIMIT_CODE: (
-        "This free search has used its follow-up messages. The ResearchHub "
-        "Recruiting pass lets you keep refining it."
+        "This free search has used its follow-up messages. The Scientist "
+        "Finder pass lets you keep refining it."
     ),
     PASS_ENDED_CODE: (
-        "Your ResearchHub Recruiting pass has ended. The list stays yours to "
+        "Your Scientist Finder pass has ended. The list stays yours to "
         "view and export; renew the pass to keep working on it."
     ),
 }

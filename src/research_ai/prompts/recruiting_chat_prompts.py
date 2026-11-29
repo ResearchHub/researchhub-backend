@@ -1,4 +1,4 @@
-"""Prompt builders for the ResearchHub Recruiting chat and its email lookup.
+"""Prompt builders for the Scientist Finder chat and its email lookup.
 
 The chat's system prompt is the same on every turn and for every account; the
 current list is read through ``read_list`` rather than carried in the prompt,
