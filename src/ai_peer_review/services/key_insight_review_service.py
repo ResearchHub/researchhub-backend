@@ -44,7 +44,18 @@ _OUTCOME_TO_STATE = {
 
 _MAX_ITEM_IDS = 50
 _MAX_QUESTION_LENGTH = 1000
-_MAX_NOTE_LENGTH = 5000
+# A note is the reviewer's full answer to the point, possibly several paragraphs.
+_MAX_NOTE_LENGTH = 20000
+
+
+def _queue_check_summaries(bounty_id: int) -> None:
+    # Imported here: tasks import services that import this module.
+    from ai_peer_review.tasks import summarize_awarded_key_insight_checks
+
+    try:
+        summarize_awarded_key_insight_checks.delay(bounty_id)
+    except Exception:
+        logger.exception("Could not queue check summaries for bounty %s", bounty_id)
 
 
 def suggested_outcome(checks: Iterable[KeyInsightCheck]) -> str | None:
@@ -335,13 +346,17 @@ class KeyInsightReviewService:
         return list(parsed.items())
 
     def apply_award_outcomes(
-        self, outcomes: Sequence[tuple[int, str]], user
+        self, outcomes: Sequence[tuple[int, str]], user, bounty=None
     ) -> list[ProposalKeyInsightItem]:
         """
         Set item states from the award. Call inside the award's transaction.
 
-        Sets the AI review assessed once none of its items is still open.
+        Sets the AI review assessed once none of its items is still open. When
+        ``bounty`` has key insight items, queues the AI summaries of the awarded
+        answers after commit.
         """
+        if bounty is not None and bounty.key_insight_items.exists():
+            transaction.on_commit(lambda bid=bounty.id: _queue_check_summaries(bid))
         if not outcomes:
             return []
         now = timezone.now()

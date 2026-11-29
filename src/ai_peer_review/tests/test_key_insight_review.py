@@ -2,7 +2,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest import TestCase as UnitTestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.contrib.contenttypes.models import ContentType
 from rest_framework.test import APITestCase
@@ -17,10 +17,14 @@ from ai_peer_review.models import (
     Status,
 )
 from ai_peer_review.serializers import ProposalReviewSerializer
+from ai_peer_review.services.key_insight_check_summary_service import (
+    KeyInsightCheckSummaryService,
+)
 from ai_peer_review.services.key_insight_review_service import suggested_outcome
 from ai_peer_review.services.proposal_review_comment_service import (
     upsert_proposal_review_comment,
 )
+from ai_peer_review.tasks import summarize_awarded_key_insight_checks
 from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
 from reputation.models import Bounty, BountyFee, BountySolution
@@ -655,3 +659,151 @@ class KeyInsightCheckUserAndFactsTests(_BountyFixture, APITestCase):
         self.assertEqual(
             data["key_insight"]["facts"], [{"label": "Runs", "value": "18 months"}]
         )
+
+
+class KeyInsightCheckSummaryTests(_BountyFixture, APITestCase):
+    """After an award, the AI summarizes each awarded reviewer's answer."""
+
+    def setUp(self):
+        super().setUp()
+        self.bounty = self._bounty_in_assessment([self.weak_a.id, self.weak_b.id])
+        self.awarded = self._review_comment(self.reviewer)
+        self.not_awarded = self._review_comment(self.second_reviewer)
+        self._post_checks(
+            self.reviewer,
+            self.awarded,
+            [
+                {"item_id": self.weak_a.id, "verdict": "agree", "note": "No test."},
+                {"item_id": self.weak_b.id, "verdict": "disagree", "note": ""},
+            ],
+        )
+        self._post_checks(
+            self.second_reviewer,
+            self.not_awarded,
+            [{"item_id": self.weak_a.id, "verdict": "partly", "note": "Maybe."}],
+        )
+
+    def _award(self):
+        with (
+            patch(
+                "ai_peer_review.tasks.summarize_awarded_key_insight_checks.delay"
+            ) as mock_delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            r = self._approve(
+                self.bounty,
+                self.awarded,
+                [{"item_id": self.weak_a.id, "outcome": "confirmed"}],
+            )
+        self.assertEqual(r.status_code, 200, r.data)
+        return mock_delay
+
+    @staticmethod
+    def _llm(text="The proposal names no reference test.\n"):
+        llm = MagicMock()
+        llm.invoke.return_value = text
+        return llm
+
+    def _check(self, comment, item):
+        return KeyInsightCheck.objects.get(comment=comment, item=item)
+
+    def test_award_queues_summaries_after_commit(self):
+        # Act
+        mock_delay = self._award()
+
+        # Assert
+        mock_delay.assert_called_once_with(self.bounty.id)
+
+    def test_writes_summaries_only_for_awarded_answers_with_a_note(self):
+        # Arrange
+        self._award()
+        llm = self._llm()
+
+        # Act
+        written = KeyInsightCheckSummaryService(llm).summarize_for_bounty(
+            self.bounty.id
+        )
+
+        # Assert
+        self.assertEqual(written, 1)
+        self.assertEqual(
+            self._check(self.awarded, self.weak_a).summary,
+            "The proposal names no reference test.",
+        )
+        self.assertIsNone(self._check(self.awarded, self.weak_b).summary)
+        self.assertIsNone(self._check(self.not_awarded, self.weak_a).summary)
+        user_prompt = llm.invoke.call_args.args[1]
+        self.assertIn("Test not named", user_prompt)
+        self.assertIn("VERDICT: agree", user_prompt)
+        self.assertIn("No test.", user_prompt)
+
+    def test_summary_is_exposed_on_checks(self):
+        # Arrange
+        self._award()
+        KeyInsightCheckSummaryService(self._llm()).summarize_for_bounty(self.bounty.id)
+
+        # Act
+        data = ProposalReviewSerializer(self.review).data
+
+        # Assert
+        item = next(
+            i for i in data["key_insight"]["items"] if i["id"] == self.weak_a.id
+        )
+        by_comment = {c["comment_id"]: c["summary"] for c in item["checks"]}
+        self.assertEqual(
+            by_comment[self.awarded.id], "The proposal names no reference test."
+        )
+        self.assertIsNone(by_comment[self.not_awarded.id])
+
+    def test_running_again_keeps_existing_summaries(self):
+        # Arrange
+        self._award()
+        llm = self._llm()
+        KeyInsightCheckSummaryService(llm).summarize_for_bounty(self.bounty.id)
+
+        # Act
+        written = KeyInsightCheckSummaryService(llm).summarize_for_bounty(
+            self.bounty.id
+        )
+
+        # Assert
+        self.assertEqual(written, 0)
+        self.assertEqual(llm.invoke.call_count, 1)
+
+    def test_llm_error_leaves_summary_empty(self):
+        # Arrange
+        self._award()
+        llm = MagicMock()
+        llm.invoke.side_effect = RuntimeError("bedrock down")
+
+        # Act
+        written = KeyInsightCheckSummaryService(llm).summarize_for_bounty(
+            self.bounty.id
+        )
+
+        # Assert
+        self.assertEqual(written, 0)
+        self.assertIsNone(self._check(self.awarded, self.weak_a).summary)
+
+    @patch(
+        "ai_peer_review.tasks.KeyInsightCheckSummaryService.summarize_for_bounty",
+        side_effect=RuntimeError("boom"),
+    )
+    def test_task_only_logs_failures(self, _mock_summarize):
+        # Act / Assert: no exception escapes the task
+        summarize_awarded_key_insight_checks(self.bounty.id)
+
+    def test_long_multi_paragraph_note_is_kept(self):
+        # Arrange
+        note = ("First paragraph. " * 300).strip() + "\n\n" + "Second paragraph."
+
+        # Act
+        r = self._post_checks(
+            self.reviewer,
+            self.awarded,
+            [{"item_id": self.weak_a.id, "verdict": "agree", "note": note}],
+        )
+
+        # Assert
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(self._check(self.awarded, self.weak_a).note, note)

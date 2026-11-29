@@ -629,7 +629,9 @@ class BountyViewSet(viewsets.ModelViewSet):
                 )
                 processed_solutions.append(bounty_solution)
 
-            key_insights.apply_award_outcomes(key_insight_outcomes, request.user)
+            key_insights.apply_award_outcomes(
+                key_insight_outcomes, request.user, bounty=bounty
+            )
 
             # Check if bounty should be closed (escrow fully depleted)
             # After all payouts, check the remaining escrow amount

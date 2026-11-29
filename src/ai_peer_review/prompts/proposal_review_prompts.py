@@ -17,6 +17,10 @@ def get_proposal_review_system_prompt() -> str:
     return _load_template("proposal_review_system.txt")
 
 
+def get_key_insight_check_summary_system_prompt() -> str:
+    return _load_template("key_insight_check_summary_system.txt")
+
+
 def get_proposal_key_insights_system_prompt() -> str:
     return _load_template("proposal_key_insights_system.txt")
 
