@@ -1,23 +1,29 @@
-import json
 from datetime import timedelta
 from unittest import TestCase as PlainTestCase
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
-from django.urls import reverse
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.test import APITestCase
 
 from purchase.related_models.payment_model import Payment, PaymentPurpose
-from purchase.services.payment_service import PaymentService
+from purchase.related_models.subscription_model import Subscription
+from purchase.services.subscription_service import (
+    AlreadySubscribedError,
+    NoStripeCustomerError,
+    SubscriptionService,
+)
+from purchase.tests.fake_stripe import FakeStripe
 from research_ai.models import RecruitingPass
+from research_ai.models.recruiting import RENEWAL_GRACE
 from research_ai.services.recruiting_chat.pass_service import (
     DEFAULT_RETURN_PATH,
-    PASS_DAYS,
-    PASS_PRICE_CENTS,
+    MANUAL_PASS_DAYS,
+    RecruitingAlreadySubscribedError,
     RecruitingCheckoutError,
+    RecruitingNoBillingError,
     RecruitingPassService,
     safe_return_path,
 )
@@ -26,6 +32,7 @@ from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 
 ACCESS_URL = "/api/research_ai/recruiting/access/"
 CHECKOUT_URL = "/api/research_ai/recruiting/pass/checkout/"
+PORTAL_URL = "/api/research_ai/recruiting/pass/portal/"
 FRONTEND = "https://app.example.test"
 
 
@@ -144,8 +151,109 @@ class RecruitingPassTierTests(TestCase):
         self.assertEqual(granted.starts_at, current.expires_at)
         self.assertEqual(
             self.service.active_until(self.user),
-            current.expires_at + timedelta(days=PASS_DAYS),
+            current.expires_at + timedelta(days=MANUAL_PASS_DAYS),
         )
+
+
+class SubscriptionCoverTests(TestCase):
+    """When a pass bought by subscription gives access."""
+
+    def setUp(self):
+        self.user = _user("subscriber")
+        self.service = RecruitingPassService()
+
+    def _subscribed(self, *, starts, expires, **fields):
+        subscription = Subscription.objects.create(
+            user=self.user,
+            purpose=PaymentPurpose.RECRUITING_PASS,
+            external_subscription_id=f"sub_{Subscription.objects.count()}",
+            **{"status": "active", **fields},
+        )
+        return _pass(
+            self.user, starts=starts, expires=expires, subscription=subscription
+        )
+
+    def test_keeps_access_while_a_renewal_is_being_paid(self):
+        for status in ("active", "past_due"):
+            with self.subTest(status=status):
+                # Arrange
+                RecruitingPass.objects.all().delete()
+                self._subscribed(
+                    starts=timedelta(days=-31),
+                    expires=timedelta(hours=-2),
+                    status=status,
+                )
+
+                # Act / Assert
+                self.assertTrue(self.service.is_extended(self.user))
+                # The period itself is over: nothing paid covers the present.
+                self.assertIsNone(self.service.active_until(self.user))
+
+    def test_loses_access_when_the_grace_runs_out(self):
+        # Arrange
+        self._subscribed(
+            starts=timedelta(days=-40),
+            expires=-RENEWAL_GRACE - timedelta(minutes=1),
+            status="past_due",
+        )
+
+        # Act / Assert
+        self.assertFalse(self.service.is_extended(self.user))
+
+    def test_no_grace_for_a_subscription_that_will_not_renew(self):
+        for fields in (
+            {"cancel_at_period_end": True},
+            {"status": "canceled"},
+            {"status": "unpaid"},
+        ):
+            with self.subTest(fields=fields):
+                # Arrange
+                RecruitingPass.objects.all().delete()
+                self._subscribed(
+                    starts=timedelta(days=-31), expires=timedelta(hours=-2), **fields
+                )
+
+                # Act / Assert
+                self.assertFalse(self.service.is_extended(self.user))
+
+    def test_a_cancellation_keeps_the_period_already_paid_for(self):
+        # Arrange
+        paid = self._subscribed(
+            starts=timedelta(days=-10),
+            expires=timedelta(days=20),
+            cancel_at_period_end=True,
+        )
+
+        # Act / Assert
+        self.assertTrue(self.service.is_extended(self.user))
+        self.assertEqual(self.service.active_until(self.user), paid.expires_at)
+
+    def test_a_subscription_ended_early_gives_nothing_more(self):
+        # Arrange: cancelled at once by staff, as with a refund.
+        self._subscribed(
+            starts=timedelta(days=-10),
+            expires=timedelta(days=20),
+            status="canceled",
+            ended_at=timezone.now() - timedelta(minutes=1),
+        )
+
+        # Act / Assert
+        self.assertFalse(self.service.is_extended(self.user))
+        self.assertIsNone(self.service.active_until(self.user))
+
+    def test_an_ended_subscription_does_not_take_away_another_pass(self):
+        # Arrange
+        self._subscribed(
+            starts=timedelta(days=-10),
+            expires=timedelta(days=20),
+            status="canceled",
+            ended_at=timezone.now() - timedelta(minutes=1),
+        )
+        granted = _pass(self.user, starts=timedelta(days=-1), expires=timedelta(days=5))
+
+        # Act / Assert
+        self.assertTrue(self.service.is_extended(self.user))
+        self.assertEqual(self.service.active_until(self.user), granted.expires_at)
 
 
 class SafeReturnPathTests(PlainTestCase):
@@ -180,13 +288,11 @@ class SafeReturnPathTests(PlainTestCase):
 class RecruitingPassCheckoutServiceTests(TestCase):
     def setUp(self):
         self.user = _user("recruiter")
-        self.payments = Mock()
-        self.payments.create_checkout_session.return_value = {
-            "id": "cs_test_1",
-            "url": "https://checkout.stripe.test/cs_test_1",
-        }
+        self.subscriptions = Mock()
+        self.subscriptions.create_checkout_session.return_value = "https://pay.test/1"
+        self.subscriptions.create_portal_session.return_value = "https://bill.test/1"
         self.service = RecruitingPassService(
-            payment_service=self.payments, frontend_url=FRONTEND + "/"
+            subscription_service=self.subscriptions, frontend_url=FRONTEND + "/"
         )
 
     def test_creates_a_fifty_dollar_session_returning_to_the_path(self):
@@ -194,9 +300,9 @@ class RecruitingPassCheckoutServiceTests(TestCase):
         url = self.service.create_checkout(self.user, "/recruiting/chats/7?tab=list")
 
         # Assert
-        self.assertEqual(url, "https://checkout.stripe.test/cs_test_1")
-        kwargs = self.payments.create_checkout_session.call_args.kwargs
-        self.assertEqual(kwargs["user_id"], self.user.id)
+        self.assertEqual(url, "https://pay.test/1")
+        kwargs = self.subscriptions.create_checkout_session.call_args.kwargs
+        self.assertEqual(kwargs["user"], self.user)
         self.assertEqual(kwargs["purpose"], PaymentPurpose.RECRUITING_PASS)
         self.assertEqual(kwargs["amount"], 5000)
         back = f"{FRONTEND}/recruiting/chats/7?tab=list"
@@ -206,20 +312,52 @@ class RecruitingPassCheckoutServiceTests(TestCase):
     def test_an_unsafe_path_returns_to_search(self):
         # Act
         self.service.create_checkout(self.user, "https://evil.example/")
+        self.service.create_portal(self.user, "https://evil.example/")
 
         # Assert
-        kwargs = self.payments.create_checkout_session.call_args.kwargs
+        kwargs = self.subscriptions.create_checkout_session.call_args.kwargs
         back = f"{FRONTEND}/recruiting/search"
         self.assertEqual(kwargs["success_url"], f"{back}?pass=success")
         self.assertEqual(kwargs["cancel_url"], f"{back}?pass=cancelled")
+        kwargs = self.subscriptions.create_portal_session.call_args.kwargs
+        self.assertEqual(kwargs["return_url"], back)
 
-    def test_a_stripe_failure_raises_a_checkout_error(self):
-        # Arrange
-        self.payments.create_checkout_session.side_effect = RuntimeError("down")
+    def test_errors_are_translated(self):
+        checkout = self.subscriptions.create_checkout_session
+        portal = self.subscriptions.create_portal_session
+        for mock, raised, expected, act in (
+            (
+                checkout,
+                AlreadySubscribedError,
+                RecruitingAlreadySubscribedError,
+                self.service.create_checkout,
+            ),
+            (
+                checkout,
+                RuntimeError,
+                RecruitingCheckoutError,
+                self.service.create_checkout,
+            ),
+            (
+                portal,
+                NoStripeCustomerError,
+                RecruitingNoBillingError,
+                self.service.create_portal,
+            ),
+            (
+                portal,
+                RuntimeError,
+                RecruitingCheckoutError,
+                self.service.create_portal,
+            ),
+        ):
+            with self.subTest(raised=raised, expected=expected):
+                # Arrange
+                mock.side_effect = raised("placeholder")
 
-        # Act / Assert
-        with self.assertRaises(RecruitingCheckoutError):
-            self.service.create_checkout(self.user)
+                # Act / Assert
+                with self.assertRaises(expected):
+                    act(self.user)
 
 
 @override_settings(BASE_FRONTEND_URL=FRONTEND)
@@ -228,65 +366,120 @@ class RecruitingPassApiTests(APITestCase):
         self.recruiter = _user("recruiter", is_staff=True)
         onboard_recruiter(self.recruiter)
 
-    @patch("stripe.checkout.Session.create")
-    def test_checkout_returns_the_stripe_url(self, create):
+    def _with_stripe(self, fake):
+        return patch(
+            "research_ai.services.recruiting_chat.pass_service.SubscriptionService",
+            return_value=SubscriptionService(client=fake),
+        )
+
+    def test_checkout_returns_the_stripe_url(self):
         # Arrange
-        create.return_value = {"id": "cs_1", "url": "https://checkout.stripe.test/1"}
+        fake = FakeStripe()
         self.client.force_authenticate(self.recruiter)
 
         # Act
-        response = self.client.post(
-            CHECKOUT_URL, {"return_path": "/recruiting/chats/3"}, format="json"
-        )
+        with self._with_stripe(fake):
+            response = self.client.post(
+                CHECKOUT_URL, {"return_path": "/recruiting/chats/3"}, format="json"
+            )
 
         # Assert
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            response.json(), {"checkout_url": "https://checkout.stripe.test/1"}
+            response.json(), {"checkout_url": "https://checkout.stripe.test/cs_1"}
         )
-        kwargs = create.call_args.kwargs
-        self.assertEqual(kwargs["mode"], "payment")
-        self.assertEqual(kwargs["line_items"][0]["price_data"]["unit_amount"], 5000)
+        session = fake.sessions[0]
+        self.assertEqual(session["mode"], "subscription")
+        self.assertEqual(session["line_items"][0]["price_data"]["unit_amount"], 5000)
         self.assertEqual(
-            kwargs["line_items"][0]["price_data"]["product_data"]["name"],
-            "ResearchHub Recruiting pass (30 days)",
-        )
-        self.assertEqual(
-            kwargs["metadata"],
-            {"user_id": str(self.recruiter.id), "purpose": "RECRUITING_PASS"},
-        )
-        self.assertEqual(
-            kwargs["success_url"], f"{FRONTEND}/recruiting/chats/3?pass=success"
+            session["success_url"], f"{FRONTEND}/recruiting/chats/3?pass=success"
         )
 
-    @patch("stripe.checkout.Session.create")
-    def test_checkout_without_a_body_returns_to_search(self, create):
+    def test_checkout_without_a_body_returns_to_search(self):
         # Arrange
-        create.return_value = {"id": "cs_1", "url": "https://checkout.stripe.test/1"}
+        fake = FakeStripe()
         self.client.force_authenticate(self.recruiter)
 
         # Act
-        response = self.client.post(CHECKOUT_URL)
+        with self._with_stripe(fake):
+            response = self.client.post(CHECKOUT_URL)
 
         # Assert
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            create.call_args.kwargs["cancel_url"],
+            fake.sessions[0]["cancel_url"],
             f"{FRONTEND}/recruiting/search?pass=cancelled",
         )
 
-    @patch("stripe.checkout.Session.create", side_effect=RuntimeError("Stripe down"))
-    def test_checkout_reports_a_stripe_failure_as_502(self, _create):
+    def test_checkout_refuses_a_second_subscription(self):
         # Arrange
+        fake = FakeStripe()
+        fake.add_subscription("sub_1", user=self.recruiter)
         self.client.force_authenticate(self.recruiter)
 
         # Act
-        response = self.client.post(CHECKOUT_URL, {}, format="json")
+        with self._with_stripe(fake):
+            response = self.client.post(CHECKOUT_URL)
+
+        # Assert
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "recruiting_already_subscribed")
+
+    def test_checkout_reports_a_stripe_failure_as_502(self):
+        # Arrange
+        fake = FakeStripe()
+        fake.checkout.Session.create = Mock(side_effect=RuntimeError("Stripe down"))
+        self.client.force_authenticate(self.recruiter)
+
+        # Act
+        with self._with_stripe(fake):
+            response = self.client.post(CHECKOUT_URL, {}, format="json")
 
         # Assert
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.json()["code"], "recruiting_checkout_failed")
         self.assertTrue(response.json()["detail"])
+
+    def test_portal_opens_even_without_access_to_the_tool(self):
+        # Arrange
+        fake = FakeStripe()
+        with self._with_stripe(fake):
+            self.client.force_authenticate(self.recruiter)
+            self.client.post(CHECKOUT_URL)
+            self.recruiter.is_staff = False
+            self.recruiter.save()
+
+            # Act
+            refused = self.client.post(CHECKOUT_URL)
+            response = self.client.post(
+                PORTAL_URL, {"return_path": "/recruiting/chats/3"}, format="json"
+            )
+
+        # Assert
+        self.assertEqual(refused.status_code, 403)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(), {"portal_url": "https://billing.stripe.test/p_1"}
+        )
+        self.assertEqual(
+            fake.portals[0]["return_url"], f"{FRONTEND}/recruiting/chats/3"
+        )
+
+    def test_portal_without_a_subscription_is_a_404(self):
+        # Arrange
+        self.client.force_authenticate(_user("free"))
+
+        # Act
+        with self._with_stripe(FakeStripe()):
+            response = self.client.post(PORTAL_URL)
+
+        # Assert
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "recruiting_no_billing")
+
+    def test_portal_needs_a_signed_in_account(self):
+        # Act / Assert
+        self.assertEqual(self.client.post(PORTAL_URL).status_code, 401)
 
     def test_checkout_needs_onboarding(self):
         # Arrange
@@ -330,124 +523,126 @@ class RecruitingPassApiTests(APITestCase):
                         "extended": extended,
                         "pass_expires_at": expires,
                         "pass_price_usd": 50,
-                        "pass_days": 30,
+                        "pass_interval": "month",
+                        "subscription": None,
                     },
                 )
 
+    def test_access_reports_a_live_subscription(self):
+        # Arrange
+        period_end = timezone.now() + timedelta(days=12)
+        Subscription.objects.create(
+            user=self.recruiter,
+            purpose=PaymentPurpose.RECRUITING_PASS,
+            external_subscription_id="sub_1",
+            status="past_due",
+            cancel_at_period_end=True,
+            current_period_end=period_end,
+        )
+        Subscription.objects.create(
+            user=self.recruiter,
+            purpose=PaymentPurpose.RECRUITING_PASS,
+            external_subscription_id="sub_ended",
+            status="canceled",
+        )
+        self.client.force_authenticate(self.recruiter)
 
-class RecruitingPassWebhookTests(TestCase):
-    """Stripe's ``checkout.session.completed`` through the real payment path."""
+        # Act
+        body = self.client.get(ACCESS_URL).json()
+
+        # Assert
+        self.assertEqual(
+            body["plan"]["subscription"],
+            {
+                "status": "past_due",
+                "cancel_at_period_end": True,
+                "current_period_end": _iso(period_end),
+            },
+        )
+
+
+class RecruitingPassInvoiceTests(TestCase):
+    """A subscription's paid invoice through the real payment path."""
 
     def setUp(self):
         self.user = _user("buyer")
-        self.url = reverse("stripe_webhook")
+        self.stripe = FakeStripe()
+        self.stripe.add_subscription("sub_1", user=self.user)
+        self.service = SubscriptionService(client=self.stripe)
+        self.now = timezone.now().replace(microsecond=0)
+        self.month = timedelta(days=30)
 
-    def _event(self, payment_intent="pi_pass_1", amount=PASS_PRICE_CENTS):
-        return {
-            "type": "checkout.session.completed",
-            "data": {
-                "object": {
-                    "id": f"cs_{payment_intent}",
-                    "amount_total": amount,
-                    "currency": "usd",
-                    "payment_intent": payment_intent,
-                    "metadata": {
-                        "user_id": str(self.user.id),
-                        "purpose": "RECRUITING_PASS",
-                    },
-                }
-            },
-        }
+    def _pay(self, key, starts, *, days=30, **fields):
+        self.stripe.add_invoice(
+            key, "sub_1", starts, starts + timedelta(days=days), **fields
+        )
+        return self.service.record_paid_invoice(key)
 
-    def _deliver(self, event):
-        with patch("stripe.Webhook.construct_event", return_value=event):
-            return self.client.post(
-                self.url,
-                data=json.dumps(event),
-                content_type="application/json",
-                headers={"Stripe-Signature": "signature"},
-            )
-
-    def test_a_completed_checkout_records_the_payment_and_grants_a_pass(self):
+    def test_a_paid_invoice_grants_its_period(self):
         # Act
-        response = self._deliver(self._event())
+        payment = self._pay("in_1", self.now)
 
         # Assert
-        self.assertEqual(response.status_code, 200)
-        payment = Payment.objects.get(external_payment_id="pi_pass_1")
-        self.assertEqual(payment.purpose, PaymentPurpose.RECRUITING_PASS)
-        self.assertEqual(payment.amount, 5000)
-        self.assertEqual(payment.user, self.user)
-        granted = RecruitingPass.objects.get(user=self.user)
+        granted = RecruitingPass.objects.get()
         self.assertEqual(granted.payment, payment)
+        self.assertEqual(granted.subscription.external_subscription_id, "sub_1")
         self.assertEqual(granted.source, RecruitingPass.Source.PURCHASE)
-        self.assertEqual(granted.expires_at - granted.starts_at, timedelta(days=30))
-        self.assertLess(abs(granted.starts_at - timezone.now()), timedelta(minutes=1))
+        self.assertEqual(
+            (granted.starts_at, granted.expires_at),
+            (self.now, self.now + self.month),
+        )
         self.assertEqual(resolve_ai_tier(self.user).name, "invited")
+
+    def test_a_renewal_continues_the_cover(self):
+        # Act
+        self._pay("in_1", self.now)
+        self._pay("in_2", self.now + self.month)
+
+        # Assert
+        self.assertEqual(
+            RecruitingPassService().active_until(self.user),
+            self.now + self.month * 2,
+        )
 
     def test_a_repeated_event_grants_nothing_more(self):
         # Act
-        first = self._deliver(self._event())
-        second = self._deliver(self._event())
+        self._pay("in_1", self.now)
+        self._pay("in_1", self.now)
 
         # Assert
-        self.assertEqual((first.status_code, second.status_code), (200, 200))
-        self.assertEqual(Payment.objects.filter(user=self.user).count(), 1)
-        self.assertEqual(RecruitingPass.objects.filter(user=self.user).count(), 1)
-
-    def test_buying_while_a_pass_is_active_extends_it_by_thirty_days(self):
-        # Arrange
-        current = _pass(
-            self.user, starts=timedelta(days=-20), expires=timedelta(days=10)
-        )
-
-        # Act
-        self._deliver(self._event())
-
-        # Assert
-        new = RecruitingPass.objects.exclude(id=current.id).get()
-        self.assertEqual(new.starts_at, current.expires_at)
-        self.assertEqual(
-            RecruitingPassService().active_until(self.user),
-            current.expires_at + timedelta(days=30),
-        )
-
-    def test_a_payment_below_the_price_is_recorded_without_a_pass(self):
-        # Act
-        response = self._deliver(self._event(amount=100))
-
-        # Assert
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(
-            Payment.objects.filter(external_payment_id="pi_pass_1").exists()
-        )
-        self.assertFalse(RecruitingPass.objects.exists())
-
-    def test_a_failed_grant_rolls_the_payment_back_for_stripe_to_retry(self):
-        # Arrange
-        with patch.object(
-            RecruitingPassService, "grant_for_payment", side_effect=RuntimeError("db")
-        ):
-            # Act
-            failed = self._deliver(self._event())
-
-        retried = self._deliver(self._event())
-
-        # Assert
-        self.assertEqual(failed.status_code, 500)
-        self.assertEqual(retried.status_code, 200)
-        self.assertEqual(Payment.objects.filter(user=self.user).count(), 1)
-        self.assertEqual(RecruitingPass.objects.filter(user=self.user).count(), 1)
-
-    def test_grant_for_payment_is_idempotent(self):
-        # Arrange
-        payment = PaymentService().insert_payment_from_checkout_session(
-            self._event()["data"]["object"]
-        )
-
-        # Act
-        again = RecruitingPassService().grant_for_payment(payment)
-
-        # Assert
-        self.assertEqual(again, RecruitingPass.objects.get(payment=payment))
+        self.assertEqual(Payment.objects.count(), 1)
         self.assertEqual(RecruitingPass.objects.count(), 1)
+
+    def test_a_subscriber_at_another_price_still_gets_the_period(self):
+        # Act
+        self._pay("in_1", self.now, amount_paid=3000)
+
+        # Assert
+        self.assertTrue(RecruitingPassService().is_extended(self.user))
+
+    def test_an_invoice_handled_after_the_subscription_ended_gives_no_access(self):
+        # Arrange: cancelled at once, before the invoice event arrived.
+        self.stripe.subscriptions["sub_1"].update(
+            status="canceled", ended_at=int(self.now.timestamp()) - 60
+        )
+
+        # Act
+        self._pay("in_1", self.now - timedelta(minutes=5))
+
+        # Assert
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertFalse(RecruitingPassService().is_extended(self.user))
+
+    def test_a_failed_grant_rolls_the_payment_back(self):
+        # Arrange
+        failing = patch.object(
+            RecruitingPassService, "grant_for_invoice", side_effect=RuntimeError("db")
+        )
+
+        # Act
+        with failing, self.assertRaises(RuntimeError):
+            self._pay("in_1", self.now)
+
+        # Assert
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(RecruitingPass.objects.exists())

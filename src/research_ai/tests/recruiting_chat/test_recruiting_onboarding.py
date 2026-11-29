@@ -127,7 +127,8 @@ class RecruitingAccessViewTests(APITestCase):
                     "extended": True,
                     "pass_expires_at": None,
                     "pass_price_usd": 50,
-                    "pass_days": 30,
+                    "pass_interval": "month",
+                    "subscription": None,
                 },
             },
         )

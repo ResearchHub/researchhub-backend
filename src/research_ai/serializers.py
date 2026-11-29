@@ -1211,13 +1211,22 @@ class RecruiterProfileSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class RecruitingSubscriptionSerializer(serializers.Serializer):
+    """A live ``Subscription``, as the account's plan shows it."""
+
+    status = serializers.CharField(read_only=True)
+    cancel_at_period_end = serializers.BooleanField(read_only=True)
+    current_period_end = serializers.DateTimeField(read_only=True, allow_null=True)
+
+
 class RecruitingPlanSerializer(serializers.Serializer):
     """``RecruitingPassService.plan``: the extended flag and the pass on offer."""
 
     extended = serializers.BooleanField(read_only=True)
     pass_expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
     pass_price_usd = serializers.IntegerField(read_only=True)
-    pass_days = serializers.IntegerField(read_only=True)
+    pass_interval = serializers.CharField(read_only=True)
+    subscription = RecruitingSubscriptionSerializer(read_only=True, allow_null=True)
 
 
 class RecruitingAccessSerializer(serializers.Serializer):

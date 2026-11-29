@@ -7,7 +7,7 @@ from django.dispatch import receiver
 from django.utils.dateparse import parse_datetime
 from django_ses.signals import bounce_received, complaint_received, open_received
 
-from purchase.events import checkout_payment_recorded
+from purchase.events import subscription_invoice_paid
 from purchase.related_models.payment_model import PaymentPurpose
 from research_ai.models import GeneratedEmail
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
@@ -40,16 +40,20 @@ def on_user_created_link_experts(sender, instance, created, **kwargs):
     )
 
 
-@receiver(checkout_payment_recorded, dispatch_uid="research_ai_grant_recruiting_pass")
-def grant_recruiting_pass(sender: object, payment, **kwargs) -> None:
-    """Grant (or extend) the pass a Stripe checkout bought.
+@receiver(subscription_invoice_paid, dispatch_uid="research_ai_grant_recruiting_pass")
+def grant_recruiting_pass(
+    sender: object, payment, subscription, period_start, period_end, **kwargs
+) -> None:
+    """Grant the pass a subscription's invoice paid for.
 
     Runs inside the transaction recording the payment: an error here rolls it
     back and Stripe retries the event.
     """
     if payment.purpose != PaymentPurpose.RECRUITING_PASS:
         return
-    RecruitingPassService().grant_for_payment(payment)
+    RecruitingPassService().grant_for_invoice(
+        payment, subscription, period_start, period_end
+    )
 
 
 @receiver(comment_submitted, dispatch_uid="research_ai_enqueue_comment_screening")
