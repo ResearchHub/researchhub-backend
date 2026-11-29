@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import stripe
 from django.core.cache import cache
+from django.db import transaction
 from django.test import TestCase
 from django.urls import reverse
 
@@ -11,6 +12,7 @@ from purchase.events import subscription_invoice_paid
 from purchase.related_models.payment_model import Payment, PaymentPurpose
 from purchase.related_models.subscription_model import StripeCustomer, Subscription
 from purchase.services.subscription_service import (
+    AccountClosedError,
     AlreadySubscribedError,
     CheckoutInProgressError,
     NoStripeCustomerError,
@@ -22,6 +24,7 @@ from user.models import User
 from user.services.profile_deletion_service import ProfileDeletionService
 from user.tests.helpers import create_user
 from utils import locking
+from utils.test_helpers import AWSMockTransactionTestCase
 
 START = datetime(2026, 12, 1, tzinfo=UTC)
 END = datetime(2027, 1, 1, tzinfo=UTC)
@@ -121,6 +124,30 @@ class CheckoutTests(SubscriptionServiceTestCase):
 
         # Act / Assert
         self.assertTrue(self.checkout())
+
+    def test_refuses_an_account_closed_since_the_request_began(self):
+        for fields in (
+            {"is_removed": True},
+            {"is_active": False},
+            {"is_suspended": True},
+            {"probable_spammer": True},
+        ):
+            with self.subTest(fields=fields):
+                # Arrange: ``self.user`` still says it is open.
+                closed = {
+                    "is_removed": False,
+                    "is_active": True,
+                    "is_suspended": False,
+                    "probable_spammer": False,
+                    **fields,
+                }
+                User.all_objects.filter(pk=self.user.pk).update(**closed)
+
+                # Act / Assert
+                with self.assertRaises(AccountClosedError):
+                    self.checkout()
+        self.assertEqual(self.stripe.customers, [])
+        self.assertEqual(self.stripe.sessions, [])
 
     def test_refuses_a_purpose_that_is_not_sold_as_a_subscription(self):
         # Act / Assert
@@ -419,18 +446,29 @@ class EndingTests(SubscriptionServiceTestCase):
         # Assert
         self.assertEqual(self.stripe.cancelled, [])
 
-    def test_deleting_an_account_queues_the_cancellation_on_commit(self):
-        # Arrange
-        with (
-            patch.object(cancel_user_subscriptions, "delay") as delay,
-            self.captureOnCommitCallbacks(execute=True),
-        ):
-            # Act
-            ProfileDeletionService().delete_user(self.user)
-            delay.assert_not_called()
+    def test_cancel_for_user_waits_for_a_checkout_being_created(self):
+        # Arrange: the account's first, so its customer is not stored yet.
+        StripeCustomer.objects.all().delete()
+        create = self.stripe.checkout.Session.create
+        attempts = []
+
+        def delete_meanwhile(**kwargs):
+            try:
+                self.service.cancel_for_user(self.user.id)
+            except CheckoutInProgressError:
+                attempts.append("refused")
+            return create(**kwargs)
+
+        self.stripe.subscriptions.clear()
+        self.stripe.checkout.Session.create = delete_meanwhile
+        self.checkout()
+
+        # Act: the task's retry, once the checkout is done.
+        self.service.cancel_for_user(self.user.id)
 
         # Assert
-        delay.assert_called_once_with(self.user.pk)
+        self.assertEqual(attempts, ["refused"])
+        self.assertEqual(self.stripe.expired, ["cs_1"])
 
     def test_a_suspended_account_stops_renewing_but_keeps_its_period(self):
         for field in ("is_suspended", "probable_spammer"):
@@ -534,3 +572,44 @@ class EndingTests(SubscriptionServiceTestCase):
         # Assert
         stopped = Subscription.objects.filter(cancel_at_period_end=True)
         self.assertEqual([row.external_subscription_id for row in stopped], ["sub_2"])
+
+
+class DeletionTests(AWSMockTransactionTestCase):
+    """Deleting an account, with transactions that really commit."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = create_user()
+        patcher = patch.object(cancel_user_subscriptions, "delay")
+        self.delay = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_queues_the_cancellation_once_committed(self):
+        # Act
+        with transaction.atomic():
+            ProfileDeletionService().delete_user(self.user)
+            queued_before_commit = self.delay.called
+
+        # Assert
+        self.assertFalse(queued_before_commit)
+        self.delay.assert_called_once_with(self.user.pk)
+
+    def test_a_rolled_back_deletion_cancels_nothing(self):
+        # Act
+        with transaction.atomic():
+            ProfileDeletionService().delete_user(self.user)
+            transaction.set_rollback(True)
+
+        # Assert
+        self.delay.assert_not_called()
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+
+    def test_a_failure_to_queue_does_not_undo_the_deletion(self):
+        # Arrange
+        self.delay.side_effect = RuntimeError("broker down")
+
+        # Act
+        ProfileDeletionService().delete_user(self.user)
+
+        # Assert
+        self.assertFalse(User.objects.filter(pk=self.user.pk).exists())

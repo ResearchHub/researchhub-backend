@@ -1,4 +1,6 @@
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,11 +29,27 @@ class AlreadySubscribedError(Exception):
 
 
 class CheckoutInProgressError(Exception):
-    """Another checkout for the account is being created right now."""
+    """A checkout for the account is being created, or cancelled, right now."""
+
+
+class AccountClosedError(Exception):
+    """The account was deleted, suspended or deactivated meanwhile."""
 
 
 class NoStripeCustomerError(Exception):
     """The account has never started a subscription checkout."""
+
+
+@contextmanager
+def _account_lock(user_id: int) -> Iterator[None]:
+    """Keep an account's checkouts, and ending them, from overlapping."""
+    lock = locking.name(f"subscription-checkout:{user_id}")
+    if not locking.acquire(lock, _CHECKOUT_LOCK_SECONDS):
+        raise CheckoutInProgressError
+    try:
+        yield
+    finally:
+        locking.release(lock)
 
 
 def _timestamp(value) -> datetime | None:
@@ -72,14 +90,13 @@ class SubscriptionService:
         unpayable or already a subscription, and then Stripe is asked, rather
         than our own rows, which a webhook may not have written yet.
 
-        Raises ``AlreadySubscribedError`` or ``CheckoutInProgressError``.
+        Raises ``AlreadySubscribedError``, ``AccountClosedError`` or
+        ``CheckoutInProgressError``.
         """
         if purpose not in SUBSCRIPTION_PURPOSES:
             raise ValueError(f"No subscription is sold for {purpose}")
-        lock = locking.name(f"subscription-checkout:{user.pk}")
-        if not locking.acquire(lock, _CHECKOUT_LOCK_SECONDS):
-            raise CheckoutInProgressError
-        try:
+        with _account_lock(user.pk):
+            self._require_open_account(user.pk)
             customer_id = self._customer_id(user)
             self._expire_open_checkouts(customer_id)
             if self._has_live_subscription(customer_id, purpose):
@@ -107,8 +124,6 @@ class SubscriptionService:
                 subscription_data={"metadata": metadata},
             )
             return session.get("url")
-        finally:
-            locking.release(lock)
 
     def create_portal_session(self, *, user, return_url: str) -> str | None:
         """The URL of Stripe's billing portal, where the account can cancel.
@@ -192,12 +207,20 @@ class SubscriptionService:
     # -- ending ------------------------------------------------------------------
 
     def cancel_for_user(self, user_id: int) -> None:
-        """End every subscription of a deleted account at once."""
-        customer = StripeCustomer.objects.filter(user_id=user_id).first()
-        if customer is not None:
-            self._expire_open_checkouts(customer.external_customer_id)
+        """End every subscription of a deleted account at once.
+
+        Raises ``CheckoutInProgressError`` while a checkout is being created:
+        it, and the customer it may be creating, would otherwise be missed. One
+        that starts later finds the account closed.
+        """
+        with _account_lock(user_id):
+            customer = StripeCustomer.objects.filter(user_id=user_id).first()
+            if customer is None:
+                return
+            customer_id = customer.external_customer_id
+            self._expire_open_checkouts(customer_id)
             # Stripe's list, not ours: a webhook may still be on its way.
-            for subscription in self._live_subscriptions(customer.external_customer_id):
+            for subscription in self._live_subscriptions(customer_id):
                 self._stripe.Subscription.cancel(subscription["id"])
                 self.sync(subscription["id"])
 
@@ -237,6 +260,14 @@ class SubscriptionService:
                 logger.exception("Could not stop subscription %s", external_id)
 
     # -- internals ---------------------------------------------------------------
+
+    @staticmethod
+    def _require_open_account(user_id: int) -> None:
+        # Read again: the request's own copy may be from before a deletion.
+        if not User.objects.filter(
+            pk=user_id, is_active=True, is_suspended=False, probable_spammer=False
+        ).exists():
+            raise AccountClosedError
 
     def _customer_id(self, user) -> str:
         customer = StripeCustomer.objects.filter(user=user).first()

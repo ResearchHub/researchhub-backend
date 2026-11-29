@@ -186,7 +186,9 @@ def sweep_deposit_to_multisig(self, circle_wallet_id, amount, network, sweep_ref
 @app.task(
     queue=QUEUE_PURCHASES,
     autoretry_for=(Exception,),
-    retry_backoff=True,
+    # Goes on for longer than a checkout can hold the account's lock.
+    retry_backoff=20,
+    retry_jitter=False,
     max_retries=5,
 )
 def cancel_user_subscriptions(user_id: int) -> None:

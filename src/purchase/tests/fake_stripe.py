@@ -20,7 +20,7 @@ class FakeStripe:
         self.expired, self.cancelled, self.portals = [], [], []
         self.Customer = SimpleNamespace(create=self._create_customer)
         self.Subscription = SimpleNamespace(
-            retrieve=lambda key: self._subscription(key),
+            retrieve=self._subscription,
             list=self._list_subscriptions,
             cancel=self._cancel_subscription,
             modify=self._modify_subscription,
