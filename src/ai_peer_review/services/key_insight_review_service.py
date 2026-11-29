@@ -13,6 +13,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from ai_peer_review.models import (
     KeyInsightCheck,
+    KeyInsightItemKind,
     KeyInsightItemState,
     KeyInsightVerdict,
     ProposalKeyInsightItem,
@@ -121,6 +122,18 @@ class KeyInsightReviewService:
                             + ", ".join(ProposalKeyInsightItem.EDITOR_STATES)
                         }
                     )
+                if (
+                    state == KeyInsightItemState.NEEDS_REVIEW
+                    and item.kind == KeyInsightItemKind.ADMINISTRATIVE
+                ):
+                    raise ValidationError(
+                        {
+                            "state": (
+                                "Administrative points go to the author, not to "
+                                "reviewers."
+                            )
+                        }
+                    )
                 item.state = state
                 update_fields.append("state")
             if reviewer_question_given:
@@ -173,6 +186,15 @@ class KeyInsightReviewService:
                     {
                         "key_insight_item_ids": (
                             f"Item {item.id} is not on this bounty's document."
+                        )
+                    }
+                )
+            if item.kind == KeyInsightItemKind.ADMINISTRATIVE:
+                raise ValidationError(
+                    {
+                        "key_insight_item_ids": (
+                            f"Item {item.id} is administrative and cannot be "
+                            "sent to reviewers."
                         )
                     }
                 )

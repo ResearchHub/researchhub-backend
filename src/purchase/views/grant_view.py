@@ -40,7 +40,7 @@ class GrantViewSet(viewsets.ModelViewSet):
             Prefetch(
                 "proposal_reviews",
                 queryset=ProposalReview.objects.prefetch_related(
-                    "key_insight__items__checks"
+                    "key_insight__items__checks__user__author_profile"
                 ),
             ),
             "unified_document__posts",

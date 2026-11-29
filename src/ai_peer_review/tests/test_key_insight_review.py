@@ -9,6 +9,7 @@ from rest_framework.test import APITestCase
 
 from ai_peer_review.models import (
     KeyInsightCheck,
+    KeyInsightItemKind,
     KeyInsightItemState,
     KeyInsightItemType,
     ProposalKeyInsight,
@@ -260,8 +261,8 @@ class KeyInsightItemPatchTests(_KeyInsightFixture, APITestCase):
         self.assertEqual(r.status_code, 404)
 
 
-class KeyInsightBountyFlowTests(_KeyInsightFixture, APITestCase):
-    """Mark, create a review bounty, submit checks, award with outcomes."""
+class _BountyFixture(_KeyInsightFixture):
+    """Foundation account with RSC, the proposal fixture and two reviewers."""
 
     def setUp(self):
         create_user(email="bank@researchhub.com")
@@ -332,6 +333,10 @@ class KeyInsightBountyFlowTests(_KeyInsightFixture, APITestCase):
         return self.client.post(
             f"/api/bounty/{bounty.id}/approve_bounty/", body, format="json"
         )
+
+
+class KeyInsightBountyFlowTests(_BountyFixture, APITestCase):
+    """Mark, create a review bounty, submit checks, award with outcomes."""
 
     def test_bounty_create_links_items_in_review(self):
         # Act
@@ -498,7 +503,10 @@ class KeyInsightBountyFlowTests(_KeyInsightFixture, APITestCase):
             i for i in data["key_insight"]["items"] if i["id"] == self.weak_a.id
         )
         self.assertEqual(
-            item["checks"],
+            [
+                {k: c[k] for k in ("comment_id", "user_id", "verdict", "note")}
+                for c in item["checks"]
+            ],
             [
                 {
                     "comment_id": comment.id,
@@ -610,3 +618,97 @@ class KeyInsightBountyFlowTests(_KeyInsightFixture, APITestCase):
         self.assertEqual(r.status_code, 200, r.data)
         self.weak_a.refresh_from_db()
         self.assertEqual(self.weak_a.state, KeyInsightItemState.IN_REVIEW)
+
+
+class KeyInsightKindTests(_BountyFixture, APITestCase):
+    """Administrative points never go to reviewers."""
+
+    def setUp(self):
+        _BountyFixture.setUp(self)
+        self.admin_item = self._item(KeyInsightItemType.WEAKNESS, "No IRB approval", 2)
+        self.admin_item.kind = KeyInsightItemKind.ADMINISTRATIVE
+        self.admin_item.save()
+
+    def test_item_serializes_kind(self):
+        # Act
+        data = ProposalReviewSerializer(self.review).data
+
+        # Assert
+        kinds = {i["id"]: i["kind"] for i in data["key_insight"]["items"]}
+        self.assertEqual(kinds[self.admin_item.id], "administrative")
+        self.assertEqual(kinds[self.weak_a.id], "scientific")
+
+    def test_patch_refuses_needs_review_on_administrative(self):
+        # Arrange
+        self.client.force_authenticate(self.editor)
+
+        # Act
+        r = self.client.patch(
+            ITEM_URL.format(self.admin_item.id),
+            {"state": "needs_review"},
+            format="json",
+        )
+
+        # Assert
+        self.assertEqual(r.status_code, 400)
+        self.admin_item.refresh_from_db()
+        self.assertEqual(self.admin_item.state, KeyInsightItemState.CLEAR)
+
+    def test_patch_can_remove_administrative(self):
+        # Arrange
+        self.client.force_authenticate(self.editor)
+
+        # Act
+        r = self.client.patch(
+            ITEM_URL.format(self.admin_item.id), {"state": "removed"}, format="json"
+        )
+
+        # Assert
+        self.assertEqual(r.status_code, 200)
+
+    def test_bounty_refuses_administrative_items(self):
+        # Act
+        r = self._create_bounty([self.weak_a.id, self.admin_item.id])
+
+        # Assert
+        self.assertEqual(r.status_code, 400)
+        self.weak_a.refresh_from_db()
+        self.assertEqual(self.weak_a.state, KeyInsightItemState.CLEAR)
+
+
+class KeyInsightCheckUserAndFactsTests(_BountyFixture, APITestCase):
+    def test_checks_carry_reviewer_name_and_photo(self):
+        # Arrange
+        self._bounty_in_assessment([self.weak_a.id])
+        comment = self._review_comment(self.reviewer)
+        self._post_checks(
+            self.reviewer,
+            comment,
+            [{"item_id": self.weak_a.id, "verdict": "agree", "note": "Yes."}],
+        )
+
+        # Act
+        data = ProposalReviewSerializer(self.review).data
+
+        # Assert
+        item = next(
+            i for i in data["key_insight"]["items"] if i["id"] == self.weak_a.id
+        )
+        user = item["checks"][0]["user"]
+        self.assertEqual(user["id"], self.reviewer.id)
+        self.assertEqual(user["author_id"], self.reviewer.author_profile.id)
+        self.assertTrue(user["name"])
+        self.assertIn("profile_image", user)
+
+    def test_key_insight_serializes_facts(self):
+        # Arrange
+        self.ki.facts = [{"label": "Asks", "value": "$48,000"}]
+        self.ki.save()
+
+        # Act
+        data = ProposalReviewSerializer(self.review).data
+
+        # Assert
+        self.assertEqual(
+            data["key_insight"]["facts"], [{"label": "Asks", "value": "$48,000"}]
+        )

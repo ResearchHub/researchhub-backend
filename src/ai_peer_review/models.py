@@ -233,6 +233,8 @@ class ProposalKeyInsight(DefaultModel):
         db_index=True,
     )
     tldr = models.TextField(blank=True, default="")
+    # Short facts boxes: [{"label": "Asks", "value": "$48,000"}, ...]
+    facts = models.JSONField(default=list, blank=True)
     error_message = models.TextField(blank=True)
     llm_model = models.CharField(max_length=256, blank=True)
     processing_time = models.FloatField(null=True, blank=True)
@@ -265,6 +267,18 @@ class KeyInsightItemState(models.TextChoices):
 class KeyInsightItemSource(models.TextChoices):
     AI = "ai", "ai"
     REVIEW = "review", "review"
+
+
+class KeyInsightItemKind(models.TextChoices):
+    """
+    ``scientific`` points need expert judgment (design, sample size, reference
+    test, novelty) and can go to reviewers. ``administrative`` points are a
+    fact that is in the proposal or not (approvals, budget lines, data plan,
+    conflicts of interest, AI disclosure) and go to the author instead.
+    """
+
+    SCIENTIFIC = "scientific", "scientific"
+    ADMINISTRATIVE = "administrative", "administrative"
 
 
 class KeyInsightVerdict(models.TextChoices):
@@ -308,6 +322,11 @@ class ProposalKeyInsightItem(DefaultModel):
     description = models.TextField(blank=True, default="")
     order = models.PositiveSmallIntegerField(default=0)
     section = models.CharField(max_length=128, null=True, blank=True)
+    kind = models.CharField(
+        max_length=16,
+        choices=KeyInsightItemKind.choices,
+        default=KeyInsightItemKind.SCIENTIFIC,
+    )
     reviewer_question = models.TextField(null=True, blank=True)
     state = models.CharField(
         max_length=16,

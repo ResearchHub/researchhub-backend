@@ -7,6 +7,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 
 from ai_peer_review.models import (
+    KeyInsightItemKind,
     KeyInsightItemSource,
     KeyInsightItemState,
     KeyInsightItemType,
@@ -34,6 +35,12 @@ from researchhub_document.models import ResearchhubUnifiedDocument
 from user.models import User
 
 logger = logging.getLogger(__name__)
+
+# Items whose outcome an award set; a re-run may only reword them.
+DECIDED_STATES = (
+    KeyInsightItemState.CONFIRMED,
+    KeyInsightItemState.NOT_CONFIRMED,
+)
 
 
 class ProposalKeyInsightsService:
@@ -136,10 +143,14 @@ class ProposalKeyInsightsService:
             source_review = row.get("source_review")
             if isinstance(source_review, bool) or not isinstance(source_review, int):
                 source_review = None
+            kind = row.get("kind")
+            if kind not in KeyInsightItemKind.values:
+                kind = KeyInsightItemKind.SCIENTIFIC
             out.append(
                 {
                     "label": label,
                     "description": desc,
+                    "kind": kind,
                     "section": ProposalKeyInsightsService._optional_text(
                         row, "section", 128
                     ),
@@ -150,6 +161,62 @@ class ProposalKeyInsightsService:
                 }
             )
         return out
+
+    _FACT_LIMIT = 6
+
+    @staticmethod
+    def _parse_facts(raw: object) -> list[dict[str, str]]:
+        """``facts``: short label/value pairs (Asks, Runs, Tests, Team)."""
+        out: list[dict[str, str]] = []
+        if not isinstance(raw, list):
+            return out
+        for row in raw[: ProposalKeyInsightsService._FACT_LIMIT]:
+            if not isinstance(row, dict):
+                continue
+            label = row.get("label")
+            value = row.get("value")
+            if not isinstance(label, str) or not isinstance(value, str):
+                continue
+            label, value = label.strip()[:40], value.strip()[:200]
+            if label and value:
+                out.append({"label": label, "value": value})
+        return out
+
+    @staticmethod
+    def _parse_rewrites(raw: object) -> dict[int, dict[str, str]]:
+        """``rewrites``: new wording for decided items, keyed by item id."""
+        out: dict[int, dict[str, str]] = {}
+        if not isinstance(raw, list):
+            return out
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            item_id = row.get("id")
+            if isinstance(item_id, bool) or not isinstance(item_id, int):
+                continue
+            label = (row.get("label") or "").strip()[:200]
+            desc = (row.get("description") or "").strip()
+            if label:
+                out[item_id] = {"label": label, "description": desc}
+        return out
+
+    @staticmethod
+    def _apply_rewrites(
+        key_insight: ProposalKeyInsight, rewrites: dict[int, dict[str, str]]
+    ) -> None:
+        """
+        After an award the model may reword decided items to reflect the
+        reviewers' notes. Only label and description change: the state comes
+        from the reviewers and the editor, never from the model.
+        """
+        if not rewrites:
+            return
+        for item in key_insight.items.filter(
+            pk__in=rewrites.keys(), state__in=DECIDED_STATES
+        ):
+            item.label = rewrites[item.id]["label"]
+            item.description = rewrites[item.id]["description"]
+            item.save(update_fields=["label", "description", "updated_date"])
 
     @staticmethod
     def _parse_strengths_weaknesses(
@@ -193,7 +260,13 @@ class ProposalKeyInsightsService:
                         label=row.get("label") or "",
                         description=row.get("description") or "",
                         section=row.get("section"),
-                        reviewer_question=row.get("reviewer_question"),
+                        kind=row.get("kind") or KeyInsightItemKind.SCIENTIFIC,
+                        # Only scientific points go to reviewers.
+                        reviewer_question=(
+                            row.get("reviewer_question")
+                            if row.get("kind") != KeyInsightItemKind.ADMINISTRATIVE
+                            else None
+                        ),
                         source=(
                             KeyInsightItemSource.REVIEW
                             if source_comment_id
@@ -208,14 +281,28 @@ class ProposalKeyInsightsService:
     @staticmethod
     def _kept_items(key_insight: ProposalKeyInsight) -> list[ProposalKeyInsightItem]:
         """Items a re-run keeps: everything an editor or a bounty touched."""
-        return list(key_insight.items.exclude(state=KeyInsightItemState.CLEAR))
+        return list(
+            key_insight.items.exclude(state=KeyInsightItemState.CLEAR).prefetch_related(
+                "checks"
+            )
+        )
 
     @staticmethod
     def _kept_items_prompt_text(kept: Sequence[ProposalKeyInsightItem]) -> str:
-        return "\n".join(
-            f"- {item.item_type} ({item.state}): {item.label} - {item.description}"
-            for item in kept
-        )
+        lines: list[str] = []
+        for item in kept:
+            lines.append(
+                f"- id {item.id}, {item.item_type}, {item.kind}, {item.state}: "
+                f"{item.label} - {item.description}"
+            )
+            if item.state in DECIDED_STATES:
+                for check in item.checks.all():
+                    note = (check.note or "").strip().replace("\n", " ")[:500]
+                    lines.append(
+                        f"    reviewer verdict: {check.verdict}"
+                        + (f"; note: {note}" if note else "")
+                    )
+        return "\n".join(lines)
 
     def run(self, review_id: int, *, force: bool = False) -> ProposalKeyInsight:
         """
@@ -293,11 +380,14 @@ class ProposalKeyInsightsService:
             if not isinstance(data, dict):
                 raise ValueError("Key insights response JSON must be an object")
             tldr = (data.get("tldr") or "").strip()
+            facts = self._parse_facts(data.get("facts"))
+            rewrites = self._parse_rewrites(data.get("rewrites"))
             strengths, weaknesses = self._parse_strengths_weaknesses(data)
             elapsed = time.monotonic() - t0
 
             with transaction.atomic():
                 key_insight.tldr = tldr
+                key_insight.facts = facts
                 key_insight.llm_model = llm.model_id
                 key_insight.processing_time = elapsed
                 key_insight.status = Status.COMPLETED
@@ -305,6 +395,7 @@ class ProposalKeyInsightsService:
                 key_insight.save(
                     update_fields=[
                         "tldr",
+                        "facts",
                         "llm_model",
                         "processing_time",
                         "status",
@@ -315,6 +406,7 @@ class ProposalKeyInsightsService:
                 # Keep what editors marked, bounties reviewed or awards
                 # decided; replace only the untouched ("clear") items.
                 key_insight.items.filter(state=KeyInsightItemState.CLEAR).delete()
+                self._apply_rewrites(key_insight, rewrites)
                 order_start: dict[str, int] = {}
                 for item in key_insight.items.all():
                     order_start[item.item_type] = max(

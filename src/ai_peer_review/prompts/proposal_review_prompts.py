@@ -56,7 +56,8 @@ def build_proposal_key_insights_user_prompt(
     kept = ""
     if kept_insights_text and kept_insights_text.strip():
         kept = (
-            "\n\nKEPT INSIGHTS (already shown to readers; do not repeat them):\n"
+            "\n\nKEPT INSIGHTS (already shown to readers; do not repeat them; "
+            "only decided ones may be reworded):\n"
             f"{kept_insights_text.strip()[:8000]}\n"
         )
     return f"PROPOSAL TEXT:\n{text}{rfp}{ai}{human}{kept}"

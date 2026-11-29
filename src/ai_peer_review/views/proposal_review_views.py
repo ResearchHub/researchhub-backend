@@ -151,7 +151,7 @@ class ProposalReviewDetailView(APIView):
             review = (
                 ProposalReview.objects.select_related("grant", "key_insight")
                 .prefetch_related(
-                    "key_insight__items__checks",
+                    "key_insight__items__checks__user__author_profile",
                     Prefetch(
                         "unified_document",
                         queryset=ResearchhubUnifiedDocument.objects.select_related(

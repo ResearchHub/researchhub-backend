@@ -6,6 +6,8 @@ from django.test import TestCase
 from rest_framework.renderers import JSONRenderer
 
 from ai_peer_review.models import (
+    KeyInsightCheck,
+    KeyInsightItemKind,
     KeyInsightItemSource,
     KeyInsightItemState,
     KeyInsightItemType,
@@ -307,6 +309,121 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         self.assertIsNone(budget.reviewer_question)
         self.assertEqual(budget.source, KeyInsightItemSource.AI)
         self.assertIsNone(budget.source_comment_id)
+
+    def test_parses_kind_and_facts(self, mock_bedrock, _mock_proposal_markdown):
+        # Arrange
+        raw = json.dumps(
+            {
+                "tldr": "One. Two.",
+                "facts": [
+                    {"label": "Asks", "value": "$48,000"},
+                    {"label": "Runs", "value": "18 months"},
+                    {"label": "Bad"},
+                    "junk",
+                ],
+                "strengths": [],
+                "weaknesses": [
+                    {
+                        "label": "Sample size is not justified",
+                        "description": "D",
+                        "kind": "scientific",
+                        "reviewer_question": "Is there a power calculation?",
+                    },
+                    {
+                        "label": "No ethics approval stated",
+                        "description": "D",
+                        "kind": "administrative",
+                        "reviewer_question": "Is there an IRB letter?",
+                    },
+                    {"label": "Unknown kind given", "description": "D", "kind": "x"},
+                ],
+            }
+        )
+        self._mock_llm(mock_bedrock, raw)
+
+        # Act
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+
+        # Assert
+        ki.refresh_from_db()
+        self.assertEqual(
+            ki.facts,
+            [
+                {"label": "Asks", "value": "$48,000"},
+                {"label": "Runs", "value": "18 months"},
+            ],
+        )
+        sci = ki.items.get(label="Sample size is not justified")
+        self.assertEqual(sci.kind, KeyInsightItemKind.SCIENTIFIC)
+        self.assertEqual(sci.reviewer_question, "Is there a power calculation?")
+        admin = ki.items.get(label="No ethics approval stated")
+        self.assertEqual(admin.kind, KeyInsightItemKind.ADMINISTRATIVE)
+        self.assertIsNone(admin.reviewer_question)
+        unknown = ki.items.get(label="Unknown kind given")
+        self.assertEqual(unknown.kind, KeyInsightItemKind.SCIENTIFIC)
+
+    def test_rewrites_only_reword_decided_items(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
+        # Arrange
+        self._mock_llm(mock_bedrock, _CANNED_JSON)
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+        decided = ki.items.get(label="Weak X")
+        decided.state = KeyInsightItemState.NOT_CONFIRMED
+        decided.save()
+        open_item = ki.items.get(label="Strong A")
+        open_item.state = KeyInsightItemState.IN_REVIEW
+        open_item.save()
+        reviewer = create_random_authenticated_user("ki_rewrite_reviewer")
+        thread = RhCommentThreadModel.objects.create(
+            content_object=self.post, created_by=reviewer, updated_by=reviewer
+        )
+        comment = RhCommentModel.objects.create(
+            comment_content_json=_quill("Review."),
+            thread=thread,
+            created_by=reviewer,
+            updated_by=reviewer,
+            comment_type=COMMUNITY_REVIEW,
+        )
+        KeyInsightCheck.objects.create(
+            item=decided,
+            comment=comment,
+            user=reviewer,
+            verdict="disagree",
+            note="The test is named in Methods.",
+        )
+        v2 = json.dumps(
+            {
+                "tldr": "One. Two.",
+                "strengths": [],
+                "weaknesses": [],
+                "rewrites": [
+                    {
+                        "id": decided.id,
+                        "label": "Reference test is named",
+                        "description": "Reviewers found it in Methods.",
+                        "state": "confirmed",
+                    },
+                    {"id": open_item.id, "label": "Should not change"},
+                ],
+            }
+        )
+        self._mock_llm(mock_bedrock, v2)
+
+        # Act
+        ProposalKeyInsightsService().run(self.review.id, force=True)
+
+        # Assert
+        decided.refresh_from_db()
+        open_item.refresh_from_db()
+        self.assertEqual(decided.label, "Reference test is named")
+        self.assertEqual(decided.description, "Reviewers found it in Methods.")
+        self.assertEqual(decided.state, KeyInsightItemState.NOT_CONFIRMED)
+        self.assertEqual(open_item.label, "Strong A")
+        self.assertEqual(open_item.state, KeyInsightItemState.IN_REVIEW)
+        user_prompt = mock_bedrock.return_value.invoke.call_args[0][1]
+        self.assertIn(f"id {decided.id}", user_prompt)
+        self.assertIn("The test is named in Methods.", user_prompt)
 
 
 class KeyInsightsUserPromptTests(TestCase):

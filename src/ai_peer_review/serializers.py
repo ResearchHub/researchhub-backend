@@ -27,6 +27,27 @@ class KeyInsightCheckSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+def _check_user(user) -> dict | None:
+    """Name and photo of the reviewer who gave a check, for quoted notes."""
+    if user is None:
+        return None
+    author = getattr(user, "author_profile", None)
+    photo = None
+    try:
+        if author is not None and author.profile_image and author.profile_image.name:
+            photo = author.profile_image.url
+    except Exception:
+        photo = None
+    first = (getattr(author, "first_name", None) or user.first_name or "").strip()
+    last = (getattr(author, "last_name", None) or user.last_name or "").strip()
+    return {
+        "id": user.id,
+        "author_id": getattr(author, "id", None),
+        "name": f"{first} {last}".strip(),
+        "profile_image": photo,
+    }
+
+
 class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
     checks = serializers.SerializerMethodField()
     suggested_outcome = serializers.SerializerMethodField()
@@ -39,6 +60,7 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
             "label",
             "description",
             "section",
+            "kind",
             "order",
             "state",
             "source",
@@ -59,6 +81,7 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
             {
                 "comment_id": c.comment_id,
                 "user_id": c.user_id,
+                "user": _check_user(c.user),
                 "verdict": c.verdict,
                 "note": c.note,
             }
@@ -87,6 +110,7 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
             "id",
             "status",
             "tldr",
+            "facts",
             "error_message",
             "llm_model",
             "processing_time",

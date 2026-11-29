@@ -44,7 +44,9 @@ class KeyInsightItemView(APIView):
             reviewer_question=data.get("reviewer_question"),
             reviewer_question_given="reviewer_question" in data,
         )
-        item = ProposalKeyInsightItem.objects.prefetch_related("checks").get(pk=item.pk)
+        item = ProposalKeyInsightItem.objects.prefetch_related(
+            "checks__user__author_profile"
+        ).get(pk=item.pk)
         return Response(ProposalKeyInsightItemSerializer(item).data)
 
 
