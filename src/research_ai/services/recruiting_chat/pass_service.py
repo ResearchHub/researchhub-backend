@@ -13,7 +13,8 @@
   cancelling, the card, invoices. A cancelled subscription runs to the end of
   the period already paid for.
 - **Granting by hand**: ``grant_manual`` adds ``MANUAL_PASS_DAYS`` from where
-  the account's current cover ends (``active_until``).
+  the account's current cover ends (``active_until``). ``grant_for_one_off`` does
+  the same for a checkout paid from before passes were subscriptions.
 - **Effect**: while a pass gives access the account resolves to the
   ``invited`` Research AI tier (``resolve_ai_tier``). Nothing runs when it
   lapses; resolution simply stops finding it.
@@ -53,6 +54,7 @@ PASS_PRICE_CENTS = PASS_PRICE_USD * 100
 PASS_INTERVAL = "month"
 PASS_PRODUCT_NAME = "ResearchHub Recruiting pass (monthly)"
 MANUAL_PASS_DAYS = 30
+ONE_OFF_PASS_DAYS = 30
 
 DEFAULT_RETURN_PATH = "/recruiting/search"
 _RETURN_PREFIX = "/recruiting/"
@@ -273,6 +275,35 @@ class RecruitingPassService:
         )
         if created:
             self._log_granted(recruiting_pass)
+        return recruiting_pass
+
+    def grant_for_one_off(self, payment: Payment) -> RecruitingPass | None:
+        """The pass a one-off ``payment`` bought, extending any cover there is.
+
+        Idempotent, as ``grant_for_invoice``. A deleted account gets none, and
+        the payment is reported for a refund.
+        """
+        with transaction.atomic():
+            users = get_user_model().objects.select_for_update()
+            user = users.filter(pk=payment.user_id).first()
+            existing = RecruitingPass.objects.filter(payment=payment).first()
+            if existing is not None:
+                return existing
+            if user is None:
+                logger.error(
+                    "Payment %s is for a pass of a deleted account and needs a refund",
+                    payment.id,
+                )
+                return None
+            starts_at = self.active_until(user) or self._now()
+            recruiting_pass = RecruitingPass.objects.create(
+                user=user,
+                starts_at=starts_at,
+                expires_at=starts_at + timedelta(days=ONE_OFF_PASS_DAYS),
+                source=RecruitingPass.Source.PURCHASE,
+                payment=payment,
+            )
+        self._log_granted(recruiting_pass)
         return recruiting_pass
 
     def grant_manual(self, user, *, days: int = MANUAL_PASS_DAYS) -> RecruitingPass:

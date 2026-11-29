@@ -8,6 +8,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from paper.related_models.paper_model import Paper
+from purchase.events import one_off_pass_paid
 from purchase.related_models.balance_model import Balance
 from purchase.related_models.constants.currency import RSC
 from purchase.related_models.funding_pool_model import FundingPool
@@ -213,6 +214,37 @@ class PaymentService:
             logger.info("Duplicate payment of Stripe invoice %s", invoice["id"])
         return payment, created
 
+    @transaction.atomic
+    def _record_one_off_pass(
+        self, checkout_session: stripe.checkout.Session, user_id: int
+    ) -> Payment:
+        """
+        Record a pass checkout from before passes were subscriptions, and tell it once.
+
+        ``one_off_pass_paid`` is sent inside this transaction, so a failing receiver
+        rolls the payment back for Stripe to retry.
+        """
+        external_payment_id = (
+            checkout_session["payment_intent"] or checkout_session["id"]
+        )
+        payment, created = self._get_or_create_payment(
+            external_payment_id=external_payment_id,
+            defaults={
+                "amount": checkout_session["amount_total"],
+                "currency": checkout_session["currency"].upper(),
+                "payment_processor": PaymentProcessor.STRIPE,
+                "purpose": PaymentPurpose.RECRUITING_PASS,
+                "user_id": user_id,
+                "object_id": user_id,
+                "content_type": ContentType.objects.get(app_label="user", model="user"),
+            },
+        )
+        if created:
+            one_off_pass_paid.send(sender=type(self), payment=payment)
+        else:
+            logger.info("Duplicate Stripe payment %s", external_payment_id)
+        return payment
+
     def insert_payment_from_checkout_session(
         self, checkout_session: stripe.checkout.Session
     ) -> Payment:
@@ -236,6 +268,9 @@ class PaymentService:
 
         if purpose == PaymentPurpose.RSC_PURCHASE:
             return self._process_rsc_purchase(checkout_session, int(user_id))
+
+        elif purpose == PaymentPurpose.RECRUITING_PASS:
+            return self._record_one_off_pass(checkout_session, int(user_id))
 
         elif purpose == PaymentPurpose.APC:
             # Handle APC

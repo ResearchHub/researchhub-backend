@@ -4,12 +4,14 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.test import APITestCase
 
 from purchase.related_models.payment_model import Payment, PaymentPurpose
 from purchase.related_models.subscription_model import Subscription
+from purchase.services.payment_service import PaymentService
 from purchase.services.subscription_service import (
     AlreadySubscribedError,
     NoStripeCustomerError,
@@ -21,6 +23,7 @@ from research_ai.models.recruiting import RENEWAL_GRACE
 from research_ai.services.recruiting_chat.pass_service import (
     DEFAULT_RETURN_PATH,
     MANUAL_PASS_DAYS,
+    ONE_OFF_PASS_DAYS,
     RecruitingAlreadySubscribedError,
     RecruitingCheckoutError,
     RecruitingNoBillingError,
@@ -651,3 +654,119 @@ class RecruitingPassInvoiceTests(TestCase):
         # Assert
         self.assertFalse(Payment.objects.exists())
         self.assertFalse(RecruitingPass.objects.exists())
+
+
+class OneOffPassTests(TestCase):
+    """A checkout opened before passes were subscriptions, and paid since."""
+
+    def setUp(self):
+        self.user = _user("buyer")
+
+    def _complete(self, payment_intent="pi_1"):
+        session = {
+            "id": f"cs_{payment_intent}",
+            "mode": "payment",
+            "amount_total": 5000,
+            "currency": "usd",
+            "payment_intent": payment_intent,
+            "metadata": {
+                "user_id": str(self.user.id),
+                "purpose": "RECRUITING_PASS",
+            },
+        }
+        event = {"type": "checkout.session.completed", "data": {"object": session}}
+        with patch("stripe.Webhook.construct_event", return_value=event):
+            return self.client.post(
+                reverse("stripe_webhook"), data="{}", content_type="application/json"
+            )
+
+    def test_is_recorded_and_granted_once(self):
+        # Act
+        responses = [self._complete(), self._complete()]
+
+        # Assert
+        self.assertEqual([response.status_code for response in responses], [200, 200])
+        payment = Payment.objects.get()
+        self.assertEqual(payment.external_payment_id, "pi_1")
+        self.assertEqual((payment.amount, payment.currency), (5000, "USD"))
+        self.assertEqual(payment.purpose, PaymentPurpose.RECRUITING_PASS)
+        self.assertEqual(payment.user, self.user)
+        granted = RecruitingPass.objects.get()
+        self.assertEqual(granted.payment, payment)
+        self.assertIsNone(granted.subscription)
+        self.assertEqual(granted.source, RecruitingPass.Source.PURCHASE)
+        self.assertEqual(
+            granted.expires_at - granted.starts_at, timedelta(days=ONE_OFF_PASS_DAYS)
+        )
+        self.assertTrue(RecruitingPassService().is_extended(self.user))
+
+    def test_a_repeated_event_is_told_once(self):
+        # Arrange
+        told = patch.object(RecruitingPassService, "grant_for_one_off")
+
+        # Act
+        with told as grant:
+            self._complete()
+            self._complete()
+
+        # Assert
+        grant.assert_called_once_with(Payment.objects.get())
+
+    def test_starts_where_the_current_cover_ends(self):
+        # Arrange
+        current = _pass(self.user, starts=timedelta(days=-1), expires=timedelta(days=9))
+
+        # Act
+        self._complete()
+
+        # Assert
+        granted = RecruitingPass.objects.latest("id")
+        self.assertEqual(granted.starts_at, current.expires_at)
+
+    def test_granting_again_returns_the_same_pass(self):
+        # Arrange
+        self._complete()
+
+        # Act
+        again = RecruitingPassService().grant_for_one_off(Payment.objects.get())
+
+        # Assert
+        self.assertEqual(again, RecruitingPass.objects.get())
+
+    def test_a_failed_grant_rolls_the_payment_back_for_stripe_to_retry(self):
+        # Arrange
+        failing = patch.object(
+            RecruitingPassService, "grant_for_one_off", side_effect=RuntimeError("db")
+        )
+
+        # Act
+        with failing:
+            response = self._complete()
+
+        # Assert
+        self.assertEqual(response.status_code, 500)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_a_deleted_accounts_payment_is_kept_and_reported(self):
+        # Arrange
+        get_user_model().all_objects.filter(pk=self.user.pk).update(
+            is_removed=True, is_active=False
+        )
+
+        # Act
+        with self.assertLogs(
+            "research_ai.services.recruiting_chat.pass_service", "ERROR"
+        ):
+            response = self._complete()
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertFalse(RecruitingPass.objects.exists())
+
+    def test_a_new_one_off_checkout_cannot_be_created(self):
+        # Act / Assert
+        with self.assertRaises(ValueError):
+            PaymentService().create_checkout_session(
+                user_id=self.user.id, purpose=PaymentPurpose.RECRUITING_PASS, amount=1
+            )

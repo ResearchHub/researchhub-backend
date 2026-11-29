@@ -7,7 +7,7 @@ from django.dispatch import receiver
 from django.utils.dateparse import parse_datetime
 from django_ses.signals import bounce_received, complaint_received, open_received
 
-from purchase.events import subscription_invoice_paid
+from purchase.events import one_off_pass_paid, subscription_invoice_paid
 from purchase.related_models.payment_model import PaymentPurpose
 from research_ai.models import GeneratedEmail
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
@@ -54,6 +54,15 @@ def grant_recruiting_pass(
     RecruitingPassService().grant_for_invoice(
         payment, subscription, period_start, period_end
     )
+
+
+@receiver(one_off_pass_paid, dispatch_uid="research_ai_grant_one_off_pass")
+def grant_one_off_pass(sender: object, payment, **kwargs) -> None:
+    """Grant the pass of a checkout from before passes were subscriptions.
+
+    Runs inside the transaction recording the payment, like the receiver above.
+    """
+    RecruitingPassService().grant_for_one_off(payment)
 
 
 @receiver(comment_submitted, dispatch_uid="research_ai_enqueue_comment_screening")
