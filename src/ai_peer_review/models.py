@@ -372,7 +372,12 @@ class KeyInsightCheck(DefaultModel):
         related_name="key_insight_checks",
     )
     verdict = models.CharField(max_length=16, choices=KeyInsightVerdict.choices)
+    # The reviewer's full answer below the requested point in the review, one or
+    # more paragraphs.
     note = models.TextField(blank=True, default="")
+    # One or two AI-written sentences on the answer, written after the review
+    # is awarded; null until then.
+    summary = models.TextField(null=True, blank=True)
 
     class Meta:
         db_table = "ai_peer_review_key_insight_check"

@@ -2,6 +2,9 @@ import logging
 
 from ai_peer_review.models import ProposalReview, Status
 from ai_peer_review.services.auto_run_guards import AutoRunGuardsService
+from ai_peer_review.services.key_insight_check_summary_service import (
+    KeyInsightCheckSummaryService,
+)
 from ai_peer_review.services.proposal_key_insights_service import (
     ProposalKeyInsightsService,
 )
@@ -167,4 +170,15 @@ def guarded_run_proposal_key_insights(review_id: int, force: bool = False) -> No
     except Exception:
         logger.exception(
             "guarded_run_proposal_key_insights failed review=%s", review_id
+        )
+
+
+@app.task
+def summarize_awarded_key_insight_checks(bounty_id: int) -> None:
+    """After an award, write the AI summary of each awarded answer."""
+    try:
+        KeyInsightCheckSummaryService().summarize_for_bounty(bounty_id)
+    except Exception:
+        logger.exception(
+            "summarize_awarded_key_insight_checks failed bounty=%s", bounty_id
         )

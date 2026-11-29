@@ -23,7 +23,15 @@ from ai_peer_review.services.report_access import is_editor_or_moderator
 class KeyInsightCheckSerializer(serializers.ModelSerializer):
     class Meta:
         model = KeyInsightCheck
-        fields = ["id", "item_id", "comment_id", "user_id", "verdict", "note"]
+        fields = [
+            "id",
+            "item_id",
+            "comment_id",
+            "user_id",
+            "verdict",
+            "note",
+            "summary",
+        ]
         read_only_fields = fields
 
 
@@ -83,6 +91,7 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
                 "user": _check_user(c.user),
                 "verdict": c.verdict,
                 "note": c.note,
+                "summary": c.summary,
             }
             for c in obj.checks.all()
         ]
