@@ -38,9 +38,6 @@ from research_ai.services.recruiting_chat.contact_tools import (
     RecruitingContactToolset,
 )
 from research_ai.services.recruiting_chat.filter_tools import RecruitingFilterToolset
-from research_ai.services.recruiting_chat.limits import (
-    RECRUITING_WORKFLOW as RECRUITING_WORKFLOW,  # re-exported
-)
 from research_ai.services.recruiting_chat.list_service import RecruitingListService
 from research_ai.services.recruiting_chat.list_tools import RecruitingListToolset
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService

@@ -43,15 +43,13 @@ from research_ai.services.recruiting_chat.filters import (
     changed_line,
     validate_filters,
 )
+from research_ai.services.recruiting_chat.limits import RECRUITING_WORKFLOW
 from research_ai.services.recruiting_chat.list_service import (
     LIST_UPDATED,
     RecruitingListService,
 )
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
-from research_ai.services.recruiting_chat.workflow import (
-    RECRUITING_WORKFLOW,
-    RecruitingWorkflow,
-)
+from research_ai.services.recruiting_chat.workflow import RecruitingWorkflow
 from research_ai.services.usage_budget import UsageLimitExceededError
 
 WORKFLOW = RECRUITING_WORKFLOW

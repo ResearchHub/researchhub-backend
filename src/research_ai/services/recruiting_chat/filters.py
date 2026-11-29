@@ -423,12 +423,14 @@ class FilterCheck:
 
     # -- what OpenAlex can narrow at the source ------------------------------
     #
-    # Only filters that cannot lose a person who passes narrow the works
-    # searches: a work with any author in the countries, sectors or "only at"
-    # institutions. "Not from" does not (a paper with one co-author at the
-    # excluded organisation still credits the others), nor does "last
-    # published" (any paper at all counts, not only a matching one); both
-    # are tested per person.
+    # Location, sector and "only at" narrow the works searches to papers with
+    # an author at such an institution when the paper was written. That keeps
+    # the search on the people the filters ask for, at one known cost: someone
+    # who passes on their current position but wrote every matching paper
+    # somewhere else is not found. "Not from" does not narrow (a paper with
+    # one co-author at the excluded organisation still credits the others),
+    # nor does "last published" (any paper at all counts, not only a matching
+    # one); both are tested per person.
 
     def min_year(self) -> int | None:
         """Earliest year a paper counts as "last published" in, or ``None``."""
@@ -489,23 +491,36 @@ class FilterCheck:
         return self.failing_key(person_values(author))
 
     def failing_key(self, values: dict) -> str | None:
-        """The first filter ``person_values``-shaped ``values`` fail, or ``None``."""
+        """The first filter ``person_values``-shaped ``values`` fail, or ``None``.
+
+        For someone with several current institutions the key is the first
+        filter that no institution passing the earlier ones satisfies.
+        """
         filters = self.filters
         institutions = [
             i for i in values.get("current_institutions") or [] if isinstance(i, dict)
         ]
-        if filters.countries and not any(
-            i.get("country") in filters.countries for i in institutions
-        ):
-            return COUNTRIES_KEY
-        if filters.sectors and not any(
-            sector_of(i.get("type")) in filters.sectors for i in institutions
-        ):
-            return SECTORS_KEY
-        lineages = [set(i.get("lineage") or ()) for i in institutions]
+        # Location, sector and "only at" describe one position, so one and the
+        # same current institution has to satisfy all of those that are set:
+        # each narrows the institutions the next is tested on.
+        matching = institutions
+        if filters.countries:
+            matching = [i for i in matching if i.get("country") in filters.countries]
+            if not matching:
+                return COUNTRIES_KEY
+        if filters.sectors:
+            matching = [
+                i for i in matching if sector_of(i.get("type")) in filters.sectors
+            ]
+            if not matching:
+                return SECTORS_KEY
         include = {i for i, _n in filters.institutions_include}
-        if include and not any(lineage & include for lineage in lineages):
-            return INCLUDE_KEY
+        if include:
+            matching = [i for i in matching if set(i.get("lineage") or ()) & include]
+            if not matching:
+                return INCLUDE_KEY
+        # "Not from" is about the person: any current institution in it fails.
+        lineages = [set(i.get("lineage") or ()) for i in institutions]
         exclude = {i for i, _n in filters.institutions_exclude}
         if exclude and (not lineages or any(lineage & exclude for lineage in lineages)):
             return EXCLUDE_KEY

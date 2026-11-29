@@ -122,7 +122,7 @@ class ValidationTests(TestCase):
         for name, codes in REGIONS.items():
             with self.subTest(region=name):
                 self.assertTrue(codes)
-                self.assertTrue(set(codes) <= set(COUNTRIES))
+                self.assertLessEqual(set(codes), set(COUNTRIES))
         self.assertIn("GB", REGIONS["europe"])
         self.assertNotIn("TR", REGIONS["europe"])
 
@@ -257,6 +257,29 @@ class FilterCheckTests(TestCase):
         # Act / Assert
         self.assertIsNone(_passes(author, sectors=("industry",)))
         self.assertEqual(_passes(author, sectors=("other",)), "sectors")
+
+    def test_combined_filters_need_one_institution_that_passes_them_all(self):
+        # Arrange: a French university and a US company, both current.
+        split = _author(
+            _institution("I1", country="FR"),
+            _institution("I2", country="US", kind="company"),
+        )
+        joint = _author(
+            _institution("I1", country="FR"),
+            _institution("I2", country="FR", kind="company"),
+        )
+        both = {"countries": ("FR",), "sectors": ("industry",)}
+
+        # Act / Assert: no single position of `split` is in France and industry.
+        self.assertEqual(_passes(split, **both), "sectors")
+        self.assertIsNone(_passes(joint, **both))
+        self.assertEqual(
+            _passes(split, countries=("FR",), institutions_include=(("I2", "Corp"),)),
+            "institutions_include",
+        )
+        self.assertIsNone(
+            _passes(split, countries=("US",), institutions_include=(("I2", "Corp"),))
+        )
 
     def test_institutions_include_subsidiaries(self):
         # Arrange: I1 is part of I9.
