@@ -64,10 +64,8 @@ def default_chat_workflow(name: str) -> ChatWorkflow | None:
     """The registered workflow called ``name``; ``None`` for the engine's own."""
     # Imported here: the recruiting workflow builds on modules that import the
     # engine, so a top-level import would be a cycle.
-    from research_ai.services.recruiting_chat.workflow import (
-        RECRUITING_WORKFLOW,
-        RecruitingWorkflow,
-    )
+    from research_ai.services.recruiting_chat.limits import RECRUITING_WORKFLOW
+    from research_ai.services.recruiting_chat.workflow import RecruitingWorkflow
 
     if name == RECRUITING_WORKFLOW:
         return RecruitingWorkflow()

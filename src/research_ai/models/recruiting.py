@@ -40,7 +40,12 @@ class RecruitingCandidate(DefaultModel):
 
 
 class RecruitingList(DefaultModel):
-    """The one ranked list of researchers a recruiting chat builds."""
+    """The one ranked list of researchers a recruiting chat builds.
+
+    It also holds the search's one set of filters (see
+    ``services.recruiting_chat.filters``), which the server enforces on every
+    person found and listed.
+    """
 
     conversation = models.OneToOneField(
         AgentConversation,
@@ -50,6 +55,27 @@ class RecruitingList(DefaultModel):
     version = models.PositiveIntegerField(
         default=0,
         db_comment="Bumped on every change, so a client can tell it must refetch.",
+    )
+    filters = models.JSONField(
+        default=dict,
+        blank=True,
+        db_comment="The search's filters, as the API shows them; empty means none.",
+    )
+    full_access_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "When an extended account first viewed the list or ran a turn on "
+            "it; from then on its owner sees it whole, pass or not."
+        ),
+    )
+    filters_from_brief = models.JSONField(
+        default=list,
+        blank=True,
+        db_comment=(
+            "Filter keys whose value the agent set from the recruiter's "
+            "messages and the recruiter has not changed since."
+        ),
     )
 
     class Meta:
@@ -89,6 +115,24 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
         default=list,
         db_comment="Every matched work, strongest first; the first three are shown.",
     )
+    # What the filters read, from the OpenAlex author record (see
+    # ``filters.person_values``); empty or null when OpenAlex had no value.
+    current_institutions = models.JSONField(
+        default=list,
+        blank=True,
+        db_comment="Last known institutions: id, type, country and lineage of each.",
+    )
+    sector = models.CharField(
+        max_length=16,
+        blank=True,
+        db_comment="academia, industry or other, from the first current institution.",
+    )
+    first_paper_year = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        db_comment="First year with a paper, ignoring strays ten or more years early.",
+    )
+    last_paper_year = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class EmailStatus(models.TextChoices):
         NONE = "none", "Not looked up"

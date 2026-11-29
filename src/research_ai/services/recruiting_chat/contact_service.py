@@ -158,7 +158,7 @@ class RecruitingContactService:
                 logger.exception("could not queue email lookup for entry %s", entry.id)
                 self._store(conversation, {entry.openalex_id: ContactResult(NOT_FOUND)})
                 entry.refresh_from_db()
-        return self.lists.person(entry)
+        return self.lists.person(entry, self.lists.filters(conversation))
 
     def run_lookup(self, entry_id: int) -> str | None:
         """The worker task's body: look one person up and store the result."""

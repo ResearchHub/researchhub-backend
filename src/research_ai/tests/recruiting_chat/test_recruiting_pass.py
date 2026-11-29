@@ -331,6 +331,11 @@ class RecruitingPassApiTests(APITestCase):
                         "pass_expires_at": expires,
                         "pass_price_usd": 50,
                         "pass_days": 30,
+                        "free_searches": 2,
+                        "free_searches_left": None if extended else 2,
+                        "can_start_search": True,
+                        "free_visible_people": 5,
+                        "free_followups": 3,
                     },
                 )
 
