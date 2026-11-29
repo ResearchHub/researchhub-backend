@@ -11,6 +11,15 @@ Who may be on it is the server's rule, not the model's:
   reason; anything else it sends is ignored.
 - A person the user removed by hand stays removed: the row is soft-deleted
   and the agent's attempts to add them back are refused with a note.
+- The search's filters (``filters``) hold for everyone: a person who fails
+  them is not kept as a candidate and cannot be listed, and changing them
+  drops whoever now fails from the list (``replace_filters``,
+  ``apply_brief_filters``). Those rows are deleted, not removed by hand, so a
+  person can return when a filter is lifted.
+
+Reads that reach the browser take ``limit``: how many people from the top the
+viewer may see (``None`` for all; see ``access_service``). Everyone below it
+is left out as if not on the list, and counts are of the visible people.
 
 Every change bumps ``RecruitingList.version`` so a client knows to refetch,
 including an email lookup starting or finishing (``begin_email_lookups``,
@@ -33,10 +42,20 @@ from research_ai.models import (
     RecruitingList,
     RecruitingListEntry,
 )
+from research_ai.services.recruiting_chat.filters import (
+    FILTER_KEYS,
+    KEY_NAMES,
+    FilterCheck,
+    SearchFilters,
+    describe,
+    experience_years,
+    person_values,
+    shown_position,
+)
+from utils.openalex import normalize_openalex_id
 
 if TYPE_CHECKING:
     from research_ai.services.recruiting_chat.contact_lookup import ContactResult
-from utils.openalex import normalize_openalex_id
 
 DEFAULT_LIST_PEOPLE = 25
 MAX_LIST_PEOPLE = 100
@@ -68,6 +87,9 @@ CSV_HEADER = [
     "h-index",
     "Works",
     "Citations",
+    "Sector",
+    "First paper year",
+    "Years since first paper",
     *(
         column
         for number in range(1, KEY_PAPERS + 1)
@@ -122,8 +144,13 @@ def _paper(work: dict) -> dict:
 
 
 def _candidate_record(person: dict) -> dict:
-    """What a list row is filled from, from one ``find_people`` person."""
+    """What a list row is filled from, from one ``find_people`` person.
+
+    With the filters' values (``person_values``) read from the author record
+    ``find_people`` passed along, when it had one.
+    """
     return {
+        **person_values(person.get("openalex_author")),
         "name": _line(person.get("name"), 255),
         "institution": _line(person.get("institution"), 255),
         "country": _line(person.get("country"), 8),
@@ -179,6 +206,37 @@ def _fit_read(result: dict) -> dict:
     return result
 
 
+def _position(entry: RecruitingListEntry, filters: SearchFilters | None) -> dict:
+    """The institution, country and sector shown for a row (``shown_position``)."""
+    return shown_position(
+        entry_values(entry),
+        filters,
+        institution=entry.institution,
+        country=entry.country,
+    )
+
+
+def _plus_one(limit: int | None) -> int | None:
+    """One past ``limit``, to tell whether anyone is below it."""
+    return None if limit is None else limit + 1
+
+
+def entry_values(entry: RecruitingListEntry) -> dict:
+    """A list row's values in ``person_values``' shape."""
+    return {
+        "current_institutions": entry.current_institutions or [],
+        "sector": entry.sector or None,
+        "first_paper_year": entry.first_paper_year,
+        "last_paper_year": entry.last_paper_year,
+    }
+
+
+def _from_brief(keys: object, filters: SearchFilters) -> list[str]:
+    """``keys`` that are filter keys with a value, in filter order."""
+    keys = set(keys) if isinstance(keys, list) else set()
+    return [key for key in FILTER_KEYS if key in keys and filters.is_set(key)]
+
+
 class RecruitingListService:
     """Reads and changes recruiting lists; every write takes the list's lock."""
 
@@ -187,12 +245,18 @@ class RecruitingListService:
     def record_candidates(
         self, conversation: AgentConversation, people: list[dict]
     ) -> None:
-        """Keep the people one ``find_people`` call returned in this chat."""
+        """Keep the people one ``find_people`` call returned in this chat.
+
+        People who fail the search's filters are not kept.
+        """
+        check = self.filter_check(conversation)
         records = {}
         for person in people:
             openalex_id = author_id(person.get("openalex_id"))
             if openalex_id:
-                records.setdefault(openalex_id, _candidate_record(person))
+                record = _candidate_record(person)
+                if check is None or check.passes(record):
+                    records.setdefault(openalex_id, record)
         if not records:
             return
         RecruitingCandidate.objects.bulk_create(
@@ -217,7 +281,8 @@ class RecruitingListService:
         one, and must have been returned by ``find_people`` in this chat.
         People on the list but not in ``people`` are dropped. What is refused
         is reported in ``notes``. When everything given is refused, the list
-        is left as it was rather than emptied.
+        is left as it was rather than emptied. Nobody who fails the search's
+        filters can be listed.
         """
         if not isinstance(people, list):
             return {"error": "people must be a list of {openalex_id, reason}"}
@@ -246,11 +311,18 @@ class RecruitingListService:
                     conversation=conversation, openalex_id__in=newcomers
                 ).values_list("openalex_id", "record")
             )
+            check = self._check(recruiting_list)
             accepted = []
             for openalex_id, reason in requested:
+                failed = self._failing(check, current, candidates, openalex_id)
                 if openalex_id in removed:
                     notes.append(
                         f"{openalex_id} was removed by the user and stays off the list."
+                    )
+                elif failed is not None:
+                    notes.append(
+                        f"{openalex_id} does not pass the search's filters "
+                        f"({KEY_NAMES[failed]}), so it was left off."
                     )
                 elif openalex_id in current:
                     accepted.append((openalex_id, reason))
@@ -278,6 +350,17 @@ class RecruitingListService:
         return self._change_result(
             recruiting_list, entries, changed, added, dropped, notes
         )
+
+    @staticmethod
+    def _failing(check, current, candidates, openalex_id) -> str | None:
+        """The filter a person would fail on the list, or ``None``."""
+        if check is None:
+            return None
+        if openalex_id in current:
+            return check.failing_key(entry_values(current[openalex_id]))
+        if openalex_id in candidates:
+            return check.failing_key(candidates[openalex_id])
+        return None
 
     @staticmethod
     def _requested(people: list, notes: list[str]) -> list[tuple[str, str | None]]:
@@ -351,6 +434,10 @@ class RecruitingListService:
             works_count=record.get("works_count"),
             cited_by_count=record.get("cited_by_count"),
             works=record.get("works") or [],
+            current_institutions=record.get("current_institutions") or [],
+            sector=record.get("sector") or "",
+            first_paper_year=record.get("first_paper_year"),
+            last_paper_year=record.get("last_paper_year"),
         )
 
     @staticmethod
@@ -381,9 +468,17 @@ class RecruitingListService:
     # -- the user's writes -------------------------------------------------
 
     def remove_person(
-        self, conversation: AgentConversation, openalex_id: str
+        self,
+        conversation: AgentConversation,
+        openalex_id: str,
+        *,
+        limit: int | None = None,
     ) -> dict | None:
-        """Take a person off the list for good; ``None`` if not on it."""
+        """Take a person off the list for good; ``None`` if not on it.
+
+        With ``limit``, only the top ``limit`` people can be removed; anyone
+        below is ``None`` too. Returns the unlimited summary.
+        """
         openalex_id = author_id(openalex_id)
         if not openalex_id:
             return None
@@ -398,6 +493,12 @@ class RecruitingListService:
             entry = recruiting_list.entries.filter(openalex_id=openalex_id).first()
             if entry is None:
                 return None
+            if limit is not None:
+                visible = recruiting_list.entries.order_by("rank", "id").values_list(
+                    "openalex_id", flat=True
+                )[:limit]
+                if openalex_id not in set(visible):
+                    return None
             entry.rank = None
             entry.is_removed = True
             entry.is_public = False
@@ -418,6 +519,111 @@ class RecruitingListService:
             recruiting_list.version += 1
             recruiting_list.save(update_fields=["version", "updated_date"])
         return self.summary(conversation)
+
+    # -- filters ---------------------------------------------------------------
+
+    def filters(self, conversation: AgentConversation) -> SearchFilters:
+        """The search's filters; none set when it has no list yet."""
+        recruiting_list = self._list(conversation)
+        if recruiting_list is None:
+            return SearchFilters()
+        return SearchFilters.from_stored(recruiting_list.filters)
+
+    def filter_check(self, conversation: AgentConversation) -> FilterCheck | None:
+        """The search's filters as a check, or ``None`` when none is set."""
+        return self._check(self._list(conversation))
+
+    def filters_state(self, conversation: AgentConversation) -> dict:
+        """``filters`` and ``filters_from_brief`` as the API returns them."""
+        recruiting_list = self._list(conversation)
+        filters = (
+            SearchFilters.from_stored(recruiting_list.filters)
+            if recruiting_list is not None
+            else SearchFilters()
+        )
+        return {
+            "filters": filters.as_dict(),
+            "filters_from_brief": _from_brief(
+                recruiting_list.filters_from_brief if recruiting_list else [],
+                filters,
+            ),
+        }
+
+    def replace_filters(
+        self, conversation: AgentConversation, filters: SearchFilters
+    ) -> dict:
+        """Save the recruiter's ``filters`` in place of the search's old ones.
+
+        Keys the agent set from the brief stay marked as such only while
+        their value is unchanged. Whoever now fails is dropped from the list.
+        """
+
+        def from_brief(old: SearchFilters, marked: list[str]) -> list[str]:
+            return [key for key in marked if getattr(old, key) == getattr(filters, key)]
+
+        return self._save_filters(conversation, lambda old: filters, from_brief)
+
+    def apply_brief_filters(
+        self, conversation: AgentConversation, values: dict
+    ) -> dict:
+        """Set the filter keys in ``values`` as the agent read them from the
+        recruiter's messages, keeping the other keys; marks them from the
+        brief. Whoever now fails is dropped from the list.
+        """
+
+        def from_brief(old: SearchFilters, marked: list[str]) -> list[str]:
+            return [*marked, *values]
+
+        return self._save_filters(
+            conversation, lambda old: old.replace(**values), from_brief
+        )
+
+    def _save_filters(self, conversation, build, from_brief) -> dict:
+        with transaction.atomic():
+            recruiting_list = self._locked_list(conversation)
+            old = SearchFilters.from_stored(recruiting_list.filters)
+            new = build(old)
+            marked = _from_brief(
+                from_brief(old, list(recruiting_list.filters_from_brief or [])), new
+            )
+            recruiting_list.filters = new.as_dict()
+            recruiting_list.filters_from_brief = marked
+            dropped = self._drop_failing(recruiting_list, FilterCheck(new))
+            # Bumped even when nobody dropped: the filters are part of what a
+            # client shows beside the list.
+            recruiting_list.version += 1
+            recruiting_list.save(
+                update_fields=[
+                    "filters",
+                    "filters_from_brief",
+                    "version",
+                    "updated_date",
+                ]
+            )
+        return {
+            "filters": new.as_dict(),
+            "filters_from_brief": marked,
+            "summary": describe(new),
+            "dropped": dropped,
+            "changed": new != old,
+        }
+
+    @staticmethod
+    def _drop_failing(recruiting_list: RecruitingList, check: FilterCheck) -> list:
+        """Delete the rows that fail ``check`` and close up the ranks."""
+        entries = list(recruiting_list.entries.order_by("rank", "id"))
+        dropped = [e.openalex_id for e in entries if not check.passes(entry_values(e))]
+        if not dropped:
+            return []
+        # A real delete: not removed by hand, so they can come back.
+        RecruitingListEntry.all_objects.filter(
+            recruiting_list=recruiting_list, openalex_id__in=dropped
+        ).delete()
+        remaining = [e for e in entries if e.openalex_id not in dropped]
+        for rank, entry in enumerate(remaining, start=1):
+            entry.rank = rank
+        RecruitingListEntry.objects.bulk_update(remaining, ["rank"])
+        return dropped
 
     # -- email lookups -------------------------------------------------------
 
@@ -544,22 +750,43 @@ class RecruitingListService:
 
     # -- reads ---------------------------------------------------------------
 
-    def summary(self, conversation: AgentConversation) -> dict:
-        """Enough for a client to tell the list changed since it last looked."""
+    def summary(
+        self, conversation: AgentConversation, *, limit: int | None = None
+    ) -> dict:
+        """Enough for a client to tell the list changed since it last looked.
+
+        ``count`` is of the people the viewer may see (``limit``).
+        """
         recruiting_list = self._list(conversation)
         if recruiting_list is None:
             return {"version": 0, "updated_date": None, "count": 0}
+        count = recruiting_list.entries.count()
         return {
             "version": recruiting_list.version,
             "updated_date": recruiting_list.updated_date,
-            "count": recruiting_list.entries.count(),
+            "count": count if limit is None else min(count, limit),
         }
 
     def read(self, conversation: AgentConversation) -> dict:
         """The list as the agent reads it, with the ids the user removed."""
         recruiting_list = self._list(conversation)
+        filters = (
+            SearchFilters.from_stored(recruiting_list.filters)
+            if recruiting_list is not None
+            else SearchFilters()
+        )
+        filters_view = {
+            "filters": filters.as_dict(),
+            "filters_summary": describe(filters),
+        }
         if recruiting_list is None:
-            return {"version": 0, "count": 0, "people": [], "removed_by_user": []}
+            return {
+                "version": 0,
+                "count": 0,
+                **filters_view,
+                "people": [],
+                "removed_by_user": [],
+            }
         entries = list(recruiting_list.entries.order_by("rank", "id"))
         removed = list(
             RecruitingListEntry.all_objects.filter(
@@ -571,17 +798,18 @@ class RecruitingListService:
         result = {
             "version": recruiting_list.version,
             "count": len(entries),
+            **filters_view,
             "people": [
                 {
                     "rank": entry.rank,
                     "openalex_id": entry.openalex_id,
                     "name": entry.name,
-                    "institution": entry.institution,
-                    "country": entry.country,
+                    **_position(entry, filters),
                     "reason": entry.reason,
                     "h_index": entry.h_index,
                     "works_count": entry.works_count,
                     "cited_by_count": entry.cited_by_count,
+                    "experience_years": experience_years(entry.first_paper_year),
                     "email": entry.email,
                     "email_status": entry.email_status,
                     "key_papers": [
@@ -603,19 +831,37 @@ class RecruitingListService:
             ]
         return _fit_read(result)
 
-    def representation(self, conversation: AgentConversation) -> dict:
-        """The list as the API returns it."""
+    def representation(
+        self, conversation: AgentConversation, *, limit: int | None = None
+    ) -> dict:
+        """The list as the API returns it, cut to the top ``limit`` people.
+
+        ``full_access`` says nothing was cut; ``more_people`` that the list
+        holds people below the cut (a flag only, never how many).
+        """
         recruiting_list = self._list(conversation)
-        summary = self.summary(conversation)
+        summary = {
+            **self.summary(conversation, limit=limit),
+            **self.filters_state(conversation),
+            "full_access": limit is None,
+        }
         if recruiting_list is None:
-            return {**summary, "people": [], "removed": []}
-        entries = recruiting_list.entries.order_by("rank", "id")
+            return {**summary, "more_people": False, "people": [], "removed": []}
+        entries = list(
+            recruiting_list.entries.order_by("rank", "id")[: _plus_one(limit)]
+        )
+        more_people = limit is not None and len(entries) > limit
+        entries = entries[:limit]
         removed = RecruitingListEntry.all_objects.filter(
             recruiting_list=recruiting_list, is_removed=True
         ).order_by("-is_removed_date", "-id")
         return {
             **summary,
-            "people": [self.person(entry) for entry in entries],
+            "more_people": more_people,
+            "people": [
+                self.person(entry, SearchFilters.from_stored(recruiting_list.filters))
+                for entry in entries
+            ],
             "removed": [
                 {
                     "openalex_id": entry.openalex_id,
@@ -627,14 +873,16 @@ class RecruitingListService:
         }
 
     @staticmethod
-    def person(entry: RecruitingListEntry) -> dict:
-        """One person as the API returns them."""
+    def person(
+        entry: RecruitingListEntry, filters: SearchFilters | None = None
+    ) -> dict:
+        """One person as the API returns them; ``filters`` pick the
+        institution, country and sector shown (``shown_position``)."""
         return {
             "rank": entry.rank,
             "openalex_id": entry.openalex_id,
             "name": entry.name,
-            "institution": entry.institution,
-            "country": entry.country,
+            **_position(entry, filters),
             "reason": entry.reason,
             "orcid": entry.orcid,
             "orcid_url": orcid_url(entry.orcid),
@@ -645,6 +893,8 @@ class RecruitingListService:
             "h_index": entry.h_index,
             "works_count": entry.works_count,
             "cited_by_count": entry.cited_by_count,
+            "first_paper_year": entry.first_paper_year,
+            "experience_years": experience_years(entry.first_paper_year),
             "key_papers": [
                 {
                     "title": work.get("title", ""),
@@ -657,18 +907,27 @@ class RecruitingListService:
             "matched_papers_count": len(entry.works),
         }
 
-    def export_csv(self, conversation: AgentConversation) -> str:
-        """The list as CSV, best fit first; people the user removed are left out."""
+    def export_csv(
+        self, conversation: AgentConversation, *, limit: int | None = None
+    ) -> str:
+        """The list as CSV, best fit first, the top ``limit`` people only;
+        people the user removed are left out."""
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(CSV_HEADER)
         recruiting_list = self._list(conversation)
         entries = (
-            recruiting_list.entries.order_by("rank", "id")
+            recruiting_list.entries.order_by("rank", "id")[:limit]
             if recruiting_list is not None
             else []
         )
+        filters = (
+            SearchFilters.from_stored(recruiting_list.filters)
+            if recruiting_list is not None
+            else None
+        )
         for entry in entries:
+            position = _position(entry, filters)
             papers = []
             for index in range(KEY_PAPERS):
                 work = entry.works[index] if index < len(entry.works) else {}
@@ -679,8 +938,8 @@ class RecruitingListService:
                     for value in (
                         entry.rank,
                         entry.name,
-                        entry.institution,
-                        entry.country,
+                        position["institution"],
+                        position["country"],
                         entry.reason,
                         entry.orcid,
                         entry.email,
@@ -689,6 +948,9 @@ class RecruitingListService:
                         entry.h_index,
                         entry.works_count,
                         entry.cited_by_count,
+                        position["sector"],
+                        entry.first_paper_year,
+                        experience_years(entry.first_paper_year),
                         *papers,
                     )
                 ]
@@ -700,6 +962,13 @@ class RecruitingListService:
     @staticmethod
     def _list(conversation: AgentConversation) -> RecruitingList | None:
         return RecruitingList.objects.filter(conversation=conversation).first()
+
+    @staticmethod
+    def _check(recruiting_list: RecruitingList | None) -> FilterCheck | None:
+        if recruiting_list is None:
+            return None
+        filters = SearchFilters.from_stored(recruiting_list.filters)
+        return None if filters.is_empty else FilterCheck(filters)
 
     @staticmethod
     def _locked_list(conversation: AgentConversation) -> RecruitingList:

@@ -11,6 +11,9 @@ also needs an extended account (``RecruitingPassPermission``). ``access/`` and
 report the account's ``plan``.
 ``pass/checkout/`` starts subscribing to the ResearchHub Recruiting pass, and
 ``pass/portal/`` opens the billing page where it is managed and cancelled.
+``chats/<id>/filters/`` replaces a search's filters (extended accounts only;
+the agent may set them for anyone), and ``institutions/?q=`` finds
+institutions for the institution filters.
 """
 
 from django.http import Http404, HttpResponse
@@ -29,10 +32,19 @@ from research_ai.serializers import (
     RecruitingAccessSerializer,
 )
 from research_ai.services.agent_persistence import AgentConversationBusyError
+from research_ai.services.recruiting_chat.access_service import (
+    RecruitingAccessService,
+)
 from research_ai.services.recruiting_chat.contact_service import (
     EmailLookupBusyError,
     RecruitingContactService,
 )
+from research_ai.services.recruiting_chat.filters import FiltersError
+from research_ai.services.recruiting_chat.institution_search import (
+    InstitutionSearchError,
+    InstitutionSearchService,
+)
+from research_ai.services.recruiting_chat.limits import RecruitingLimitError
 from research_ai.services.recruiting_chat.onboarding_service import (
     RecruiterOnboardingService,
     RecruitingUnavailableError,
@@ -41,6 +53,7 @@ from research_ai.services.recruiting_chat.pass_service import (
     ALREADY_SUBSCRIBED_DETAIL,
     CHECKOUT_FAILED_DETAIL,
     NO_BILLING_DETAIL,
+    PASS_REQUIRED_CODE,
     PORTAL_FAILED_DETAIL,
     RecruitingAlreadySubscribedError,
     RecruitingCheckoutError,
@@ -48,7 +61,10 @@ from research_ai.services.recruiting_chat.pass_service import (
     RecruitingPassService,
 )
 from research_ai.services.recruiting_chat.service import RecruitingChatService
-from research_ai.services.usage_budget import UsageLimitExceededError
+from research_ai.services.usage_budget import (
+    UsageLimitExceededError,
+    UsageWorkInProgressError,
+)
 from research_ai.views.assistant_chat_views import (
     AssistantChatCancelView,
     AssistantChatDetailView,
@@ -58,6 +74,12 @@ from research_ai.views.assistant_chat_views import (
 )
 
 RECRUITING_CHAT_PERMISSIONS = [IsAuthenticated, RecruitingChatPermission]
+# The code the email lookup refuses with too, so a client handles one code.
+FILTERS_PASS_REQUIRED_CODE = PASS_REQUIRED_CODE
+FILTERS_PASS_REQUIRED_DETAIL = (
+    "Changing filters comes with the ResearchHub Recruiting pass."
+)
+TURN_RUNNING_CODE = "turn_running"
 
 
 def _access_data(access, user) -> dict:
@@ -65,7 +87,7 @@ def _access_data(access, user) -> dict:
         {
             "status": access.status,
             "profile": access.profile,
-            "plan": RecruitingPassService().plan(user),
+            "plan": RecruitingAccessService().plan(user),
         }
     ).data
 
@@ -188,10 +210,24 @@ class RecruitingChatDetailView(AssistantChatDetailView):
 
 
 class RecruitingChatMessageView(AssistantChatMessageView):
-    """Send a message to one chat; the turn runs asynchronously."""
+    """Send a message to one chat; the turn runs asynchronously.
+
+    A free account's limit refuses it with 403 and the limit's ``code``
+    (``recruiting_search_limit``, ``recruiting_followup_limit`` or
+    ``recruiting_pass_ended``) before any turn or budget is taken.
+    """
 
     permission_classes = RECRUITING_CHAT_PERMISSIONS
     service_class = RecruitingChatService
+
+    def post(self, request, conversation_id):
+        try:
+            return super().post(request, conversation_id)
+        except RecruitingLimitError as error:
+            return Response(
+                {"detail": error.detail, "code": error.code},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
 
 class RecruitingChatCancelView(AssistantChatCancelView):
@@ -280,3 +316,63 @@ class RecruitingListExportView(APIView):
             f'attachment; filename="recruiting-list-{conversation.id}.csv"'
         )
         return response
+
+
+class RecruitingFiltersView(APIView):
+    """Replace the search's filters; prunes the list and starts a refill turn.
+
+    403 ``recruiting_pass_required`` without extended access, 409 ``turn_running`` while
+    a turn runs, 400 with a field-keyed body for invalid filters.
+    """
+
+    permission_classes = RECRUITING_CHAT_PERMISSIONS
+    service_class = RecruitingChatService
+
+    def put(self, request, conversation_id):
+        service = self.service_class()
+        conversation = _get_conversation_or_404(service, request.user, conversation_id)
+        if not service.may_edit_filters(request.user):
+            return Response(
+                {
+                    "detail": FILTERS_PASS_REQUIRED_DETAIL,
+                    "code": FILTERS_PASS_REQUIRED_CODE,
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        try:
+            result = service.update_filters(conversation, request.data)
+        except AgentConversationBusyError:
+            return Response(
+                {
+                    "detail": "The assistant is still working on this search.",
+                    "code": TURN_RUNNING_CODE,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        except UsageWorkInProgressError as error:
+            return Response(
+                {"detail": str(error), "code": error.code},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except FiltersError as error:
+            return Response(error.errors, status=status.HTTP_400_BAD_REQUEST)
+        return Response(result)
+
+
+class RecruitingInstitutionSearchView(APIView):
+    """Institutions matching ``q`` (at least two characters), for the pickers."""
+
+    permission_classes = RECRUITING_CHAT_PERMISSIONS
+    service_class = InstitutionSearchService
+
+    def get(self, request):
+        try:
+            results = self.service_class().search(request.query_params.get("q", ""))
+        except ValueError as error:
+            return Response({"q": [str(error)]}, status=status.HTTP_400_BAD_REQUEST)
+        except InstitutionSearchError:
+            return Response(
+                {"detail": "Institution search is unavailable; try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({"results": results})

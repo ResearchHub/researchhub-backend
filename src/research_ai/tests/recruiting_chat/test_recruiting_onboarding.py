@@ -129,6 +129,11 @@ class RecruitingAccessViewTests(APITestCase):
                     "pass_price_usd": 50,
                     "pass_interval": "month",
                     "subscription": None,
+                    "free_searches": 2,
+                    "free_searches_left": None,
+                    "can_start_search": True,
+                    "free_visible_people": 5,
+                    "free_followups": 3,
                 },
             },
         )

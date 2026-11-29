@@ -1220,13 +1220,19 @@ class RecruitingSubscriptionSerializer(serializers.Serializer):
 
 
 class RecruitingPlanSerializer(serializers.Serializer):
-    """``RecruitingPassService.plan``: the extended flag and the pass on offer."""
+    """``RecruitingAccessService.plan``: the extended flag, the pass on offer,
+    and the free searches."""
 
     extended = serializers.BooleanField(read_only=True)
     pass_expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
     pass_price_usd = serializers.IntegerField(read_only=True)
     pass_interval = serializers.CharField(read_only=True)
     subscription = RecruitingSubscriptionSerializer(read_only=True, allow_null=True)
+    free_searches = serializers.IntegerField(read_only=True)
+    free_searches_left = serializers.IntegerField(read_only=True, allow_null=True)
+    can_start_search = serializers.BooleanField(read_only=True)
+    free_visible_people = serializers.IntegerField(read_only=True)
+    free_followups = serializers.IntegerField(read_only=True)
 
 
 class RecruitingAccessSerializer(serializers.Serializer):

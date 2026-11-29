@@ -8,7 +8,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ("purchase", "0068_subscriptions"),
-        ("research_ai", "0042_recruiting_list_entry_email"),
+        ("research_ai", "0044_recruiting_list_full_access"),
     ]
 
     operations = [

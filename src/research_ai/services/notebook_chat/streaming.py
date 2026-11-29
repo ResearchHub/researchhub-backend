@@ -93,7 +93,11 @@ class NotebookStreamBuffer:
         publisher,
         is_active=None,
         clock=time.monotonic,
+        hide_thinking: bool = False,
     ):
+        # A workflow may keep the model's reasoning from the browser (a
+        # recruiting chat whose list is partly hidden from its owner).
+        self.hide_thinking = hide_thinking
         self.conversation_id = conversation_id
         self.execution_id = execution_id
         self.store = store
@@ -118,6 +122,8 @@ class NotebookStreamBuffer:
             return
         if isinstance(event, StreamReset):
             self.restart(iteration)
+            return
+        if self.hide_thinking and isinstance(event, ThinkingStreamDelta):
             return
         item_type, maximum = self._event_shape(event)
         if item_type is None:

@@ -59,6 +59,8 @@ from research_ai.views.recruiting_chat_views import (
     RecruitingChatDetailView,
     RecruitingChatListCreateView,
     RecruitingChatMessageView,
+    RecruitingFiltersView,
+    RecruitingInstitutionSearchView,
     RecruitingListExportView,
     RecruitingListPersonEmailView,
     RecruitingListPersonView,
@@ -182,6 +184,7 @@ urlpatterns = [
     path("recruiting/onboarding/", RecruitingOnboardingView.as_view()),
     path("recruiting/pass/checkout/", RecruitingPassCheckoutView.as_view()),
     path("recruiting/pass/portal/", RecruitingPassPortalView.as_view()),
+    path("recruiting/institutions/", RecruitingInstitutionSearchView.as_view()),
     path("recruiting/chats/", RecruitingChatListCreateView.as_view()),
     path(
         "recruiting/chats/<int:conversation_id>/",
@@ -194,6 +197,10 @@ urlpatterns = [
     path(
         "recruiting/chats/<int:conversation_id>/cancel/",
         RecruitingChatCancelView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/filters/",
+        RecruitingFiltersView.as_view(),
     ),
     path(
         "recruiting/chats/<int:conversation_id>/list/",
