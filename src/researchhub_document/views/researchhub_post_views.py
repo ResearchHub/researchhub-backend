@@ -3,7 +3,7 @@ import logging
 from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import OuterRef, Prefetch, Subquery
+from django.db.models import Exists, OuterRef, Prefetch, Subquery
 from django.http import Http404
 from django.utils.text import slugify
 from rest_framework import serializers, status
@@ -296,22 +296,21 @@ class ResearchhubPostViewSet(
                     request.user, shared_unified_document_id
                 )
                 .annotate(
-                    registered_report_id=Subquery(registered_reports.values("id")[:1])
+                    registered_report_id=Subquery(registered_reports.values("id")[:1]),
+                    has_fundraise=Exists(
+                        Fundraise.objects.filter(
+                            unified_document_id=OuterRef("unified_document_id")
+                        )
+                    ),
+                    has_grant=Exists(
+                        Grant.objects.filter(
+                            unified_document_id=OuterRef("unified_document_id")
+                        )
+                    ),
                 )
-                # ResearchhubPostSerializer embeds the note, so the draft
-                # relations it renders load here instead of once per post.
-                .select_related(
-                    "note__grant_settings",
-                    "note__preregistration_settings__nonprofit",
-                    "note__selected_grant",
-                    "note__selected_grant__funding_pool",
-                    "unified_document",
-                )
+                .select_related("note__organization", "unified_document")
                 .prefetch_related(
                     "author_links",
-                    "note__author_links",
-                    "note__grant_settings__contacts",
-                    "note__selected_grant__unified_document__posts",
                     Prefetch(
                         "grant_applications",
                         queryset=GrantApplication.objects.select_related(

@@ -169,7 +169,7 @@ class RecruitingPassService:
                 cancel_url=base + _with_pass_param(path, "cancelled"),
                 product_name=PASS_PRODUCT_NAME,
             )
-        except Exception as error:  # noqa: BLE001 - Stripe raises many types
+        except Exception as error:  # noqa: BLE001  # Stripe raises many types
             logger.exception("recruiting pass checkout failed (user=%s)", user.id)
             raise RecruitingCheckoutError(str(error)) from error
         url = (session or {}).get("url")

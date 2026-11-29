@@ -35,6 +35,7 @@ from research_ai.services.recruiting_chat.access_service import (
     RecruitingAccessService,
 )
 from research_ai.services.recruiting_chat.contact_service import (
+    EmailLookupBusyError,
     RecruitingContactService,
 )
 from research_ai.services.recruiting_chat.filters import FiltersError
@@ -243,6 +244,15 @@ class RecruitingListPersonEmailView(APIView):
                     "detail": "Daily AI usage limit reached.",
                     "code": error.code,
                     **error.status.as_dict(),
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except EmailLookupBusyError:
+            return Response(
+                {
+                    "detail": "Too many email lookups are already running. "
+                    "Please wait for one to finish.",
+                    "code": "email_lookup_busy",
                 },
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )

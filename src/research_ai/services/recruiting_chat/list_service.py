@@ -336,7 +336,7 @@ class RecruitingListService:
                     notes.append(f"{openalex_id} needs a reason to be added.")
                 else:
                     accepted.append((openalex_id, reason))
-            if requested and not accepted:
+            if people and not accepted:
                 notes.append("Nothing given could be listed; the list is unchanged.")
                 return self._change_result(
                     recruiting_list, list(current.values()), False, [], [], notes
@@ -389,8 +389,7 @@ class RecruitingListService:
         kept = {openalex_id for openalex_id, _reason in accepted}
         dropped = [openalex_id for openalex_id in current if openalex_id not in kept]
         if dropped:
-            # ``all_objects``: the default manager's delete is a soft delete,
-            # which would read as removed by the user.
+            # A hard delete: a soft-deleted row would read as a user removal.
             RecruitingListEntry.all_objects.filter(
                 recruiting_list=recruiting_list, openalex_id__in=dropped
             ).delete()

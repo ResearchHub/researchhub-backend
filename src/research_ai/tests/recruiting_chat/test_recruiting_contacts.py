@@ -21,6 +21,8 @@ from research_ai.services.recruiting_chat.contact_lookup import (
     ContactResult,
 )
 from research_ai.services.recruiting_chat.contact_service import (
+    MAX_ACTIVE_LOOKUPS_PER_USER,
+    EmailLookupBusyError,
     RecruitingContactService,
 )
 from research_ai.services.recruiting_chat.contact_tools import (
@@ -180,6 +182,31 @@ class RecruitingContactServiceTests(TestCase):
 
         # Assert
         self.assertEqual(self.enqueue.call_count, 2)
+
+    def test_a_user_may_have_only_so_many_lookups_running(self):
+        # Arrange: a full set running across two chats.
+        cap = MAX_ACTIVE_LOOKUPS_PER_USER
+        busy = _listed(self.user, *range(1, cap + 1))
+        service = self._service()
+        service.request_lookup(self.conversation, "A1")
+        for index in range(1, cap):
+            service.request_lookup(busy, f"A{index}")
+        calls = self.enqueue.call_count
+
+        # Act / Assert: one more is refused and not marked searching.
+        with self.assertRaises(EmailLookupBusyError):
+            service.request_lookup(busy, f"A{cap}")
+        self.assertEqual(_entry(busy, f"A{cap}").email_status, "none")
+        # Asking again for a person already searching is still answered.
+        person = service.request_lookup(self.conversation, "A1")
+        self.assertEqual(person["email_status"], "searching")
+        self.assertEqual(self.enqueue.call_count, calls)
+        # A lookup searching for too long no longer counts.
+        RecruitingListEntry.objects.filter(
+            recruiting_list__conversation=busy, openalex_id="A1"
+        ).update(email_checked_at=timezone.now() - timedelta(hours=1))
+        service.request_lookup(busy, f"A{cap}")
+        self.assertEqual(self.enqueue.call_count, calls + 1)
 
     def test_a_person_not_on_the_list_is_none(self):
         # Act / Assert
@@ -616,6 +643,23 @@ class RecruitingEmailViewTests(APITestCase):
         # Assert
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["code"], "recruiting_onboarding_required")
+
+    def test_too_many_lookups_running_is_429(self):
+        # Arrange
+        self.client.force_authenticate(self.owner)
+
+        # Act
+        with patch.object(
+            RecruitingContactService,
+            "request_lookup",
+            side_effect=EmailLookupBusyError("busy"),
+        ):
+            response, delay = self._post("A1")
+
+        # Assert
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json()["code"], "email_lookup_busy")
+        delay.assert_not_called()
 
     def test_a_spent_budget_is_429(self):
         # Arrange

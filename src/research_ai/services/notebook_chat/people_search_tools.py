@@ -188,6 +188,8 @@ class _Candidate:
     matches: list[_Match] = field(default_factory=list)
     titles: set[str] = field(default_factory=set)
     merged_ids: list[str] = field(default_factory=list)
+    # Names of the profiles folded in, so a later one must match them all.
+    merged_names: list[str] = field(default_factory=list)
     # Institution and co-author ids on the matched works, to tell whether two
     # same-named profiles are one person (see ``_merge_split_profiles``).
     institution_ids: set[str] = field(default_factory=set)
@@ -469,7 +471,7 @@ def _same_person(kept: _Candidate, candidate: _Candidate) -> bool:
     if kept.orcid and candidate.orcid and kept.orcid != candidate.orcid:
         return False
     return (
-        _same_name(kept.name, candidate.name)
+        all(_same_name(n, candidate.name) for n in (kept.name, *kept.merged_names))
         and _linked(kept, candidate)
         and not _coauthored(kept, candidate)
     )
@@ -484,9 +486,11 @@ def _merge_split_profiles(ranked: list[_Candidate]) -> list[_Candidate]:
     a co-author, they do not carry different ORCIDs, and they never appear on
     the same matched work: two names on one paper are two contributors, even
     "A. Smith" beside "Alex Smith". A matching name alone is not enough:
-    "Chilin Li" and "C. Y. Li" in one field are often two people. The kept
-    person lists the folded ids in ``merged_ids`` and takes their matched
-    works, so the evidence stays.
+    "Chilin Li" and "C. Y. Li" in one field are often two people. A name must
+    also match every name already folded in: once "J. Smith" has taken "John
+    Smith", "Jane Smith" stays a separate person. The kept person lists the
+    folded ids in ``merged_ids`` and takes their matched works, so the
+    evidence stays.
     """
     kept: list[_Candidate] = []
     by_surname: dict[str, list[_Candidate]] = {}
@@ -504,8 +508,9 @@ def _merge_split_profiles(ranked: list[_Candidate]) -> list[_Candidate]:
 
 
 def _absorb(target: _Candidate, candidate: _Candidate):
-    """Fold ``candidate``'s id, ORCID, links and new matched works into ``target``."""
+    """Fold ``candidate``'s id, name, ORCID, links and new works into ``target``."""
     target.merged_ids.append(candidate.author_id)
+    target.merged_names.append(candidate.name)
     target.orcid = target.orcid or candidate.orcid
     target.institution_ids |= candidate.institution_ids
     target.coauthor_ids |= candidate.coauthor_ids
