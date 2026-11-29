@@ -604,6 +604,12 @@ OPENAI_API_KEY = os.environ.get(
     getattr(keys, "OPENAI_API_KEY", ""),
 )
 
+# Seconds the AI proposal review waits after the last proposal save. A newer
+# save moves the run, so only the last one of a burst of edits runs.
+AI_REVIEW_SAVE_DELAY_SECONDS = int(
+    os.environ.get("AI_REVIEW_SAVE_DELAY_SECONDS", 15 * 60)
+)
+
 # Claude Platform on AWS (research_ai agent core). Anthropic's own Claude
 # Developer Platform fronted by AWS SigV4 auth and Marketplace billing --
 # distinct from Amazon Bedrock. Requests are signed with the ambient AWS

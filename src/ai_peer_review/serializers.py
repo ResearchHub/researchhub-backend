@@ -131,11 +131,18 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
 class ProposalReviewCreateSerializer(serializers.Serializer):
     unified_document_id = serializers.IntegerField()
     grant_id = serializers.IntegerField(required=False, allow_null=True)
+    # Re-run a completed review (editor's "Re-run" after the proposal changed).
+    force = serializers.BooleanField(required=False, default=False)
 
 
 class ProposalReviewSerializer(serializers.ModelSerializer):
     editorial_feedback = serializers.SerializerMethodField()
     key_insight = serializers.SerializerMethodField()
+    # Set when the proposal was saved with new text after the last run and the
+    # AI did not re-run because an editor had started; null otherwise.
+    proposal_edited_since = serializers.DateTimeField(
+        source="proposal_edited_at", read_only=True
+    )
 
     class Meta:
         model = ProposalReview
@@ -158,6 +165,7 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
             "updated_date",
             "editorial_feedback",
             "key_insight",
+            "proposal_edited_since",
         ]
         read_only_fields = fields
 

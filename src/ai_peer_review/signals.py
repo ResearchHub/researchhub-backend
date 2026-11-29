@@ -4,7 +4,7 @@ from django.dispatch import Signal, receiver
 
 from ai_peer_review.tasks import (
     auto_run_proposal_review_for_grant_application,
-    auto_run_proposal_reviews_for_post,
+    schedule_proposal_reviews_after_save,
 )
 from purchase.models import GrantApplication
 
@@ -18,10 +18,13 @@ preregistration_substantively_updated = Signal()
 def enqueue_proposal_review_after_prereg_substantive_update(
     sender, post_id: int, **kwargs
 ):
-    """Enqueue guarded AI proposal review for all grants linked to this post."""
+    """
+    Schedule the guarded AI proposal review for all grants linked to this post,
+    a delay after the save (see ``AI_REVIEW_SAVE_DELAY_SECONDS``).
+    """
 
     def _enqueue(pid=post_id):
-        auto_run_proposal_reviews_for_post.delay(pid, force=False)
+        schedule_proposal_reviews_after_save(pid)
 
     transaction.on_commit(_enqueue)
 

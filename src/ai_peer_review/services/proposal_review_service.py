@@ -1,7 +1,9 @@
+import hashlib
 import logging
 import time
 
 from django.db import transaction
+from django.utils import timezone
 
 from ai_peer_review.constants import PROPOSAL_REVIEW_MAX_OUTPUT_TOKENS
 from ai_peer_review.models import ProposalReview, Status
@@ -44,6 +46,23 @@ def get_proposal_markdown(unified_document: ResearchhubUnifiedDocument) -> str:
     if md:
         return md
     return (post.renderable_text or post.title or "").strip()
+
+
+def proposal_input_hash(proposal_text: str) -> str:
+    """Fingerprint of the proposal text a run reads, to skip unchanged re-runs."""
+    return hashlib.sha256(proposal_text.strip().encode("utf-8")).hexdigest()
+
+
+def flag_proposal_edited(review: ProposalReview) -> None:
+    """
+    Note that the proposal changed after the last run but the AI did not re-run
+    (an editor had started). Keeps the first such time until the next run.
+    """
+    if review.proposal_edited_at is not None:
+        return
+    review.proposal_edited_at = timezone.now()
+    review.save(update_fields=["proposal_edited_at", "updated_date"])
+    FundingCacheMixin.invalidate_funding_feed_cache()
 
 
 def reset_proposal_review_for_rerun(review: ProposalReview) -> None:
@@ -157,6 +176,8 @@ def _run_proposal_review(review_id: int) -> None:
         review.result_data = review_dict
         review.llm_model = llm.model_id
         review.processing_time = elapsed
+        review.last_input_hash = proposal_input_hash(proposal_text)
+        review.proposal_edited_at = None
         review.progress = 100
         review.current_step = "Complete"
         review.save()

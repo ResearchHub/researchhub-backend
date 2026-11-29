@@ -48,14 +48,16 @@ class AutoRunGrantApplicationSignalTests(TestCase):
 
 
 class PreregistrationProposalSubstantiveUpdateSignalTests(TestCase):
-    @patch("ai_peer_review.tasks.auto_run_proposal_reviews_for_post.delay")
-    def test_custom_signal_enqueues_proposal_review_for_post(self, mock_delay):
+    @patch("ai_peer_review.tasks.auto_run_proposal_reviews_for_post.apply_async")
+    def test_custom_signal_schedules_proposal_review_for_post(self, mock_async):
         with self.captureOnCommitCallbacks(execute=True):
             preregistration_substantively_updated.send(
                 sender=None,
                 post_id=4242,
             )
-        mock_delay.assert_called_once_with(4242, force=False)
+        mock_async.assert_called_once()
+        self.assertEqual(mock_async.call_args.kwargs["args"], [4242])
+        self.assertFalse(mock_async.call_args.kwargs["kwargs"]["force"])
 
 
 class RhCommentSaveDoesNotEnqueueKeyInsightsTests(TestCase):

@@ -6,6 +6,7 @@ from ai_peer_review.services.proposal_key_insights_service import (
     ProposalKeyInsightsService,
 )
 from ai_peer_review.services.proposal_review_service import (
+    flag_proposal_edited,
     reset_proposal_review_for_rerun,
     run_proposal_review,
 )
@@ -31,11 +32,22 @@ def process_rfp_summary_task(rfp_summary_id: int):
 
 
 @app.task
-def auto_run_proposal_reviews_for_post(post_id: int, force: bool = False) -> None:
+def auto_run_proposal_reviews_for_post(
+    post_id: int, force: bool = False, save_token: str | None = None
+) -> None:
     """
     For a proposal (preregistration) post, enqueue a guarded AI proposal review per
     linked grant.
+
+    ``save_token`` comes from :func:`schedule_proposal_reviews_after_save`; when a
+    newer save replaced it, this run is dropped and the newer one goes ahead.
     """
+    if save_token and not AutoRunGuardsService.is_latest_save(post_id, save_token):
+        logger.info(
+            "auto_run_proposal_reviews_for_post: newer save for post %s", post_id
+        )
+        return
+
     try:
         post = ResearchhubPost.objects.select_related("unified_document").get(
             pk=post_id
@@ -60,6 +72,16 @@ def auto_run_proposal_reviews_for_post(post_id: int, force: bool = False) -> Non
         )
 
         guarded_run_proposal_review.delay(review.id, force)
+
+
+def schedule_proposal_reviews_after_save(post_id: int) -> None:
+    """Run the AI review a delay after this save; a newer save moves the run."""
+    token = AutoRunGuardsService.new_save_token(post_id)
+    auto_run_proposal_reviews_for_post.apply_async(
+        args=[post_id],
+        kwargs={"force": False, "save_token": token},
+        countdown=AutoRunGuardsService.save_delay_seconds(),
+    )
 
 
 @app.task
@@ -131,6 +153,8 @@ def guarded_run_proposal_review(review_id: int, force: bool = False) -> None:
             review_id,
             reason,
         )
+        if reason == "editor_started":
+            flag_proposal_edited(review)
         return
 
     reset_proposal_review_for_rerun(review)

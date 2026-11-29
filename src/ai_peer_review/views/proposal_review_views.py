@@ -17,7 +17,10 @@ from ai_peer_review.serializers import (
     RFPSummarySerializer,
     build_proposal_comparison_row,
 )
-from ai_peer_review.services.proposal_review_service import validate_grant_application
+from ai_peer_review.services.proposal_review_service import (
+    reset_proposal_review_for_rerun,
+    validate_grant_application,
+)
 from ai_peer_review.services.rfp_summary_service import run_executive_comparison
 from ai_peer_review.tasks import process_proposal_review_task, process_rfp_summary_task
 from purchase.models import Grant, GrantApplication
@@ -52,6 +55,7 @@ class ProposalReviewCreateView(APIView):
         ser.is_valid(raise_exception=True)
         uid = ser.validated_data["unified_document_id"]
         gid = ser.validated_data.get("grant_id")
+        force = ser.validated_data.get("force") or False
         try:
             ud = ResearchhubUnifiedDocument.objects.get(pk=uid)
         except ResearchhubUnifiedDocument.DoesNotExist:
@@ -96,7 +100,11 @@ class ProposalReviewCreateView(APIView):
             review = ProposalReview.objects.get(unified_document=ud, grant=grant)
             created = False
         if not created:
-            if review.status == Status.COMPLETED:
+            if force and review.status == Status.COMPLETED:
+                # Editor's re-run: a completed review runs again, and key
+                # insights follow it as after any completed run.
+                reset_proposal_review_for_rerun(review)
+            elif review.status == Status.COMPLETED:
                 return Response(
                     {
                         **ProposalReviewSerializer(
@@ -106,7 +114,7 @@ class ProposalReviewCreateView(APIView):
                     },
                     status=status.HTTP_200_OK,
                 )
-            if review.status in (
+            elif review.status in (
                 Status.PENDING,
                 Status.PROCESSING,
             ):
@@ -114,7 +122,7 @@ class ProposalReviewCreateView(APIView):
                     ProposalReviewSerializer(review, context={"request": request}).data,
                     status=status.HTTP_202_ACCEPTED,
                 )
-            if review.status == Status.FAILED:
+            elif review.status == Status.FAILED:
                 review.status = Status.PENDING
                 review.error_message = ""
                 review.result_data = {}

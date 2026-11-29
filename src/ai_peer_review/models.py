@@ -82,6 +82,20 @@ class ProposalReview(DefaultModel):
     current_step = models.CharField(max_length=512, blank=True)
     llm_model = models.CharField(max_length=256, blank=True)
     processing_time = models.FloatField(null=True, blank=True)
+    last_input_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        db_comment="SHA-256 of the proposal text the last completed run read.",
+    )
+    proposal_edited_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "First proposal save with new text after the last run that did not "
+            "re-run because an editor had started. Cleared by the next run."
+        ),
+    )
 
     class Meta:
         db_table = "ai_peer_review_proposalreview"
