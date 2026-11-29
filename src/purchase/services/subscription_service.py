@@ -7,6 +7,7 @@ from typing import Any
 import stripe
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 
 from purchase.events import subscription_invoice_paid
 from purchase.related_models.payment_model import Payment, PaymentPurpose
@@ -223,15 +224,20 @@ class SubscriptionService:
             for subscription in self._live_subscriptions(customer_id):
                 self._stripe.Subscription.cancel(subscription["id"])
                 self.sync(subscription["id"])
+            # Last, so that a failure above is tried again by the hourly task.
+            customer.closed_at = timezone.now()
+            customer.save(update_fields=["closed_at", "updated_date"])
 
     def stop_unwanted_renewals(self) -> None:
         """Stop charging accounts that cannot use what they pay for.
 
         A deleted account's subscription ends at once, in case ending it on
-        deletion failed. A suspended, deactivated or spam account's ends with
-        the period it paid for, so that a reinstated account can resume it, or
-        at once when that period is unpaid, since Stripe would go on retrying.
+        deletion failed, and so do its open checkouts, which are no subscription
+        yet. A suspended, deactivated or spam account's ends with the period it
+        paid for, so that a reinstated account can resume it, or at once when
+        that period is unpaid, since Stripe would go on retrying.
         """
+        self._cancel_missed_deletions()
         blocked = (
             Q(user__is_active=False)
             | Q(user__is_suspended=True)
@@ -261,6 +267,17 @@ class SubscriptionService:
 
     # -- internals ---------------------------------------------------------------
 
+    def _cancel_missed_deletions(self) -> None:
+        missed = StripeCustomer.objects.filter(
+            user__is_removed=True, closed_at__isnull=True
+        )
+        for user_id in missed.values_list("user_id", flat=True):
+            try:
+                self.cancel_for_user(user_id)
+            except Exception:
+                # One failure must not keep the rest from being cancelled.
+                logger.exception("Could not cancel for deleted user %s", user_id)
+
     @staticmethod
     def _require_open_account(user_id: int) -> None:
         # Read again: the request's own copy may be from before a deletion.
@@ -279,6 +296,10 @@ class SubscriptionService:
             customer, _ = StripeCustomer.objects.get_or_create(
                 user=user, defaults={"external_customer_id": created["id"]}
             )
+        if customer.closed_at is not None:
+            # The account was restored, and may be deleted again.
+            customer.closed_at = None
+            customer.save(update_fields=["closed_at", "updated_date"])
         return customer.external_customer_id
 
     def _live_subscriptions(self, customer_id: str) -> list[Any]:

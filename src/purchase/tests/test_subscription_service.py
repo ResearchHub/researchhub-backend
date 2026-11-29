@@ -428,6 +428,11 @@ class EndingTests(SubscriptionServiceTestCase):
         StripeCustomer.objects.create(user=self.user, external_customer_id="cus_1")
         self.stripe.add_subscription("sub_1", user=self.user)
 
+    def delete_account(self, user=None):
+        User.all_objects.filter(pk=(user or self.user).pk).update(
+            is_removed=True, is_active=False
+        )
+
     def test_cancel_for_user_ends_live_subscriptions_at_once(self):
         # Arrange: ours does not know of it yet.
         self.stripe.add_subscription("sub_old", user=self.user, status="canceled")
@@ -536,6 +541,97 @@ class EndingTests(SubscriptionServiceTestCase):
 
         # Assert
         self.assertEqual(self.stripe.cancelled, ["sub_1"])
+
+    def test_a_deleted_accounts_open_checkout_is_expired_by_the_sweep(self):
+        # Arrange: no subscription exists yet, here or at Stripe.
+        self.stripe.subscriptions.clear()
+        self.checkout()
+        self.delete_account()
+
+        # Act: the second run has nothing left to do.
+        self.service.stop_unwanted_renewals()
+        self.service.stop_unwanted_renewals()
+
+        # Assert
+        self.assertEqual(self.stripe.expired, ["cs_1"])
+        self.assertIsNotNone(StripeCustomer.objects.get().closed_at)
+
+    def test_the_sweep_ends_a_deleted_accounts_unrecorded_subscription(self):
+        # Arrange: its webhook never came.
+        self.delete_account()
+
+        # Act
+        self.service.stop_unwanted_renewals()
+
+        # Assert
+        self.assertEqual(self.stripe.cancelled, ["sub_1"])
+
+    def test_a_subscription_recorded_after_closing_is_still_ended(self):
+        # Arrange
+        self.delete_account()
+        self.service.stop_unwanted_renewals()
+        self.stripe.add_subscription("sub_late", user=self.user)
+        self.service.sync("sub_late")
+
+        # Act
+        self.service.stop_unwanted_renewals()
+
+        # Assert
+        self.assertEqual(self.stripe.cancelled, ["sub_1", "sub_late"])
+
+    def test_a_failed_cancellation_is_tried_again_by_the_next_sweep(self):
+        # Arrange: one failure must not keep other accounts waiting.
+        other = create_user(email="other@rh.test")
+        StripeCustomer.objects.create(user=other, external_customer_id="cus_2")
+        self.stripe.add_subscription("sub_2", user=other, customer="cus_2")
+        self.delete_account()
+        self.delete_account(other)
+        cancel, down = self.stripe.Subscription.cancel, ["sub_1", "sub_2"]
+
+        def flaky(key):
+            if down and key == down[0]:
+                raise RuntimeError("down")
+            cancel(key)
+
+        for broken in ("sub_1", "sub_2"):
+            with self.subTest(broken=broken):
+                down[:] = [broken]
+                self.stripe.cancelled.clear()
+                for key in ("sub_1", "sub_2"):
+                    self.stripe.subscriptions[key].update(
+                        status="active", ended_at=None
+                    )
+                StripeCustomer.objects.update(closed_at=None)
+                Subscription.objects.all().delete()
+                self.stripe.Subscription.cancel = flaky
+
+                # Act and assert
+                self.service.stop_unwanted_renewals()
+                self.assertNotIn(broken, self.stripe.cancelled)
+                self.assertEqual(len(self.stripe.cancelled), 1)
+                self.assertEqual(
+                    StripeCustomer.objects.filter(closed_at__isnull=True).count(), 1
+                )
+                down.clear()
+                self.service.stop_unwanted_renewals()
+                self.assertCountEqual(self.stripe.cancelled, ["sub_1", "sub_2"])
+
+    def test_a_restored_account_that_is_deleted_again_is_swept_again(self):
+        # Arrange
+        self.delete_account()
+        self.service.stop_unwanted_renewals()
+        User.all_objects.filter(pk=self.user.pk).update(
+            is_removed=False, is_active=True
+        )
+        self.checkout()
+        self.assertIsNone(StripeCustomer.objects.get().closed_at)
+        self.delete_account()
+
+        # Act
+        self.service.stop_unwanted_renewals()
+
+        # Assert
+        self.assertEqual(self.stripe.expired, ["cs_1"])
 
     def test_leaves_accounts_in_good_standing_alone(self):
         # Arrange

@@ -6,7 +6,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("purchase", "0067_recruiting_pass_purpose"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
@@ -28,6 +27,14 @@ class Migration(migrations.Migration):
                 ("created_date", models.DateTimeField(auto_now_add=True)),
                 ("updated_date", models.DateTimeField(auto_now=True)),
                 ("external_customer_id", models.CharField(max_length=255, unique=True)),
+                (
+                    "closed_at",
+                    models.DateTimeField(
+                        blank=True,
+                        db_comment="When a deleted account was left with nothing to pay.",
+                        null=True,
+                    ),
+                ),
                 (
                     "user",
                     models.OneToOneField(

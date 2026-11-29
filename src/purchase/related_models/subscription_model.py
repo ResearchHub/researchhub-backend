@@ -14,6 +14,11 @@ class StripeCustomer(DefaultModel):
         related_name="stripe_customer",
     )
     external_customer_id = models.CharField(max_length=255, unique=True)
+    closed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment="When a deleted account was left with nothing to pay.",
+    )
 
     def __str__(self):
         return f"Stripe customer of user {self.user_id}"
