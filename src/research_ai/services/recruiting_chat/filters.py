@@ -133,7 +133,9 @@ class SearchFilters:
         return not self.active_keys
 
     def replace(self, **values) -> SearchFilters:
-        return dataclasses.replace(self, **values)
+        """A copy with ``values`` in place of the given fields."""
+        fields = {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
+        return SearchFilters(**{**fields, **values})
 
 
 # -- validation -------------------------------------------------------------
@@ -496,45 +498,76 @@ class FilterCheck:
         For someone with several current institutions the key is the first
         filter that no institution passing the earlier ones satisfies.
         """
-        filters = self.filters
         institutions = [
             i for i in values.get("current_institutions") or [] if isinstance(i, dict)
         ]
+        return (
+            self._position_failure(institutions)
+            or self._exclude_failure(institutions)
+            or self._published_failure(values)
+            or self._experience_failure(values)
+        )
+
+    def _position_failure(self, institutions: list[dict]) -> str | None:
+        """Countries, sectors or "only at", whichever fails first."""
+        filters = self.filters
+        include = {i for i, _n in filters.institutions_include}
+        steps = (
+            (
+                COUNTRIES_KEY,
+                filters.countries,
+                lambda i: i.get("country") in filters.countries,
+            ),
+            (
+                SECTORS_KEY,
+                filters.sectors,
+                lambda i: sector_of(i.get("type")) in filters.sectors,
+            ),
+            (
+                INCLUDE_KEY,
+                include,
+                lambda i: bool(set(i.get("lineage") or ()) & include),
+            ),
+        )
         # Location, sector and "only at" describe one position, so one and the
         # same current institution has to satisfy all of those that are set:
         # each narrows the institutions the next is tested on.
         matching = institutions
-        if filters.countries:
-            matching = [i for i in matching if i.get("country") in filters.countries]
+        for key, active, test in steps:
+            if not active:
+                continue
+            matching = [i for i in matching if test(i)]
             if not matching:
-                return COUNTRIES_KEY
-        if filters.sectors:
-            matching = [
-                i for i in matching if sector_of(i.get("type")) in filters.sectors
-            ]
-            if not matching:
-                return SECTORS_KEY
-        include = {i for i, _n in filters.institutions_include}
-        if include:
-            matching = [i for i in matching if set(i.get("lineage") or ()) & include]
-            if not matching:
-                return INCLUDE_KEY
+                return key
+        return None
+
+    def _exclude_failure(self, institutions: list[dict]) -> str | None:
         # "Not from" is about the person: any current institution in it fails.
+        exclude = {i for i, _n in self.filters.institutions_exclude}
+        if not exclude:
+            return None
         lineages = [set(i.get("lineage") or ()) for i in institutions]
-        exclude = {i for i, _n in filters.institutions_exclude}
-        if exclude and (not lineages or any(lineage & exclude for lineage in lineages)):
+        if not lineages or any(lineage & exclude for lineage in lineages):
             return EXCLUDE_KEY
-        if filters.published_within_years:
-            last = values.get("last_paper_year")
-            if not isinstance(last, int) or last < self.min_year():
-                return PUBLISHED_KEY
-        if filters.experience:
-            years = experience_years(values.get("first_paper_year"), self.year)
-            if years is None or not any(
-                low <= years and (high is None or years <= high)
-                for low, high in (EXPERIENCE_RANGES[r] for r in filters.experience)
-            ):
-                return EXPERIENCE_KEY
+        return None
+
+    def _published_failure(self, values: dict) -> str | None:
+        if not self.filters.published_within_years:
+            return None
+        last = values.get("last_paper_year")
+        if not isinstance(last, int) or last < self.min_year():
+            return PUBLISHED_KEY
+        return None
+
+    def _experience_failure(self, values: dict) -> str | None:
+        if not self.filters.experience:
+            return None
+        years = experience_years(values.get("first_paper_year"), self.year)
+        if years is None or not any(
+            low <= years and (high is None or years <= high)
+            for low, high in (EXPERIENCE_RANGES[r] for r in self.filters.experience)
+        ):
+            return EXPERIENCE_KEY
         return None
 
     def passes(self, values: dict) -> bool:

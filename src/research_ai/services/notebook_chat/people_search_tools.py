@@ -968,25 +968,36 @@ class _FilteredLookup:
         deadline.
         """
         checked = False
-        while True:
-            window = []
-            for candidate in ranked:
-                verdict = self.verdicts.get(candidate.author_id, _UNCHECKED)
-                if verdict is None or verdict is _UNCHECKED:
-                    window.append(candidate)
-                    if len(window) >= self._count:
-                        break
-            passing = [c for c in window if self.verdicts.get(c.author_id, 0) is None]
-            if len(passing) == len(window):
-                return passing
-            out_of_time = clock() >= deadline and (checked or not at_least_once)
-            if self._call.author_requests >= _MAX_FILTERED_AUTHOR_REQUESTS or (
-                out_of_time
-            ):
-                return passing
+        passing, settled = self._leading(ranked)
+        while not settled and self._may_look_up(
+            deadline, clock, deadline_applies=checked or not at_least_once
+        ):
             batch = [c.author_id for c in ranked if c.author_id not in self.verdicts]
             self._check(batch[:_AUTHOR_BATCH])
             checked = True
+            passing, settled = self._leading(ranked)
+        return passing
+
+    def _leading(self, ranked: list[_Candidate]) -> tuple[list[_Candidate], bool]:
+        """Who passes among the first ``count`` people not known to fail, and
+        whether all of those are known to pass."""
+        window = []
+        for candidate in ranked:
+            verdict = self.verdicts.get(candidate.author_id, _UNCHECKED)
+            if verdict is None or verdict is _UNCHECKED:
+                window.append(candidate)
+                if len(window) >= self._count:
+                    break
+        passing = [c for c in window if self.verdicts.get(c.author_id, 0) is None]
+        return passing, len(passing) == len(window)
+
+    def _may_look_up(
+        self, deadline: float, clock: Callable[[], float], *, deadline_applies: bool
+    ) -> bool:
+        """Whether requests and, when it applies, time are left for a batch."""
+        if self._call.author_requests >= _MAX_FILTERED_AUTHOR_REQUESTS:
+            return False
+        return not (deadline_applies and clock() >= deadline)
 
     def _check(self, batch: list[str]) -> None:
         response = self._call.filtered_authors(batch, self._filter.author_filters())
