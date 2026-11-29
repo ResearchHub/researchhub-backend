@@ -157,7 +157,13 @@ class PersonValuesTests(TestCase):
         self.assertEqual(values["last_paper_year"], 2025)
         self.assertEqual(
             values["current_institutions"][0],
-            {"id": "I1", "type": "company", "country": "US", "lineage": ["I1", "I9"]},
+            {
+                "id": "I1",
+                "name": None,
+                "type": "company",
+                "country": "US",
+                "lineage": ["I1", "I9"],
+            },
         )
 
     def test_a_stray_early_paper_ten_or_more_years_before_the_rest_is_ignored(self):

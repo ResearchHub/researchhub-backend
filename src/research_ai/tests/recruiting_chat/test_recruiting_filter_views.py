@@ -222,17 +222,61 @@ class RecruitingFiltersViewTests(APITestCase):
         self.assertEqual(response.status_code, 404)
 
 
+def _hit(bare, name, hint="Example City, Germany"):
+    """One ``/autocomplete/institutions`` result, as OpenAlex shapes it."""
+    return {
+        "id": f"https://openalex.org/{bare}",
+        "short_id": f"institutions/{bare}",
+        "display_name": name,
+        "hint": hint,
+        "entity_type": "institution",
+        "filter_key": "authorships.institutions.lineage",
+    }
+
+
+def _institution(bare, name, country="DE", kind="education"):
+    return {
+        "id": f"https://openalex.org/{bare}",
+        "display_name": name,
+        "country_code": country,
+        "type": kind,
+    }
+
+
 class FakeInstitutions:
-    def __init__(self, results=(), *, fail=False):
-        self.results = list(results)
-        self.fail = fail
+    """Answers the autocomplete, the id lookup and the word search.
+
+    ``fail`` names the paths whose requests raise.
+    """
+
+    def __init__(self, *, autocomplete=(), records=(), search=(), fail=()):
+        self.autocomplete = list(autocomplete)
+        self.records = {r["id"].rsplit("/", 1)[-1]: r for r in records}
+        self.search = list(search)
+        self.fail = set(fail)
         self.calls = []
 
     def _get(self, path, filters=None):
-        self.calls.append((path, filters))
-        if self.fail:
-            raise requests.ConnectionError("down")
-        return {"results": self.results}
+        filters = dict(filters or {})
+        kind = (
+            "autocomplete"
+            if path == "autocomplete/institutions"
+            else "lookup"
+            if "filter" in filters
+            else "search"
+        )
+        self.calls.append((kind, filters))
+        if kind in self.fail:
+            raise requests.ConnectionError(f"{kind} down")
+        if kind == "autocomplete":
+            return {"results": self.autocomplete}
+        if kind == "lookup":
+            ids = filters["filter"].removeprefix("openalex:").split("|")
+            # Deliberately not in the order asked for.
+            return {
+                "results": [self.records[i] for i in reversed(ids) if i in self.records]
+            }
+        return {"results": self.search}
 
 
 @override_settings(**MODEL_SETTINGS)
@@ -253,21 +297,21 @@ class RecruitingInstitutionSearchViewTests(APITestCase):
         ):
             return self.client.get(INSTITUTIONS_URL, {"q": query})
 
-    def test_returns_institutions_with_bare_ids(self):
+    def test_a_partial_name_finds_institutions_by_prefix_in_autocomplete_order(self):
         # Arrange
         client = FakeInstitutions(
-            [
-                {
-                    "id": "https://openalex.org/I1234",
-                    "display_name": "Example University",
-                    "country_code": "US",
-                    "type": "education",
-                }
-            ]
+            autocomplete=[
+                _hit("I1", "Example University"),
+                _hit("I2", "Example University Hospital"),
+            ],
+            records=[
+                _institution("I1", "Example University"),
+                _institution("I2", "Example University Hospital", kind="healthcare"),
+            ],
         )
 
         # Act
-        response = self._get("exam", client)
+        response = self._get("Examp", client)
 
         # Assert
         self.assertEqual(response.status_code, 200)
@@ -276,18 +320,90 @@ class RecruitingInstitutionSearchViewTests(APITestCase):
             {
                 "results": [
                     {
-                        "id": "I1234",
+                        "id": "I1",
                         "name": "Example University",
-                        "country": "US",
+                        "country": "DE",
                         "type": "education",
-                    }
+                    },
+                    {
+                        "id": "I2",
+                        "name": "Example University Hospital",
+                        "country": "DE",
+                        "type": "healthcare",
+                    },
                 ]
             },
         )
-        path, params = client.calls[0]
-        self.assertEqual(
-            (path, params["search"], params["per-page"]), ("institutions", "exam", 10)
+        kinds = [kind for kind, _params in client.calls]
+        self.assertEqual(kinds, ["autocomplete", "lookup"])
+        self.assertEqual(client.calls[0][1]["q"], "Examp")
+        self.assertEqual(client.calls[1][1]["filter"], "openalex:I1|I2")
+
+    def test_autocomplete_hits_are_capped_at_ten(self):
+        # Arrange
+        hits = [_hit(f"I{i}", f"Example Institute {i}") for i in range(1, 13)]
+        client = FakeInstitutions(autocomplete=hits)
+
+        # Act
+        response = self._get("Example", client)
+
+        # Assert
+        self.assertEqual(len(response.data["results"]), 10)
+
+    def test_with_no_prefix_match_the_word_search_is_used(self):
+        # Arrange
+        client = FakeInstitutions(
+            search=[_institution("I1234", "Example University", country="US")]
         )
+
+        # Act
+        response = self._get("university of example", client)
+
+        # Assert
+        self.assertEqual(
+            response.data["results"],
+            [
+                {
+                    "id": "I1234",
+                    "name": "Example University",
+                    "country": "US",
+                    "type": "education",
+                }
+            ],
+        )
+        path, params = client.calls[-1]
+        self.assertEqual(
+            (path, params["search"], params["per-page"]),
+            ("search", "university of example", 10),
+        )
+
+    def test_a_failed_detail_lookup_still_returns_the_hits(self):
+        # Arrange
+        client = FakeInstitutions(
+            autocomplete=[_hit("I1", "Example University")], fail={"lookup"}
+        )
+
+        # Act
+        response = self._get("Examp", client)
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["results"],
+            [{"id": "I1", "name": "Example University", "country": None, "type": None}],
+        )
+
+    def test_a_failed_autocomplete_falls_back_to_the_word_search(self):
+        # Arrange
+        client = FakeInstitutions(
+            search=[_institution("I1", "Example University")], fail={"autocomplete"}
+        )
+
+        # Act
+        response = self._get("Example", client)
+
+        # Assert
+        self.assertEqual([r["id"] for r in response.data["results"]], ["I1"])
 
     def test_a_one_character_query_is_400(self):
         # Act
@@ -299,7 +415,9 @@ class RecruitingInstitutionSearchViewTests(APITestCase):
 
     def test_openalex_failing_is_502(self):
         # Act
-        response = self._get("example", FakeInstitutions(fail=True))
+        response = self._get(
+            "example", FakeInstitutions(fail={"autocomplete", "search"})
+        )
 
         # Assert
         self.assertEqual(response.status_code, 502)

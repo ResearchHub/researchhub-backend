@@ -31,6 +31,9 @@ from research_ai.serializers import (
     RecruitingAccessSerializer,
 )
 from research_ai.services.agent_persistence import AgentConversationBusyError
+from research_ai.services.recruiting_chat.access_service import (
+    RecruitingAccessService,
+)
 from research_ai.services.recruiting_chat.contact_service import (
     RecruitingContactService,
 )
@@ -39,6 +42,7 @@ from research_ai.services.recruiting_chat.institution_search import (
     InstitutionSearchError,
     InstitutionSearchService,
 )
+from research_ai.services.recruiting_chat.limits import RecruitingLimitError
 from research_ai.services.recruiting_chat.onboarding_service import (
     RecruiterOnboardingService,
     RecruitingUnavailableError,
@@ -76,7 +80,7 @@ def _access_data(access, user) -> dict:
         {
             "status": access.status,
             "profile": access.profile,
-            "plan": RecruitingPassService().plan(user),
+            "plan": RecruitingAccessService().plan(user),
         }
     ).data
 
@@ -165,10 +169,24 @@ class RecruitingChatDetailView(AssistantChatDetailView):
 
 
 class RecruitingChatMessageView(AssistantChatMessageView):
-    """Send a message to one chat; the turn runs asynchronously."""
+    """Send a message to one chat; the turn runs asynchronously.
+
+    A free account's limit refuses it with 403 and the limit's ``code``
+    (``recruiting_search_limit``, ``recruiting_followup_limit`` or
+    ``recruiting_pass_ended``) before any turn or budget is taken.
+    """
 
     permission_classes = RECRUITING_CHAT_PERMISSIONS
     service_class = RecruitingChatService
+
+    def post(self, request, conversation_id):
+        try:
+            return super().post(request, conversation_id)
+        except RecruitingLimitError as error:
+            return Response(
+                {"detail": error.detail, "code": error.code},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
 
 class RecruitingChatCancelView(AssistantChatCancelView):

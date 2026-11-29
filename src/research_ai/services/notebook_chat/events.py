@@ -147,6 +147,7 @@ class PublishingRecorder:
         conversation_id: int,
         execution_id: int,
         stream_store: ExecutionStreamStore | None = None,
+        hide_thinking: bool = False,
     ):
         self._recorder = recorder
         self._publisher = publisher
@@ -158,6 +159,7 @@ class PublishingRecorder:
             store=(ExecutionStreamStore() if stream_store is None else stream_store),
             publisher=publisher,
             is_active=getattr(recorder, "is_active", None),
+            hide_thinking=hide_thinking,
         )
 
     def __getattr__(self, name):

@@ -286,8 +286,12 @@ def _institution(raw: object) -> dict | None:
         if item
     ]
     country = raw.get("country_code")
+    name = raw.get("display_name")
     return {
         "id": bare,
+        "name": " ".join(name.split())[:_MAX_NAME_CHARS]
+        if isinstance(name, str)
+        else None,
         "type": raw.get("type") if isinstance(raw.get("type"), str) else None,
         "country": country.upper() if isinstance(country, str) else None,
         "lineage": sorted({bare, *lineage}),
@@ -297,8 +301,9 @@ def _institution(raw: object) -> dict | None:
 def person_values(author: object) -> dict:
     """What the filters read about one person, from their OpenAlex author record.
 
-    ``current_institutions`` are the last known ones, each with its id, type,
-    country and lineage. ``sector`` is the first one's. The paper years come
+    ``current_institutions`` are the last known ones, each with its id, name,
+    type, country and lineage (rows stored before names were kept have no
+    ``name``). ``sector`` is the first one's. The paper years come
     from ``counts_by_year``: ``last_paper_year`` is the latest year with any
     work, ``first_paper_year`` the career's start (``first_paper_year``).
     Values OpenAlex does not give are ``None`` (or an empty list).
@@ -341,6 +346,57 @@ def shown_sector(values: dict, filters: SearchFilters | None = None) -> str | No
             if sector in filters.sectors:
                 return sector
     return values.get("sector") or None
+
+
+def _matches_institution_filters(institution: dict, filters: SearchFilters) -> bool:
+    """Whether one current institution satisfies every institution-level
+    filter in force (countries, sectors, only at, not from) by itself."""
+    lineage = set(institution.get("lineage") or ())
+    if filters.countries and institution.get("country") not in filters.countries:
+        return False
+    if filters.sectors and sector_of(institution.get("type")) not in filters.sectors:
+        return False
+    include = {i for i, _n in filters.institutions_include}
+    if include and not lineage & include:
+        return False
+    exclude = {i for i, _n in filters.institutions_exclude}
+    return not (exclude and lineage & exclude)
+
+
+def shown_position(
+    values: dict,
+    filters: SearchFilters | None,
+    *,
+    institution: str,
+    country: str,
+) -> dict:
+    """The ``institution``, ``country`` and ``sector`` to show for a person.
+
+    With an institution-level filter in force, all three are those of one
+    and the same current institution: the first that satisfies every such
+    filter, so a row never reads as failing the filter it passed. A matching
+    institution stored without a name (rows from before names were kept)
+    falls back to the stored ``institution`` and ``country``. With no such
+    filter, or no matching institution, the stored values stand.
+    """
+    shown = {
+        "institution": institution,
+        "country": country,
+        "sector": shown_sector(values, filters),
+    }
+    if filters is None or not any(filters.is_set(k) for k in INSTITUTION_KEYS):
+        return shown
+    for current in values.get("current_institutions") or []:
+        if not isinstance(current, dict):
+            continue
+        if not _matches_institution_filters(current, filters):
+            continue
+        if current.get("name"):
+            shown["institution"] = current["name"]
+            shown["country"] = current.get("country") or ""
+        shown["sector"] = sector_of(current.get("type"))
+        break
+    return shown
 
 
 def experience_years(first_year: object, year: int | None = None) -> int | None:

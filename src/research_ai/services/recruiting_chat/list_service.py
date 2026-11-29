@@ -17,6 +17,10 @@ Who may be on it is the server's rule, not the model's:
   ``apply_brief_filters``). Those rows are deleted, not removed by hand, so a
   person can return when a filter is lifted.
 
+Reads that reach the browser take ``limit``: how many people from the top the
+viewer may see (``None`` for all; see ``access_service``). Everyone below it
+is left out as if not on the list, and counts are of the visible people.
+
 Every change bumps ``RecruitingList.version`` so a client knows to refetch,
 including an email lookup starting or finishing (``begin_email_lookups``,
 ``store_email_results``; the lookup itself is ``contact_service``'s).
@@ -46,7 +50,7 @@ from research_ai.services.recruiting_chat.filters import (
     describe,
     experience_years,
     person_values,
-    shown_sector,
+    shown_position,
 )
 from utils.openalex import normalize_openalex_id
 
@@ -200,6 +204,21 @@ def _fit_read(result: dict) -> dict:
     if not notes:
         result.pop("notes")
     return result
+
+
+def _position(entry: RecruitingListEntry, filters: SearchFilters | None) -> dict:
+    """The institution, country and sector shown for a row (``shown_position``)."""
+    return shown_position(
+        entry_values(entry),
+        filters,
+        institution=entry.institution,
+        country=entry.country,
+    )
+
+
+def _plus_one(limit: int | None) -> int | None:
+    """One past ``limit``, to tell whether anyone is below it."""
+    return None if limit is None else limit + 1
 
 
 def entry_values(entry: RecruitingListEntry) -> dict:
@@ -450,9 +469,17 @@ class RecruitingListService:
     # -- the user's writes -------------------------------------------------
 
     def remove_person(
-        self, conversation: AgentConversation, openalex_id: str
+        self,
+        conversation: AgentConversation,
+        openalex_id: str,
+        *,
+        limit: int | None = None,
     ) -> dict | None:
-        """Take a person off the list for good; ``None`` if not on it."""
+        """Take a person off the list for good; ``None`` if not on it.
+
+        With ``limit``, only the top ``limit`` people can be removed; anyone
+        below is ``None`` too. Returns the unlimited summary.
+        """
         openalex_id = author_id(openalex_id)
         if not openalex_id:
             return None
@@ -467,6 +494,12 @@ class RecruitingListService:
             entry = recruiting_list.entries.filter(openalex_id=openalex_id).first()
             if entry is None:
                 return None
+            if limit is not None:
+                visible = recruiting_list.entries.order_by("rank", "id").values_list(
+                    "openalex_id", flat=True
+                )[:limit]
+                if openalex_id not in set(visible):
+                    return None
             entry.rank = None
             entry.is_removed = True
             entry.is_public = False
@@ -718,15 +751,21 @@ class RecruitingListService:
 
     # -- reads ---------------------------------------------------------------
 
-    def summary(self, conversation: AgentConversation) -> dict:
-        """Enough for a client to tell the list changed since it last looked."""
+    def summary(
+        self, conversation: AgentConversation, *, limit: int | None = None
+    ) -> dict:
+        """Enough for a client to tell the list changed since it last looked.
+
+        ``count`` is of the people the viewer may see (``limit``).
+        """
         recruiting_list = self._list(conversation)
         if recruiting_list is None:
             return {"version": 0, "updated_date": None, "count": 0}
+        count = recruiting_list.entries.count()
         return {
             "version": recruiting_list.version,
             "updated_date": recruiting_list.updated_date,
-            "count": recruiting_list.entries.count(),
+            "count": count if limit is None else min(count, limit),
         }
 
     def read(self, conversation: AgentConversation) -> dict:
@@ -766,13 +805,11 @@ class RecruitingListService:
                     "rank": entry.rank,
                     "openalex_id": entry.openalex_id,
                     "name": entry.name,
-                    "institution": entry.institution,
-                    "country": entry.country,
+                    **_position(entry, filters),
                     "reason": entry.reason,
                     "h_index": entry.h_index,
                     "works_count": entry.works_count,
                     "cited_by_count": entry.cited_by_count,
-                    "sector": shown_sector(entry_values(entry), filters),
                     "experience_years": experience_years(entry.first_paper_year),
                     "email": entry.email,
                     "email_status": entry.email_status,
@@ -795,18 +832,33 @@ class RecruitingListService:
             ]
         return _fit_read(result)
 
-    def representation(self, conversation: AgentConversation) -> dict:
-        """The list as the API returns it."""
+    def representation(
+        self, conversation: AgentConversation, *, limit: int | None = None
+    ) -> dict:
+        """The list as the API returns it, cut to the top ``limit`` people.
+
+        ``full_access`` says nothing was cut; ``more_people`` that the list
+        holds people below the cut (a flag only, never how many).
+        """
         recruiting_list = self._list(conversation)
-        summary = {**self.summary(conversation), **self.filters_state(conversation)}
+        summary = {
+            **self.summary(conversation, limit=limit),
+            **self.filters_state(conversation),
+            "full_access": limit is None,
+        }
         if recruiting_list is None:
-            return {**summary, "people": [], "removed": []}
-        entries = recruiting_list.entries.order_by("rank", "id")
+            return {**summary, "more_people": False, "people": [], "removed": []}
+        entries = list(
+            recruiting_list.entries.order_by("rank", "id")[: _plus_one(limit)]
+        )
+        more_people = limit is not None and len(entries) > limit
+        entries = entries[:limit]
         removed = RecruitingListEntry.all_objects.filter(
             recruiting_list=recruiting_list, is_removed=True
         ).order_by("-is_removed_date", "-id")
         return {
             **summary,
+            "more_people": more_people,
             "people": [
                 self.person(entry, SearchFilters.from_stored(recruiting_list.filters))
                 for entry in entries
@@ -825,14 +877,13 @@ class RecruitingListService:
     def person(
         entry: RecruitingListEntry, filters: SearchFilters | None = None
     ) -> dict:
-        """One person as the API returns them; ``filters`` pick the sector
-        shown (``shown_sector``)."""
+        """One person as the API returns them; ``filters`` pick the
+        institution, country and sector shown (``shown_position``)."""
         return {
             "rank": entry.rank,
             "openalex_id": entry.openalex_id,
             "name": entry.name,
-            "institution": entry.institution,
-            "country": entry.country,
+            **_position(entry, filters),
             "reason": entry.reason,
             "orcid": entry.orcid,
             "orcid_url": orcid_url(entry.orcid),
@@ -843,7 +894,6 @@ class RecruitingListService:
             "h_index": entry.h_index,
             "works_count": entry.works_count,
             "cited_by_count": entry.cited_by_count,
-            "sector": shown_sector(entry_values(entry), filters),
             "first_paper_year": entry.first_paper_year,
             "experience_years": experience_years(entry.first_paper_year),
             "key_papers": [
@@ -858,14 +908,17 @@ class RecruitingListService:
             "matched_papers_count": len(entry.works),
         }
 
-    def export_csv(self, conversation: AgentConversation) -> str:
-        """The list as CSV, best fit first; people the user removed are left out."""
+    def export_csv(
+        self, conversation: AgentConversation, *, limit: int | None = None
+    ) -> str:
+        """The list as CSV, best fit first, the top ``limit`` people only;
+        people the user removed are left out."""
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(CSV_HEADER)
         recruiting_list = self._list(conversation)
         entries = (
-            recruiting_list.entries.order_by("rank", "id")
+            recruiting_list.entries.order_by("rank", "id")[:limit]
             if recruiting_list is not None
             else []
         )
@@ -875,6 +928,7 @@ class RecruitingListService:
             else None
         )
         for entry in entries:
+            position = _position(entry, filters)
             papers = []
             for index in range(KEY_PAPERS):
                 work = entry.works[index] if index < len(entry.works) else {}
@@ -885,8 +939,8 @@ class RecruitingListService:
                     for value in (
                         entry.rank,
                         entry.name,
-                        entry.institution,
-                        entry.country,
+                        position["institution"],
+                        position["country"],
                         entry.reason,
                         entry.orcid,
                         entry.email,
@@ -895,7 +949,7 @@ class RecruitingListService:
                         entry.h_index,
                         entry.works_count,
                         entry.cited_by_count,
-                        shown_sector(entry_values(entry), filters),
+                        position["sector"],
                         entry.first_paper_year,
                         experience_years(entry.first_paper_year),
                         *papers,

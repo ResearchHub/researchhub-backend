@@ -28,6 +28,9 @@ from research_ai.services.notebook_chat.people_search_tools import (
     PeopleSearchToolset,
 )
 from research_ai.services.notebook_chat.workflows import WorkflowTurn
+from research_ai.services.recruiting_chat.access_service import (
+    RecruitingAccessService,
+)
 from research_ai.services.recruiting_chat.contact_service import (
     RecruitingContactService,
 )
@@ -35,6 +38,9 @@ from research_ai.services.recruiting_chat.contact_tools import (
     RecruitingContactToolset,
 )
 from research_ai.services.recruiting_chat.filter_tools import RecruitingFilterToolset
+from research_ai.services.recruiting_chat.limits import (
+    RECRUITING_WORKFLOW as RECRUITING_WORKFLOW,  # re-exported
+)
 from research_ai.services.recruiting_chat.list_service import RecruitingListService
 from research_ai.services.recruiting_chat.list_tools import RecruitingListToolset
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
@@ -43,7 +49,6 @@ from research_ai.services.researcher_profile.openalex_tools import (
     OpenAlexToolset,
 )
 
-RECRUITING_WORKFLOW = "recruiting_chat"
 # Author record fields the filters need beyond find_people's own.
 PERSON_AUTHOR_FIELDS = ("counts_by_year",)
 
@@ -121,7 +126,11 @@ class RecruitingWorkflow:
     search's people so ``set_list`` can accept them in any later turn, and
     ``people_filter`` returns the search's saved filters at each call.
     ``pass_service`` decides who is extended; ``contact_service`` runs their
-    email lookups.
+    email lookups; ``access_service`` applies the free-account limits: the
+    list tools say how much of the list the recruiter sees, ``set_filters``
+    works for a free account in a chat's first turn only, and the model's
+    reasoning is kept out of the stream preview while the owner sees only
+    part of the list (``hides_thinking``).
     """
 
     native_tools = frozenset()
@@ -134,10 +143,16 @@ class RecruitingWorkflow:
         people_search_toolset_factory: Callable[..., PeopleSearchToolset] | None = None,
         pass_service: RecruitingPassService | None = None,
         contact_service: RecruitingContactService | None = None,
+        access_service: RecruitingAccessService | None = None,
     ):
         self._screening = screening_service
         self.lists = RecruitingListService() if list_service is None else list_service
         self.passes = RecruitingPassService() if pass_service is None else pass_service
+        self.access = (
+            RecruitingAccessService(pass_service=self.passes)
+            if access_service is None
+            else access_service
+        )
         self._contact_service = contact_service
         self._people_search_toolset_factory = (
             PeopleSearchToolset
@@ -151,6 +166,12 @@ class RecruitingWorkflow:
         if self._screening is not None:
             return self._screening
         return MessageScreeningService(questions=SCREENING_QUESTIONS)
+
+    def hides_thinking(self, conversation) -> bool:
+        """Whether the turn's reasoning stays out of the browser: while the
+        owner sees only part of the list, it would name people they may not
+        see."""
+        return not self.access.visibility(conversation).full_access
 
     def system_prompt(self) -> str:
         return build_recruiting_chat_system_prompt()
@@ -177,10 +198,14 @@ class RecruitingWorkflow:
                 report_pool_size=False,
             ),
             list_toolset=RecruitingListToolset(
-                conversation=conversation, list_service=self.lists
+                conversation=conversation,
+                list_service=self.lists,
+                shown_limit=lambda: self.access.visibility(conversation).limit,
             ),
             filter_toolset=RecruitingFilterToolset(
-                conversation=conversation, list_service=self.lists
+                conversation=conversation,
+                list_service=self.lists,
+                allowed=lambda: self.access.may_set_filters(conversation),
             ),
             # Closed-access works too, as in the assistant.
             openalex_toolset=OpenAlexToolset(

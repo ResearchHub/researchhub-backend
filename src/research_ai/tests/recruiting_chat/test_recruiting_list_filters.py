@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 
 from research_ai.models import RecruitingCandidate, RecruitingList, RecruitingListEntry
 from research_ai.services.recruiting_chat.filter_tools import (
@@ -300,6 +301,180 @@ class RecruitingListFilterTests(TestCase):
             ["Sector", "First paper year", "Years since first paper"],
         )
         self.assertEqual(row[start : start + 3], ["industry", "2016", "10"])
+
+
+def _place(bare, name, country, kind="education", parents=()):
+    """One OpenAlex ``last_known_institutions`` entry."""
+    return {
+        "id": f"https://openalex.org/{bare}",
+        "display_name": name,
+        "country_code": country,
+        "type": kind,
+        "lineage": [f"https://openalex.org/{p}" for p in (bare, *parents)],
+    }
+
+
+def two_places(index, first, second):
+    """A person whose first listed institution is ``first``; the table shows it
+    (``institution``/``country``) unless a filter says otherwise."""
+    return person(
+        index,
+        institution=first["display_name"],
+        country=first["country_code"],
+        openalex_author={
+            "last_known_institutions": [first, second],
+            "counts_by_year": [{"year": timezone.now().year, "works_count": 1}],
+        },
+    )
+
+
+class ShownPositionTests(TestCase):
+    """The institution, country and sector shown agree with the filters."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            username="recruiter@researchhub_test.com",
+            email="recruiter@researchhub_test.com",
+        )
+        self.conversation = RecruitingChatService().create_conversation(self.user)
+        self.lists = RecruitingListService()
+
+    def _list(self, *people):
+        self.lists.record_candidates(self.conversation, list(people))
+        self.lists.set_list(
+            self.conversation,
+            [{"openalex_id": p["openalex_id"], "reason": "Fits."} for p in people],
+        )
+
+    def _shown(self):
+        """(institution, country, sector) of the first row in each output."""
+        api = RecruitingChatService().get_list(self.conversation)["people"][0]
+        agent = self.lists.read(self.conversation)["people"][0]
+        rows = list(csv.reader(io.StringIO(self.lists.export_csv(self.conversation))))
+        header, row = rows[0], rows[1]
+        return {
+            "api": (api["institution"], api["country"], api["sector"]),
+            "agent": (agent["institution"], agent["country"], agent["sector"]),
+            "csv": (
+                row[header.index("Institution")],
+                row[header.index("Country")],
+                row[header.index("Sector")],
+            ),
+        }
+
+    def test_only_at_shows_the_matching_institution_listed_second(self):
+        # Arrange: works first for a company, second at a lab of I9.
+        self._list(
+            two_places(
+                1,
+                _place("I1", "Example Corp", "US", kind="company"),
+                _place("I2", "Example Lab", "DE", kind="facility", parents=("I9",)),
+            )
+        )
+
+        # Act
+        self.lists.replace_filters(
+            self.conversation,
+            SearchFilters(institutions_include=(("I9", "Example University"),)),
+        )
+
+        # Assert
+        for output, shown in self._shown().items():
+            with self.subTest(output=output):
+                self.assertEqual(shown, ("Example Lab", "DE", "academia"))
+
+    def test_a_country_filter_shows_the_institution_in_that_country(self):
+        # Arrange
+        self._list(
+            two_places(
+                1,
+                _place("I1", "Example Institute", "US"),
+                _place("I2", "Example University", "FR"),
+            )
+        )
+
+        # Act
+        self.lists.replace_filters(self.conversation, SearchFilters(countries=("FR",)))
+
+        # Assert
+        for output, shown in self._shown().items():
+            with self.subTest(output=output):
+                self.assertEqual(shown, ("Example University", "FR", "academia"))
+
+    def test_all_institution_filters_must_hold_for_the_same_institution(self):
+        # Arrange: one place is in France, the other is the company.
+        self._list(
+            two_places(
+                1,
+                _place("I1", "Example University", "FR"),
+                _place("I2", "Example Corp", "FR", kind="company"),
+            )
+        )
+
+        # Act
+        self.lists.replace_filters(
+            self.conversation, SearchFilters(countries=("FR",), sectors=("industry",))
+        )
+
+        # Assert
+        self.assertEqual(self._shown()["api"], ("Example Corp", "FR", "industry"))
+
+    def test_a_row_stored_without_names_falls_back_to_its_institution(self):
+        # Arrange: a row written before institution names were kept.
+        self._list(
+            two_places(
+                1,
+                _place("I1", "Example Corp", "US", kind="company"),
+                _place("I2", "Example University", "FR"),
+            )
+        )
+        entry = RecruitingListEntry.objects.get(openalex_id="A1")
+        for place in entry.current_institutions:
+            place.pop("name")
+        entry.save(update_fields=["current_institutions"])
+
+        # Act
+        self.lists.replace_filters(self.conversation, SearchFilters(countries=("FR",)))
+
+        # Assert: the stored first institution, as before this change.
+        self.assertEqual(self._shown()["api"], ("Example Corp", "US", "academia"))
+
+    def test_without_institution_filters_the_first_institution_stands(self):
+        # Arrange
+        self._list(
+            two_places(
+                1,
+                _place("I1", "Example Corp", "US", kind="company"),
+                _place("I2", "Example University", "FR"),
+            )
+        )
+
+        # Act
+        self.lists.replace_filters(
+            self.conversation, SearchFilters(published_within_years=5)
+        )
+
+        # Assert
+        for output, shown in self._shown().items():
+            with self.subTest(output=output):
+                self.assertEqual(shown, ("Example Corp", "US", "industry"))
+
+    def test_new_rows_keep_institution_names(self):
+        # Act
+        self._list(
+            two_places(
+                1,
+                _place("I1", "Example Corp", "US", kind="company"),
+                _place("I2", "Example University", "FR"),
+            )
+        )
+
+        # Assert
+        entry = RecruitingListEntry.objects.get(openalex_id="A1")
+        self.assertEqual(
+            [place["name"] for place in entry.current_institutions],
+            ["Example Corp", "Example University"],
+        )
 
 
 class SetFiltersToolTests(TestCase):

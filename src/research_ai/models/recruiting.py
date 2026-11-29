@@ -61,6 +61,14 @@ class RecruitingList(DefaultModel):
         blank=True,
         db_comment="The search's filters, as the API shows them; empty means none.",
     )
+    full_access_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "When an extended account first viewed the list or ran a turn on "
+            "it; from then on its owner sees it whole, pass or not."
+        ),
+    )
     filters_from_brief = models.JSONField(
         default=list,
         blank=True,

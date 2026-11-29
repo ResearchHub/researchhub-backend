@@ -11,6 +11,7 @@ in one line (``summary``) and the list version it left.
 """
 
 import logging
+from collections.abc import Callable
 
 from research_ai.models import AgentConversation
 from research_ai.services.agent import Tool
@@ -23,6 +24,7 @@ from research_ai.services.recruiting_chat.filters import (
     FiltersError,
     validate_filters,
 )
+from research_ai.services.recruiting_chat.limits import FILTERS_LOCKED_CODE
 from research_ai.services.recruiting_chat.list_service import RecruitingListService
 
 logger = logging.getLogger(__name__)
@@ -101,9 +103,13 @@ class RecruitingFilterToolset:
         *,
         conversation: AgentConversation,
         list_service: RecruitingListService | None = None,
+        allowed: Callable[[], bool] | None = None,
     ):
+        """``allowed`` says whether filters may be set now (a free account
+        may only during a chat's first turn); ``None`` always allows."""
         self._conversation = conversation
         self._lists = RecruitingListService() if list_service is None else list_service
+        self._allowed = allowed
 
     def build_tools(self) -> list[Tool]:
         return [
@@ -129,6 +135,16 @@ class RecruitingFilterToolset:
 
     def _set_filters(self, args: dict) -> dict:
         args = args or {}
+        if self._allowed is not None and not self._allowed():
+            return {
+                "error": (
+                    "Filters can be changed after the first message only with "
+                    "the ResearchHub Recruiting pass. Tell the recruiter that "
+                    "changing filters comes with the pass; the filters in "
+                    "force stay as they are."
+                ),
+                "code": FILTERS_LOCKED_CODE,
+            }
         if not args:
             return {"error": "Give at least one filter to set."}
         try:

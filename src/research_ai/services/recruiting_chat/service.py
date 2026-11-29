@@ -18,6 +18,13 @@ fails, writes a ``Filters changed: ...`` line into the chat as the
 recruiter's own message, and makes that line the trigger of one ordinary
 turn that refills the list; when the daily budget is spent, the line is
 written without a turn.
+
+Free accounts are limited by ``access_service``: every route here that sends
+list data to the browser cuts it to what the owner may see (``visibility``),
+a person below the cut is "not on the list" for the person routes, messages
+are checked under the conversation's lock before a turn is created, and a
+chat whose list the owner sees only in part keeps the model's reasoning
+(thinking, and the names and papers in tool details) out of its activity.
 """
 
 from django.db import transaction
@@ -27,6 +34,10 @@ from research_ai.services.agent_persistence import AgentConversationBusyError
 from research_ai.services.notebook_chat.service import (
     ACTIVITY_ALL,
     NotebookChatService,
+)
+from research_ai.services.recruiting_chat.access_service import (
+    RecruitingAccessService,
+    Visibility,
 )
 from research_ai.services.recruiting_chat.filters import (
     changed_line,
@@ -47,6 +58,37 @@ WORKFLOW = RECRUITING_WORKFLOW
 REFILL_STARTED = "started"
 REFILL_SKIPPED_BUDGET = "skipped_budget"
 _ACTIVE = (AgentExecution.Status.PENDING, AgentExecution.Status.RUNNING)
+# Tool calls whose detail is the recruiter's own kind of text, safe to keep.
+_SAFE_DETAIL_TOOLS = frozenset(
+    {"find_people", "set_filters", "web_fetch", "search_institutions"}
+)
+
+
+def _redact(data: dict) -> None:
+    """Keep what could name a hidden person out of a chat's activity.
+
+    Drops reasoning (``thinking`` items and stream items), citation sources,
+    and every tool detail but the recruiter's own kind of text. Narration and
+    answers are the model's replies to the recruiter, which its prompt and
+    the list tools keep to the people shown.
+    """
+    for execution in data.get("executions") or []:
+        if "activity" in execution:
+            kept = []
+            for item in execution["activity"]:
+                if item.get("type") == "thinking":
+                    continue
+                if item.get("type") == "tool_call":
+                    item.pop("sources", None)
+                    if item.get("tool") not in _SAFE_DETAIL_TOOLS:
+                        item.pop("detail", None)
+                kept.append(item)
+            execution["activity"] = kept
+        stream = execution.get("stream")
+        if isinstance(stream, dict) and isinstance(stream.get("items"), list):
+            stream["items"] = [
+                item for item in stream["items"] if item.get("type") != "thinking"
+            ]
 
 
 class RecruitingChatService:
@@ -67,10 +109,16 @@ class RecruitingChatService:
         people_search_toolset_factory=None,
         pass_service=None,
         contact_service=None,
+        access_service: RecruitingAccessService | None = None,
         **engine_kwargs,
     ):
         self.lists = RecruitingListService() if list_service is None else list_service
         self.passes = RecruitingPassService() if pass_service is None else pass_service
+        self.access = (
+            RecruitingAccessService(pass_service=self.passes)
+            if access_service is None
+            else access_service
+        )
         if engine is None:
             workflow = RecruitingWorkflow(
                 screening_service=screening_service,
@@ -78,6 +126,7 @@ class RecruitingChatService:
                 people_search_toolset_factory=people_search_toolset_factory,
                 pass_service=pass_service,
                 contact_service=contact_service,
+                access_service=self.access,
             )
             engine = NotebookChatService(
                 workflow=WORKFLOW, workflows={WORKFLOW: workflow}, **engine_kwargs
@@ -128,15 +177,36 @@ class RecruitingChatService:
     def representation(
         self, conversation: AgentConversation, *, activity_scope: str = ACTIVITY_ALL
     ) -> dict:
-        """The chat projection plus a summary of its list."""
+        """The chat projection plus a summary of its list and ``access``.
+
+        The list summary counts only the people the owner may see; while
+        that is part of the list, the activity is redacted (``_redact``).
+        """
+        visibility = self.access.visibility(conversation)
         data = self.engine.representation(conversation, activity_scope=activity_scope)
-        data["list"] = self.lists.summary(conversation)
+        data["list"] = self.lists.summary(conversation, limit=visibility.limit)
+        data["access"] = self.access.chat_access(conversation)
+        if not visibility.full_access:
+            _redact(data)
         return data
 
     def submit_message(
         self, conversation: AgentConversation, text: str, **options
     ) -> AgentExecution:
-        return self.engine.submit_message(None, conversation, text, **options)
+        """Queue the recruiter's message as a turn, within the account's limits.
+
+        Raises ``RecruitingLimitError`` (nothing created, nothing reserved)
+        when a free account's limit refuses it; the check and the turn share
+        the conversation's lock, so concurrent sends cannot both pass.
+        """
+        # A dead worker's turn would otherwise hold the engine's busy check.
+        self.engine.reclaim_lost_work(user=conversation.user)
+        with transaction.atomic():
+            locked = AgentConversation.objects.select_for_update().get(
+                id=conversation.id
+            )
+            self.access.check_send(locked)
+            return self.engine.submit_message(None, conversation, text, **options)
 
     def cancel_active_turn(
         self, conversation: AgentConversation
@@ -145,10 +215,15 @@ class RecruitingChatService:
 
     # -- the list -----------------------------------------------------------
 
+    def visibility(self, conversation: AgentConversation) -> Visibility:
+        return self.access.visibility(conversation)
+
     def get_list(self, conversation: AgentConversation) -> dict:
+        """The list as its owner may see it (see ``access_service``)."""
+        visibility = self.access.visibility(conversation)
         return {
             "conversation_id": conversation.id,
-            **self.lists.representation(conversation),
+            **self.lists.representation(conversation, limit=visibility.limit),
             "filters_editable": self.may_edit_filters(conversation.user),
         }
 
@@ -180,6 +255,8 @@ class RecruitingChatService:
                     "agent conversation already has an active execution"
                 )
             filters = validate_filters(data)
+            # Only extended accounts get here; their turn makes it full access.
+            self.access.mark_full_access(conversation, create=True)
             change = self.lists.replace_filters(conversation, filters)
             line = changed_line(filters)
             try:
@@ -199,14 +276,24 @@ class RecruitingChatService:
     def remove_person(
         self, conversation: AgentConversation, openalex_id: str
     ) -> dict | None:
-        """Take a person off the chat's list for good; ``None`` if not on it."""
-        summary = self.lists.remove_person(conversation, openalex_id)
-        if summary is not None:
-            self.engine.events.publish(conversation.id, None, LIST_UPDATED)
-        return summary
+        """Take a person off the chat's list for good; ``None`` if not on it
+        or not among the people the owner may see."""
+        visibility = self.access.visibility(conversation)
+        removed = self.lists.remove_person(
+            conversation, openalex_id, limit=visibility.limit
+        )
+        if removed is None:
+            return None
+        self.engine.events.publish(conversation.id, None, LIST_UPDATED)
+        # Removing one uses up one of a free account's visible places.
+        return self.lists.summary(
+            conversation, limit=self.access.visibility(conversation).limit
+        )
 
     def export_csv(self, conversation: AgentConversation) -> str:
-        return self.lists.export_csv(conversation)
+        """The list as CSV, only the people the owner may see."""
+        limit = self.access.visibility(conversation).limit
+        return self.lists.export_csv(conversation, limit=limit)
 
     # -- worker path --------------------------------------------------------
 
