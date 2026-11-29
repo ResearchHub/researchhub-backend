@@ -154,7 +154,7 @@ class RecruitingFilterToolset:
         try:
             change = self._lists.apply_brief_filters(self._conversation, values)
             summary = self._lists.summary(self._conversation)
-        except Exception:  # noqa: BLE001 - handlers report, never raise
+        except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception(
                 "set_filters failed (conversation=%s)", self._conversation.id
             )
