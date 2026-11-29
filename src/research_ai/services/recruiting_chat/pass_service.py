@@ -1,4 +1,4 @@
-"""The ResearchHub Recruiting pass: a monthly subscription for extended use.
+"""The Scientist Finder pass: a monthly subscription for extended use.
 
 - **Buying** goes through the purchase app's Stripe Checkout
   (``create_checkout``); an account has at most one live subscription. Each
@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 PASS_PRICE_USD = 50
 PASS_PRICE_CENTS = PASS_PRICE_USD * 100
 PASS_INTERVAL = "month"
-PASS_PRODUCT_NAME = "ResearchHub Recruiting pass (monthly)"
+PASS_PRODUCT_NAME = "Scientist Finder by ResearchHub pass (monthly)"
 MANUAL_PASS_DAYS = 30
 ONE_OFF_PASS_DAYS = 30
 
@@ -62,7 +62,7 @@ _MAX_RETURN_PATH_CHARS = 500
 
 # Refusal and failure codes the REST API returns (``code`` in the body).
 PASS_REQUIRED_CODE = "recruiting_pass_required"
-PASS_REQUIRED_DETAIL = "Email lookup comes with the ResearchHub Recruiting pass."
+PASS_REQUIRED_DETAIL = "Email lookup comes with the Scientist Finder pass."
 CHECKOUT_FAILED_CODE = "recruiting_checkout_failed"
 CHECKOUT_FAILED_DETAIL = "Could not start the checkout. Try again in a moment."
 ALREADY_SUBSCRIBED_CODE = "recruiting_already_subscribed"

@@ -56,7 +56,7 @@ SCREENING_QUESTIONS = {
     "off_purpose": {
         "type": "noul",
         "instructions": (
-            "ResearchHub Recruiting helps recruiters find researchers to hire: "
+            "Scientist Finder helps recruiters find researchers to hire: "
             "the user describes a role or the expertise wanted, pastes or "
             "attaches a job description or a link to one, and refines a "
             "ranked list of researchers. Judging the latest message together "
