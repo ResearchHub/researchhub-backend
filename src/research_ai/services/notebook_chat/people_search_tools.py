@@ -891,11 +891,7 @@ class PeopleSearchToolset:
         pool = ThreadPoolExecutor(max_workers=3)
         try:
             started = time.monotonic()
-            position_future = (
-                pool.submit(call.position_people, position_query)
-                if position_query
-                else None
-            )
+            position_future = pool.submit(call.position_people, position_query)
             semantic_future = pool.submit(
                 call.works,
                 "semantic search",
@@ -918,19 +914,13 @@ class PeopleSearchToolset:
             )
         finally:
             pool.shutdown(wait=False)
-        position_works = (
-            call.position_works(position_people, [*base, search])
-            if position_people
-            else []
-        )
+        position_works = call.position_works(position_people or [], [*base, search])
         lookup = _FilteredLookup(call, people_filter, count)
         works = list(keyword or [])
         pages = 1
         more = keyword is not None and len(keyword) >= _MAX_KEYWORD_WORKS
         while True:
-            keyword_ranking = (
-                _merge_by_relevance(works, position_works) if position_works else works
-            )
+            keyword_ranking = _merge_by_relevance(works, position_works)
             fused = _fuse(
                 [ranking for ranking in (semantic, keyword_ranking) if ranking]
             )
@@ -962,11 +952,7 @@ class PeopleSearchToolset:
             "current-position pass: %s",
             pages,
             len(lookup.verdicts),
-            "not run"
-            if position_query is None
-            else "no answer"
-            if position_people is None
-            else f"{len(position_people)} people, {len(position_works)} papers",
+            _pass_summary(position_query, position_people, position_works),
         )
         return self._result(
             call,
@@ -1152,10 +1138,8 @@ def _compact_json(value: dict) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def _within(future: Future | None, seconds: float):
+def _within(future: Future, seconds: float):
     """The future's result if it is there within ``seconds``, else ``None``."""
-    if future is None:
-        return None
     try:
         return future.result(timeout=max(0.0, seconds))
     except TimeoutError:
@@ -1176,8 +1160,10 @@ def _merge_by_relevance(ranked: list[dict], extra: list[dict]) -> list[dict]:
     Both lists answer one keyword query, so their ``relevance_score`` values
     compare. ``ranked`` keeps its own order whatever its scores say, and at
     equal scores its work comes first. A work without a score counts as
-    scoring nothing.
+    scoring nothing. Without ``extra``, ``ranked`` is returned as it is.
     """
+    if not extra:
+        return ranked
     seen = {normalize_openalex_id(work.get("id")).upper() for work in ranked}
     new = []
     for work in sorted(extra, key=lambda work: -_relevance(work)):
@@ -1186,6 +1172,17 @@ def _merge_by_relevance(ranked: list[dict], extra: list[dict]) -> list[dict]:
             seen.add(key)
             new.append(work)
     return list(heapq.merge(ranked, new, key=lambda work: -_relevance(work)))
+
+
+def _pass_summary(
+    query: dict | None, people: list[str] | None, works: list[dict]
+) -> str:
+    """What the current-position pass did in one search, for the log."""
+    if query is None:
+        return "not run"
+    if people is None:
+        return "no answer"
+    return f"{len(people)} people, {len(works)} papers"
 
 
 def _reason(exc: Exception) -> str:
@@ -1267,14 +1264,16 @@ class _Call:
             return None
         return [w for w in response.get("results") or [] if isinstance(w, dict)]
 
-    def position_people(self, query: dict) -> list[str] | None:
+    def position_people(self, query: dict | None) -> list[str] | None:
         """Bare ids of the authors the current-position ``query`` returns,
         those with the most matching papers first.
 
-        ``None`` when the request failed or OpenAlex refused the query (it
-        turns down one it expects to be slow, ``query_too_slow``). Quiet: the
-        search stands without this.
+        ``None`` without a query (nothing is sent), when the request failed,
+        or when OpenAlex refused the query (it turns down one it expects to
+        be slow, ``query_too_slow``). Quiet: the search stands without this.
         """
+        if query is None:
+            return None
         response = self._get(
             "current-position query",
             "",  # query objects are sent to the API root
@@ -1284,12 +1283,13 @@ class _Call:
         if response is None:
             return None
         groups = response.get("group_by")
-        ids: list[str] = []
-        for group in groups if isinstance(groups, list) else []:
-            key = group.get("key") if isinstance(group, dict) else None
-            author_id = normalize_openalex_id(key).upper() if key else ""
-            if _AUTHOR_ID.match(author_id) and author_id not in ids:
-                ids.append(author_id)
+        keys = [
+            normalize_openalex_id(group.get("key")).upper()
+            for group in (groups if isinstance(groups, list) else [])
+            if isinstance(group, dict)
+        ]
+        # In OpenAlex's order, each author once.
+        ids = [key for key in dict.fromkeys(keys) if _AUTHOR_ID.match(key)]
         return ids[:_POSITION_PEOPLE]
 
     def position_works(
@@ -1302,6 +1302,8 @@ class _Call:
             author_ids[i : i + _AUTHOR_BATCH]
             for i in range(0, len(author_ids), _AUTHOR_BATCH)
         ]
+        if not batches:
+            return []
 
         def fetch(batch: list[str]) -> list[dict] | None:
             return self.works(
