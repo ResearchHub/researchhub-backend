@@ -1,12 +1,17 @@
 """``find_people`` with a ``PeopleFilter`` (the recruiting search's filters)."""
 
+import json
+import threading
 from unittest import TestCase
+from unittest.mock import patch
 
 import requests
 
+from research_ai.services.notebook_chat import people_search_tools
 from research_ai.services.notebook_chat.people_search_tools import (
     PeopleSearchToolset,
 )
+from research_ai.services.recruiting_chat.countries import COUNTRIES
 from research_ai.services.recruiting_chat.filters import FilterCheck, SearchFilters
 from research_ai.tests.notebook_chat.test_people_search_tools import (
     FakeOpenAlex,
@@ -563,3 +568,368 @@ class PoolSizeTests(TestCase):
                 self.assertTrue(result["notes"])
                 for note in result["notes"]:
                     self.assertNotRegex(note, r"\d")
+
+
+class PositionOpenAlex(PagedOpenAlex):
+    """A ``PagedOpenAlex`` that also answers the current-position pass.
+
+    ``position`` is the author ids the grouped query returns, best first, or
+    an exception it raises; with ``position_gate`` the query waits on that
+    event before answering (a slow query). ``position_papers`` are the works
+    the fetch of those authors' matching papers picks from, by author id.
+    """
+
+    def __init__(self, *, position=(), position_papers=(), position_gate=None, **kw):
+        super().__init__(**kw)
+        self.position = position
+        self.position_papers = list(position_papers)
+        self.position_gate = position_gate
+
+    def _get(self, path, filters=None):
+        filters = dict(filters or {})
+        if path == "":
+            self.calls.append((path, filters))
+            if self.position_gate is not None:
+                self.position_gate.wait(timeout=10)
+            if isinstance(self.position, Exception):
+                raise self.position
+            return {
+                "group_by": [
+                    {"key": f"https://openalex.org/{author_id}", "count": 1}
+                    for author_id in self.position
+                ]
+            }
+        if path == "works" and "authorships.author.id:" in filters.get("filter", ""):
+            self.calls.append((path, filters))
+            ids = set(
+                filters["filter"].rsplit("authorships.author.id:", 1)[1].split("|")
+            )
+            return {
+                "results": [
+                    work
+                    for work in self.position_papers
+                    if ids
+                    & {
+                        a["author"]["id"].rsplit("/", 1)[-1]
+                        for a in work["authorships"]
+                    }
+                ]
+            }
+        return super()._get(path, filters)
+
+    def position_queries(self):
+        return [json.loads(params["oqo"]) for params in self.calls_to("")]
+
+    def paper_calls(self):
+        return [p for p in super().keyword_calls() if "author.id:" in p["filter"]]
+
+    def keyword_calls(self):
+        return [p for p in super().keyword_calls() if "author.id:" not in p["filter"]]
+
+
+class _BeforeThePass(FilterCheck):
+    """The filters as the search applied them before the pass existed."""
+
+    def author_conditions(self):
+        return None
+
+
+def _scored(index, score):
+    """``_solo(index)`` as a keyword search returns it, with its score."""
+    return {**_solo(index), "relevance_score": score}
+
+
+def _own_surname(index, score=None):
+    """A solo work whose author has a surname nobody shares, so a search over
+    thousands of people does not weigh each against every other as a
+    possible split profile."""
+    letters = "".join(chr(ord("a") + int(digit)) for digit in str(index))
+    work = _work(
+        f"W{index}",
+        f"Paper {index}",
+        [_authorship(f"A{index}", f"Person Placeholder{letters}", "first")],
+    )
+    return work if score is None else {**work, "relevance_score": score}
+
+
+def _refusal():
+    response = requests.Response()
+    response.status_code = 400
+    response._content = json.dumps(
+        {"validation": {"valid": False, "errors": [{"type": "query_too_slow"}]}}
+    ).encode()
+    return requests.HTTPError("400 Client Error", response=response)
+
+
+TYPES = "type:article|review|preprint|book-chapter|dissertation"
+
+
+class CurrentPositionPassTests(TestCase):
+    def _client(self, **kwargs):
+        """A1 and A2 match by keyword; A3 is only found by the pass."""
+        defaults = {
+            "keyword_pages": [[_scored(1, 9.0), _scored(2, 3.0)]],
+            "authors": {f"A{i}": _record(i) for i in (1, 2, 3)},
+            "position": ["A3"],
+            "position_papers": [_scored(3, 6.0)],
+        }
+        return PositionOpenAlex(**{**defaults, **kwargs})
+
+    def test_the_query_carries_each_position_filter_and_no_other(self):
+        # Arrange
+        client = self._client()
+        check = _check(
+            countries=("DE", "FR"),
+            sectors=("industry",),
+            institutions_include=(("I10", "Example University"),),
+            institutions_exclude=(("I20", "Example Corp"),),
+            published_within_years=3,
+            experience=("0-5",),
+        )
+
+        # Act
+        _find(client, check, year_from=2020)
+
+        # Assert: the keyword search's works, grouped by author, kept where
+        # the author's current institutions meet location, sector and
+        # "only at"; nothing for "not from", "last published" or experience.
+        (params,) = client.calls_to("")
+        self.assertEqual(params["per-page"], 200)
+        self.assertEqual(
+            json.loads(params["oqo"]),
+            {
+                "get_rows": "works",
+                "filter_rows": [
+                    {
+                        "column_id": "title_and_abstract.search",
+                        "value": "spike sorting",
+                        "operator": "has",
+                    },
+                    {
+                        "join": "or",
+                        "filters": [
+                            {"column_id": "type", "value": kind}
+                            for kind in TYPES.removeprefix("type:").split("|")
+                        ],
+                    },
+                    {"column_id": "publication_year", "value": 2019, "operator": ">"},
+                ],
+                "group_by": [
+                    {
+                        "column_id": "authorships.author.id",
+                        "where": {
+                            "join": "and",
+                            "filters": [
+                                {
+                                    "join": "or",
+                                    "filters": [
+                                        {
+                                            "column_id": "last_known_institutions."
+                                            "country_code",
+                                            "value": "DE",
+                                        },
+                                        {
+                                            "column_id": "last_known_institutions."
+                                            "country_code",
+                                            "value": "FR",
+                                        },
+                                    ],
+                                },
+                                {
+                                    "column_id": "last_known_institutions.type",
+                                    "value": "company",
+                                },
+                                {
+                                    "column_id": "last_known_institutions.lineage",
+                                    "value": "I10",
+                                },
+                            ],
+                        },
+                    }
+                ],
+                "calculate": [{"measure": "count"}],
+            },
+        )
+        self.assertNotIn("I20", params["oqo"])
+
+    def test_not_from_and_last_published_alone_run_no_pass(self):
+        # Arrange
+        client = self._client()
+        check = _check(
+            institutions_exclude=(("I20", "Example Corp"),),
+            published_within_years=3,
+            experience=("6-10", "11-15"),
+        )
+
+        # Act
+        result = _find(client, check)
+
+        # Assert: no query, no paper fetch, and the keyword search as before.
+        self.assertEqual(client.calls_to(""), [])
+        self.assertEqual(client.paper_calls(), [])
+        self.assertNotIn("relevance_score", client.keyword_calls()[0]["select"])
+        self.assertEqual(_ids(result), ["A1", "A2"])
+
+    def test_a_person_found_only_by_the_pass_is_returned_in_score_order(self):
+        # Arrange: A3's paper scores between A1's and A2's.
+        client = self._client()
+
+        # Act
+        result = _find(client, _check(countries=("DE",)), year_from=2020, max_people=3)
+
+        # Assert
+        self.assertEqual(_ids(result), ["A1", "A3", "A2"])
+        found = result["people"][1]
+        self.assertEqual(found["matched_works_count"], 1)
+        self.assertEqual(found["matched_works"][0]["title"], "Paper 3")
+        self.assertEqual(found["institution"], "Institute 3")
+        self.assertNotIn("notes", result)
+        (papers,) = client.paper_calls()
+        self.assertEqual(
+            papers["filter"],
+            f"{TYPES},publication_year:>2019,"
+            "title_and_abstract.search:spike sorting,"
+            "authorships.author.id:A3",
+        )
+        self.assertEqual(papers["per-page"], 200)
+        self.assertTrue(papers["select"].endswith(",relevance_score"))
+        self.assertTrue(
+            client.keyword_calls()[0]["select"].endswith(",relevance_score")
+        )
+
+    def test_a_paper_both_searches_return_counts_once(self):
+        # Arrange: the pass also returns A1 and the paper already found.
+        client = self._client(
+            position=["A1", "A3"],
+            position_papers=[_scored(1, 9.0), _scored(3, 6.0)],
+        )
+
+        # Act
+        result = _find(client, _check(countries=("DE",)))
+
+        # Assert
+        self.assertEqual(_ids(result), ["A1", "A3", "A2"])
+        self.assertEqual(result["people"][0]["matched_works_count"], 1)
+
+    def test_a_person_from_the_pass_who_fails_the_check_in_code_is_left_out(self):
+        # Arrange: OpenAlex returns A3 for "academia in Germany", and the
+        # fake's author lookup lets them through, but their one current
+        # institution is a company.
+        authors = {"A1": _record(1), "A2": _record(2), "A3": _record(3, kind="company")}
+        client = self._client(authors=authors)
+
+        # Act
+        result = _find(client, _check(countries=("DE",), sectors=("academia",)))
+
+        # Assert
+        self.assertEqual(len(client.paper_calls()), 1)
+        self.assertEqual(_ids(result), ["A1", "A2"])
+
+    def test_a_refused_or_failed_query_changes_nothing(self):
+        # Arrange
+        check = _check(countries=("DE",))
+        before = _find(self._client(), _BeforeThePass(check.filters, year=YEAR))
+        failures = {
+            "refused": _refusal(),
+            "failed": requests.ConnectionError("unavailable"),
+            "timed out": requests.Timeout("too slow"),
+        }
+
+        for name, failure in failures.items():
+            with self.subTest(name):
+                client = self._client(position=failure)
+
+                # Act
+                result = _find(client, check)
+
+                # Assert: the same people and notes as without the pass.
+                self.assertEqual(result, before)
+                self.assertEqual(len(client.calls_to("")), 1)
+                self.assertEqual(client.paper_calls(), [])
+
+    def test_a_query_slower_than_the_wait_changes_nothing(self):
+        # Arrange: the query answers only once the test lets it.
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        check = _check(countries=("DE",))
+        before = _find(self._client(), _BeforeThePass(check.filters, year=YEAR))
+        client = self._client(position_gate=gate)
+
+        # Act
+        with patch.object(people_search_tools, "_POSITION_PASS_SECONDS", 0.05):
+            result = _find(client, check)
+
+        # Assert: the search finished while the query was still out.
+        self.assertFalse(gate.is_set())
+        self.assertEqual(result, before)
+        self.assertEqual(client.paper_calls(), [])
+
+    def test_a_failed_paper_fetch_changes_nothing(self):
+        # Arrange: the query answers, but its people's papers cannot be read.
+        check = _check(countries=("DE",))
+        before = _find(self._client(), _BeforeThePass(check.filters, year=YEAR))
+        client = self._client(position_papers=[])
+
+        # Act
+        with patch.object(
+            client,
+            "_get",
+            side_effect=lambda path, filters=None: (
+                (_ for _ in ()).throw(requests.ConnectionError("unavailable"))
+                if "author.id:" in (filters or {}).get("filter", "")
+                else PositionOpenAlex._get(client, path, filters)
+            ),
+        ):
+            result = _find(client, check)
+
+        # Assert
+        self.assertEqual(result, before)
+
+    def test_a_filter_too_long_for_one_request_runs_no_pass(self):
+        # Arrange: every country there is.
+        client = self._client()
+
+        # Act
+        result = _find(client, _check(countries=tuple(COUNTRIES)))
+
+        # Assert
+        self.assertEqual(client.calls_to(""), [])
+        self.assertEqual(_ids(result), ["A1", "A2"])
+
+    def test_the_request_ceilings_hold_with_the_pass(self):
+        # Arrange: twelve full keyword pages and 250 people from the pass,
+        # all of them in the US, so nobody passes and the search runs on.
+        keyword_pages, authors = [], {}
+        for number in range(12):
+            start = 1000 + number * 200
+            keyword_pages.append(
+                [_own_surname(index) for index in range(start, start + 200)]
+            )
+        position = [f"A{index}" for index in range(5000, 5250)]
+        papers = [_own_surname(index, 1.0) for index in range(5000, 5250)]
+        for index in [*range(1000, 3400), *range(5000, 5250)]:
+            authors[f"A{index}"] = _record(index, country="US")
+        client = PositionOpenAlex(
+            keyword_pages=keyword_pages,
+            authors=authors,
+            position=position,
+            position_papers=papers,
+        )
+
+        # Act
+        result = _find(client, _check(countries=("DE",)))
+
+        # Assert: one query, the papers of its first 200 people in two
+        # requests, and the search's own ceilings as before.
+        self.assertEqual(result["people"], [])
+        self.assertEqual(len(client.calls_to("")), 1)
+        batches = [
+            call["filter"].rsplit("author.id:", 1)[1].split("|")
+            for call in client.paper_calls()
+        ]
+        self.assertEqual(sorted(map(len, batches)), [100, 100])
+        self.assertEqual({i for batch in batches for i in batch}, set(position[:200]))
+        self.assertEqual(len(client.keyword_calls()), 10)
+        self.assertLessEqual(len(client.calls_to("authors")), 30)
+        self.assertLessEqual(len(client.calls), 1 + 10 + 30 + 3)
+        self.assertNotIn("request limit", " ".join(result["notes"]))
