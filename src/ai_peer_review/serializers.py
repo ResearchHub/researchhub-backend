@@ -60,7 +60,6 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
             "label",
             "description",
             "section",
-            "kind",
             "order",
             "state",
             "source",

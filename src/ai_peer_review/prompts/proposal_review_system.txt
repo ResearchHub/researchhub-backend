@@ -144,6 +144,7 @@ Provide:
 2. Rationale and justification fields must be concise and capped:
    - `overall_summary`: max 1000 characters.
    - Each category `rationale`: max 500 characters.
+   - The `overall_impact` category `rationale`: at most 2 complete sentences (and still max 500 characters). It is shown as the lead block of the review, so state the main judgment first.
    - `overall_rationale`: max 500 characters.
    - Each item `justification`: max 500 characters.
    - If a draft exceeds the limit for a field, trim to the cap while preserving the key point.

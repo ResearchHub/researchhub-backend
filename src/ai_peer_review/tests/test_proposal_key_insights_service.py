@@ -7,7 +7,6 @@ from rest_framework.renderers import JSONRenderer
 
 from ai_peer_review.models import (
     KeyInsightCheck,
-    KeyInsightItemKind,
     KeyInsightItemSource,
     KeyInsightItemState,
     KeyInsightItemType,
@@ -310,7 +309,9 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         self.assertEqual(budget.source, KeyInsightItemSource.AI)
         self.assertIsNone(budget.source_comment_id)
 
-    def test_parses_kind_and_facts(self, mock_bedrock, _mock_proposal_markdown):
+    def test_parses_facts_and_drops_money_facts(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
         # Arrange
         raw = json.dumps(
             {
@@ -318,24 +319,17 @@ class RunProposalKeyInsightsServiceTests(TestCase):
                 "facts": [
                     {"label": "Asks", "value": "$48,000"},
                     {"label": "Runs", "value": "18 months"},
+                    {"label": "Budget", "value": "$10k"},
                     {"label": "Bad"},
                     "junk",
                 ],
                 "strengths": [],
                 "weaknesses": [
                     {
-                        "label": "Sample size is not justified",
-                        "description": "D",
-                        "kind": "scientific",
-                        "reviewer_question": "Is there a power calculation?",
-                    },
-                    {
                         "label": "No ethics approval stated",
                         "description": "D",
-                        "kind": "administrative",
                         "reviewer_question": "Is there an IRB letter?",
                     },
-                    {"label": "Unknown kind given", "description": "D", "kind": "x"},
                 ],
             }
         )
@@ -346,21 +340,9 @@ class RunProposalKeyInsightsServiceTests(TestCase):
 
         # Assert
         ki.refresh_from_db()
-        self.assertEqual(
-            ki.facts,
-            [
-                {"label": "Asks", "value": "$48,000"},
-                {"label": "Runs", "value": "18 months"},
-            ],
-        )
-        sci = ki.items.get(label="Sample size is not justified")
-        self.assertEqual(sci.kind, KeyInsightItemKind.SCIENTIFIC)
-        self.assertEqual(sci.reviewer_question, "Is there a power calculation?")
-        admin = ki.items.get(label="No ethics approval stated")
-        self.assertEqual(admin.kind, KeyInsightItemKind.ADMINISTRATIVE)
-        self.assertIsNone(admin.reviewer_question)
-        unknown = ki.items.get(label="Unknown kind given")
-        self.assertEqual(unknown.kind, KeyInsightItemKind.SCIENTIFIC)
+        self.assertEqual(ki.facts, [{"label": "Runs", "value": "18 months"}])
+        item = ki.items.get(label="No ethics approval stated")
+        self.assertEqual(item.reviewer_question, "Is there an IRB letter?")
 
     def test_rewrites_only_reword_decided_items(
         self, mock_bedrock, _mock_proposal_markdown

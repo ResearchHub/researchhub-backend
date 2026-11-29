@@ -269,18 +269,6 @@ class KeyInsightItemSource(models.TextChoices):
     REVIEW = "review", "review"
 
 
-class KeyInsightItemKind(models.TextChoices):
-    """
-    ``scientific`` points need expert judgment (design, sample size, reference
-    test, novelty) and can go to reviewers. ``administrative`` points are a
-    fact that is in the proposal or not (approvals, budget lines, data plan,
-    conflicts of interest, AI disclosure) and go to the author instead.
-    """
-
-    SCIENTIFIC = "scientific", "scientific"
-    ADMINISTRATIVE = "administrative", "administrative"
-
-
 class KeyInsightVerdict(models.TextChoices):
     AGREE = "agree", "agree"
     PARTLY = "partly", "partly"
@@ -322,11 +310,6 @@ class ProposalKeyInsightItem(DefaultModel):
     description = models.TextField(blank=True, default="")
     order = models.PositiveSmallIntegerField(default=0)
     section = models.CharField(max_length=128, null=True, blank=True)
-    kind = models.CharField(
-        max_length=16,
-        choices=KeyInsightItemKind.choices,
-        default=KeyInsightItemKind.SCIENTIFIC,
-    )
     reviewer_question = models.TextField(null=True, blank=True)
     state = models.CharField(
         max_length=16,

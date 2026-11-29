@@ -7,7 +7,6 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 
 from ai_peer_review.models import (
-    KeyInsightItemKind,
     KeyInsightItemSource,
     KeyInsightItemState,
     KeyInsightItemType,
@@ -143,14 +142,10 @@ class ProposalKeyInsightsService:
             source_review = row.get("source_review")
             if isinstance(source_review, bool) or not isinstance(source_review, int):
                 source_review = None
-            kind = row.get("kind")
-            if kind not in KeyInsightItemKind.values:
-                kind = KeyInsightItemKind.SCIENTIFIC
             out.append(
                 {
                     "label": label,
                     "description": desc,
-                    "kind": kind,
                     "section": ProposalKeyInsightsService._optional_text(
                         row, "section", 128
                     ),
@@ -162,11 +157,16 @@ class ProposalKeyInsightsService:
             )
         return out
 
+    _MONEY_FACT_LABELS = frozenset({"asks", "ask", "amount", "budget", "funding"})
     _FACT_LIMIT = 6
 
     @staticmethod
     def _parse_facts(raw: object) -> list[dict[str, str]]:
-        """``facts``: short label/value pairs (Asks, Runs, Tests, Team)."""
+        """
+        ``facts``: short label/value pairs (Runs, Tests, Team). The amount
+        asked comes from the proposal's fundraise goal, never the AI, so any
+        money fact the model returns is dropped.
+        """
         out: list[dict[str, str]] = []
         if not isinstance(raw, list):
             return out
@@ -178,6 +178,8 @@ class ProposalKeyInsightsService:
             if not isinstance(label, str) or not isinstance(value, str):
                 continue
             label, value = label.strip()[:40], value.strip()[:200]
+            if label.lower() in ProposalKeyInsightsService._MONEY_FACT_LABELS:
+                continue
             if label and value:
                 out.append({"label": label, "value": value})
         return out
@@ -260,13 +262,7 @@ class ProposalKeyInsightsService:
                         label=row.get("label") or "",
                         description=row.get("description") or "",
                         section=row.get("section"),
-                        kind=row.get("kind") or KeyInsightItemKind.SCIENTIFIC,
-                        # Only scientific points go to reviewers.
-                        reviewer_question=(
-                            row.get("reviewer_question")
-                            if row.get("kind") != KeyInsightItemKind.ADMINISTRATIVE
-                            else None
-                        ),
+                        reviewer_question=row.get("reviewer_question"),
                         source=(
                             KeyInsightItemSource.REVIEW
                             if source_comment_id
@@ -292,7 +288,7 @@ class ProposalKeyInsightsService:
         lines: list[str] = []
         for item in kept:
             lines.append(
-                f"- id {item.id}, {item.item_type}, {item.kind}, {item.state}: "
+                f"- id {item.id}, {item.item_type}, {item.state}: "
                 f"{item.label} - {item.description}"
             )
             if item.state in DECIDED_STATES:
