@@ -465,7 +465,11 @@ OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL = "oauth2_provider.AccessToken"
 
 OAUTH2_PROVIDER = {
     "OIDC_ISS_ENDPOINT": OAUTH_ISSUER,
-    "SCOPES": {"read": "Read your own and shared ResearchHub data"},
+    "SCOPES": {
+        "read": "Read your own and shared ResearchHub data",
+        "draft": "Create private drafts in your ResearchHub workspace.",
+    },
+    "DEFAULT_SCOPES": ["read"],
     "OAUTH2_GRANT_TYPES_SUPPORTED": [
         "authorization_code",
         "refresh_token",
