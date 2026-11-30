@@ -10,7 +10,9 @@ full and may always send. A free account gets the limits in ``limits``:
   list a free account sees the top ``FREE_VISIBLE_PEOPLE`` by rank, less one
   per person removed by hand (floor 0), and nothing else: ``Visibility.limit``
   is what every route that sends list data to the browser cuts the list to,
-  and hidden people are treated as not on the list.
+  and people below it are treated as not on the list. The top people are
+  counted among those shown: anyone a filter change hid is not on the list
+  for any account.
 - **Sending.** ``check_send`` runs under the conversation's lock, before a
   turn is created or budget reserved: a full-access chat is locked once the
   pass has ended, a brief needs a search left, and a free search takes

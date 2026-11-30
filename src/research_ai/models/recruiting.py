@@ -81,6 +81,24 @@ class RecruitingList(DefaultModel):
             "messages and the recruiter has not changed since."
         ),
     )
+    unread_change_version = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "Version of the latest change made outside an agent turn (the "
+            "recruiter's filters); null once the agent revised the list from "
+            "a read of that version or later."
+        ),
+    )
+    filter_line_sequences = models.JSONField(
+        default=list,
+        db_default=[],
+        blank=True,
+        db_comment=(
+            "Chat sequences of the lines the recruiter's filter changes wrote; "
+            "every other message of theirs was typed."
+        ),
+    )
 
     class Meta:
         db_table = "research_ai_recruiting_list"
@@ -92,7 +110,9 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
     Everything but ``rank`` and ``reason`` is copied from the person's
     ``RecruitingCandidate`` record when the agent adds them. A person the
     agent drops is deleted; one the user removes is soft-deleted instead, so
-    the row keeps them off the list for good.
+    the row keeps them off the list for good. A person a filter change takes
+    off is hidden (``hidden_sequence``): the row keeps their place, reason and
+    email, and they are on the list again once it is cleared.
     """
 
     recruiting_list = models.ForeignKey(
@@ -103,7 +123,21 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
     )
     openalex_id = models.CharField(max_length=32)
     rank = models.PositiveIntegerField(
-        null=True, blank=True, db_comment="1-based; null once the user removed them."
+        null=True,
+        blank=True,
+        db_comment=(
+            "Place in the saved order, which shown and hidden people share and "
+            "which may have gaps; null once the user removed them. The rank "
+            "shown is the position among the shown people."
+        ),
+    )
+    hidden_sequence = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "The chat's next message sequence when a filter change hid them, "
+            "to tell what was typed since; null while they are shown."
+        ),
     )
     reason = models.TextField(
         blank=True, db_comment="The agent's one line on why they fit."
@@ -171,6 +205,10 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
                 name="ra_recruiting_entry_unique",
             )
         ]
+
+    @property
+    def is_hidden(self) -> bool:
+        return self.hidden_sequence is not None
 
 
 class RecruiterProfile(DefaultModel):

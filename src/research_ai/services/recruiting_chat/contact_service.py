@@ -147,18 +147,14 @@ class RecruitingContactService:
             started, _skipped = self.lists.begin_email_lookups(
                 conversation, [openalex_id], stale_after=STALE_LOOKUP_AFTER
             )
-        entry = self._entry(conversation, openalex_id)
-        if entry is None:
-            return None
-        if started:
+        for entry in started:
             self._changed(conversation)
             try:
                 self.enqueue(entry.id)
             except Exception:  # noqa: BLE001  # broker clients vary
                 logger.exception("could not queue email lookup for entry %s", entry.id)
                 self._store(conversation, {entry.openalex_id: ContactResult(NOT_FOUND)})
-                entry.refresh_from_db()
-        return self.lists.person(entry, self.lists.filters(conversation))
+        return self.lists.person(conversation, openalex_id)
 
     def run_lookup(self, entry_id: int) -> str | None:
         """The worker task's body: look one person up and store the result."""
@@ -215,6 +211,7 @@ class RecruitingContactService:
             RecruitingListEntry.objects.filter(
                 recruiting_list__conversation=conversation,
                 openalex_id__in=[author_id(value) for value in ids],
+                hidden_sequence__isnull=True,
             ).values_list("openalex_id", "name")
         )
         people = []
@@ -299,12 +296,3 @@ class RecruitingContactService:
             )
             .count()
         )
-
-    @staticmethod
-    def _entry(conversation, openalex_id) -> RecruitingListEntry | None:
-        bare = author_id(openalex_id)
-        if not bare:
-            return None
-        return RecruitingListEntry.objects.filter(
-            recruiting_list__conversation=conversation, openalex_id=bare
-        ).first()

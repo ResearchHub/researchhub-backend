@@ -12,8 +12,9 @@ report the account's ``plan``.
 ``pass/checkout/`` starts subscribing to the Scientist Finder pass, and
 ``pass/portal/`` opens the billing page where it is managed and cancelled.
 ``chats/<id>/filters/`` replaces a search's filters (extended accounts only;
-the agent may set them for anyone), and ``institutions/?q=`` finds
-institutions for the institution filters.
+the agent may set them for anyone), ``institutions/?q=`` finds
+institutions for the institution filters, and ``filter-options/`` lists the
+location filter's countries and region chips.
 """
 
 from django.http import Http404, HttpResponse
@@ -39,6 +40,7 @@ from research_ai.services.recruiting_chat.contact_service import (
     EmailLookupBusyError,
     RecruitingContactService,
 )
+from research_ai.services.recruiting_chat.filter_options import filter_options
 from research_ai.services.recruiting_chat.filters import FiltersError
 from research_ai.services.recruiting_chat.institution_search import (
     InstitutionSearchError,
@@ -374,3 +376,12 @@ class RecruitingInstitutionSearchView(APIView):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
         return Response({"results": results})
+
+
+class RecruitingFilterOptionsView(APIView):
+    """The location filter's countries, the rail's chips and named regions."""
+
+    permission_classes = RECRUITING_CHAT_PERMISSIONS
+
+    def get(self, request):
+        return Response(filter_options())

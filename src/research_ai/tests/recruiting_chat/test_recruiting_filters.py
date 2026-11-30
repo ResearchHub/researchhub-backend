@@ -118,13 +118,16 @@ class ValidationTests(TestCase):
         # Arrange
         from research_ai.services.recruiting_chat.countries import COUNTRIES
 
+        # Act
+        europe = set(REGIONS["europe"])
+
         # Assert
         for name, codes in REGIONS.items():
             with self.subTest(region=name):
                 self.assertTrue(codes)
                 self.assertLessEqual(set(codes), set(COUNTRIES))
-        self.assertIn("GB", REGIONS["europe"])
-        self.assertNotIn("TR", REGIONS["europe"])
+        self.assertLessEqual({"GB", "XK"}, europe)
+        self.assertFalse({"RU", "BY", "TR"} & europe)
 
     def test_partial_validation_keeps_only_the_given_keys(self):
         # Act
@@ -353,6 +356,112 @@ class FilterCheckTests(TestCase):
         self.assertIsNone(_passes(_author()))
 
 
+def _conditions(**filters):
+    return FilterCheck(SearchFilters(**filters), year=YEAR).author_conditions()
+
+
+def _leaf(field, value):
+    return {"column_id": f"last_known_institutions.{field}", "value": value}
+
+
+class AuthorConditionsTests(TestCase):
+    def test_one_value_of_one_filter_is_a_single_condition(self):
+        # Act / Assert
+        self.assertEqual(_conditions(countries=("DE",)), _leaf("country_code", "DE"))
+        self.assertEqual(_conditions(sectors=("industry",)), _leaf("type", "company"))
+        self.assertEqual(
+            _conditions(institutions_include=(("I10", "Example University"),)),
+            _leaf("lineage", "I10"),
+        )
+
+    def test_values_are_alternatives_and_filters_are_all_required(self):
+        # Arrange
+        filters = {
+            "countries": ("DE", "FR"),
+            "sectors": ("industry", "other"),
+            "institutions_include": (
+                ("I10", "Example University"),
+                ("I11", "Example Institute"),
+            ),
+        }
+
+        # Act
+        conditions = _conditions(**filters)
+
+        # Assert
+        self.assertEqual(
+            conditions,
+            {
+                "join": "and",
+                "filters": [
+                    {
+                        "join": "or",
+                        "filters": [
+                            _leaf("country_code", "DE"),
+                            _leaf("country_code", "FR"),
+                        ],
+                    },
+                    {
+                        "join": "or",
+                        "filters": [
+                            _leaf("type", kind)
+                            for kind in ("company", "archive", "funder", "other")
+                        ],
+                    },
+                    {
+                        "join": "or",
+                        "filters": [_leaf("lineage", "I10"), _leaf("lineage", "I11")],
+                    },
+                ],
+            },
+        )
+
+    def test_not_from_last_published_and_experience_add_no_condition(self):
+        # Arrange
+        others = {
+            "institutions_exclude": (("I20", "Example Corp"),),
+            "published_within_years": 3,
+            "experience": ("0-5",),
+        }
+
+        # Act / Assert
+        self.assertIsNone(_conditions(**others))
+        self.assertEqual(
+            _conditions(countries=("DE",), **others), _leaf("country_code", "DE")
+        )
+
+    def test_all_three_sectors_and_no_filters_are_no_condition(self):
+        # Act / Assert
+        self.assertIsNone(_conditions(sectors=("academia", "industry", "other")))
+        self.assertIsNone(_conditions())
+
+    def test_the_conditions_match_the_author_lookup_filters(self):
+        # Arrange
+        check = FilterCheck(
+            SearchFilters(
+                countries=("DE", "FR"),
+                sectors=("academia",),
+                institutions_include=(("I10", "Example University"),),
+            ),
+            year=YEAR,
+        )
+
+        # Act
+        conditions = check.author_conditions()
+
+        # Assert: the same fields and values as the /authors filter.
+        as_filters = [
+            (
+                branch["filters"][0]["column_id"],
+                "|".join(leaf["value"] for leaf in branch["filters"]),
+            )
+            if "join" in branch
+            else (branch["column_id"], branch["value"])
+            for branch in conditions["filters"]
+        ]
+        self.assertEqual(as_filters, check.author_filters())
+
+
 class DescribeTests(TestCase):
     def test_the_chat_line_reads_like_the_contract_example(self):
         # Arrange
@@ -394,3 +503,60 @@ class ShownSectorTests(TestCase):
             shown_sector(values, SearchFilters(sectors=("industry",))), "industry"
         )
         self.assertEqual(shown_sector(values, SearchFilters()), "academia")
+
+
+class FilterOptionsTests(TestCase):
+    def test_the_chips_are_places_not_continents(self):
+        # Arrange
+        from research_ai.services.recruiting_chat.filter_options import (
+            filter_options,
+        )
+
+        # Act
+        regions = filter_options()["regions"]
+
+        # Assert
+        self.assertEqual(
+            [(r["id"], r["countries"]) for r in regions],
+            [("us", ["US"]), ("uk", ["GB"]), ("ca", ["CA"]), ("eu", list(EU))],
+        )
+
+    def test_every_named_region_is_what_the_agent_gets_for_it(self):
+        # Arrange
+        from research_ai.services.recruiting_chat.countries import (
+            COUNTRIES,
+            NAMED_REGIONS,
+            expand_region,
+        )
+        from research_ai.services.recruiting_chat.filter_options import (
+            filter_options,
+        )
+
+        # Act
+        regions = filter_options()["named_regions"]
+
+        # Assert
+        self.assertEqual(len(regions), len(NAMED_REGIONS))
+        for region, (_id, _label, key) in zip(regions, NAMED_REGIONS, strict=True):
+            with self.subTest(region=region["id"]):
+                self.assertEqual(tuple(region["countries"]), expand_region(key))
+                self.assertLessEqual(set(region["countries"]), set(COUNTRIES))
+        europe = set(regions[1]["countries"])
+        self.assertLessEqual({"GB", "XK"}, europe)
+        self.assertFalse({"RU", "BY", "TR"} & europe)
+
+    def test_countries_are_every_accepted_code_sorted_by_name(self):
+        # Arrange
+        from research_ai.services.recruiting_chat.countries import COUNTRIES
+        from research_ai.services.recruiting_chat.filter_options import (
+            filter_options,
+        )
+
+        # Act
+        countries = filter_options()["countries"]
+
+        # Assert
+        names = [country["name"] for country in countries]
+        self.assertEqual(names, sorted(names, key=str.casefold))
+        self.assertEqual({c["code"] for c in countries}, set(COUNTRIES))
+        self.assertIn({"code": "XK", "name": "Kosovo"}, countries)

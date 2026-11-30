@@ -32,7 +32,8 @@ _SET_LIST_SCHEMA = {
             "maxItems": MAX_LIST_PEOPLE,
             "description": (
                 "The whole list, best fit first. Anyone on the list now but "
-                "missing here is dropped."
+                "missing here is dropped; people in passing_again missing here "
+                "just stay off it."
             ),
             "items": {
                 "type": "object",
@@ -47,8 +48,9 @@ _SET_LIST_SCHEMA = {
                         "description": (
                             "One line on why they fit the brief, at most "
                             f"{MAX_REASON_CHARS} characters. Required for a "
-                            "person not yet on the list; leave it out to keep "
-                            "the reason a listed person already has."
+                            "new person; leave it out to keep the reason a "
+                            "person on the list or in passing_again already "
+                            "has."
                         ),
                     },
                 },
@@ -58,6 +60,20 @@ _SET_LIST_SCHEMA = {
     },
     "required": ["people"],
 }
+
+
+def free_account_note(limit: int) -> str:
+    """What the agent must keep from a recruiter who sees the top ``limit``."""
+    shown = (
+        "The recruiter's free account shows only the people ranked 1 "
+        f"to {limit} on this list. Never name, describe or count anyone "
+        "ranked below that, and never say how many people are on the "
+        "list."
+        if limit
+        else "The recruiter's free account shows nobody on this list. "
+        "Never name, describe or count anyone on it."
+    )
+    return f"{shown} The same goes for anyone in passing_again."
 
 
 class RecruitingListToolset:
@@ -76,6 +92,8 @@ class RecruitingListToolset:
         self._conversation = conversation
         self._lists = RecruitingListService() if list_service is None else list_service
         self._shown_limit = shown_limit
+        # The version last read; a toolset lives for one turn.
+        self._read_version: int | None = None
 
     def build_tools(self) -> list[Tool]:
         return [
@@ -88,12 +106,15 @@ class RecruitingListToolset:
                     "people by sending the list as it should be, and give a "
                     "reason only for people new to the list or whose reason "
                     "changes. Only people find_people returned in this chat "
-                    "(in any turn) or already on the list can be listed; "
+                    "(in any turn), already on the list, or in passing_again "
+                    "can be listed; "
                     "name, institution, metrics and papers are filled in from "
                     "find_people's records. People the user removed stay "
                     "removed. Aim for about "
                     f"{DEFAULT_LIST_PEOPLE} people unless the user asks "
-                    f"otherwise; at most {MAX_LIST_PEOPLE}. Returns the new "
+                    f"otherwise; at most {MAX_LIST_PEOPLE}. Refused until you "
+                    "call read_list if the recruiter has changed the filters "
+                    "since you last revised the list. Returns the new "
                     "order and notes on anyone left off."
                 ),
                 input_schema=_SET_LIST_SCHEMA,
@@ -106,8 +127,11 @@ class RecruitingListToolset:
                     "OpenAlex id, name, institution, country, reason, metrics, "
                     "key paper titles, and email with its lookup status "
                     "(none, searching, found, not_found), plus the people the "
-                    "user removed "
-                    "by hand, who cannot be listed again. Read it before "
+                    "user removed by hand, who cannot be listed again, and "
+                    "passing_again: people a filter change took off the list "
+                    "who pass the filters now, with the reasons they had; "
+                    "set_list puts them back by id, no reason needed. Read it "
+                    "before "
                     "revising the list in a new turn; the user may have "
                     "removed people since."
                 ),
@@ -119,21 +143,17 @@ class RecruitingListToolset:
     def _shown(self, result: dict) -> dict:
         limit = self._shown_limit() if self._shown_limit is not None else None
         if limit is not None and "error" not in result:
-            result.setdefault("notes", []).append(
-                "The recruiter's free account shows only the people ranked 1 "
-                f"to {limit} on this list. Never name, describe or count anyone "
-                "ranked below that, and never say how many people are on the "
-                "list."
-                if limit
-                else "The recruiter's free account shows nobody on this list. "
-                "Never name, describe or count anyone on it."
-            )
+            result.setdefault("notes", []).append(free_account_note(limit))
         return result
 
     def _set_list(self, args: dict) -> dict:
         try:
             return self._shown(
-                self._lists.set_list(self._conversation, (args or {}).get("people"))
+                self._lists.set_list(
+                    self._conversation,
+                    (args or {}).get("people"),
+                    read_version=self._read_version,
+                )
             )
         except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception("set_list failed (conversation=%s)", self._conversation.id)
@@ -141,7 +161,9 @@ class RecruitingListToolset:
 
     def _read_list(self, args: dict) -> dict:
         try:
-            return self._shown(self._lists.read(self._conversation))
+            result = self._lists.read(self._conversation)
+            self._read_version = result["version"]
+            return self._shown(result)
         except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception(
                 "read_list failed (conversation=%s)", self._conversation.id

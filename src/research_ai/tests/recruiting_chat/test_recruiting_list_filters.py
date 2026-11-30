@@ -42,11 +42,9 @@ def located(index, country="DE", *, kind="education", years=(2016, 2025)):
 
 
 def listed(conversation):
-    return list(
-        RecruitingListEntry.objects.filter(
-            recruiting_list__conversation=conversation
-        ).values_list("openalex_id", flat=True)
-    )
+    """The ids the list shows, in order."""
+    people = RecruitingListService().representation(conversation)["people"]
+    return [person["openalex_id"] for person in people]
 
 
 class RecruitingListFilterTests(TestCase):
@@ -101,6 +99,7 @@ class RecruitingListFilterTests(TestCase):
                 {"openalex_id": "A1", "reason": "Fits."},
                 {"openalex_id": "A2", "reason": "Fits too."},
             ],
+            read_version=self.lists.read(self.conversation)["version"],
         )
 
         # Assert
@@ -109,7 +108,7 @@ class RecruitingListFilterTests(TestCase):
             "A2 does not pass the search's filters (location)", result["notes"][0]
         )
 
-    def test_changing_filters_drops_whoever_fails_and_closes_up_ranks(self):
+    def test_changing_filters_hides_whoever_fails_and_closes_up_ranks(self):
         # Arrange
         self._list(located(1, "US"), located(2), located(3, "US"), located(4))
         version = self.lists.summary(self.conversation)["version"]
@@ -118,20 +117,16 @@ class RecruitingListFilterTests(TestCase):
         change = self.lists.replace_filters(self.conversation, GERMANY)
 
         # Assert
-        self.assertEqual(change["dropped"], ["A1", "A3"])
+        self.assertEqual(change["hidden"], ["A1", "A3"])
+        people = self.lists.representation(self.conversation)["people"]
         self.assertEqual(
-            list(
-                RecruitingListEntry.objects.order_by("rank").values_list(
-                    "openalex_id", "rank"
-                )
-            ),
-            [("A2", 1), ("A4", 2)],
+            [(p["openalex_id"], p["rank"]) for p in people], [("A2", 1), ("A4", 2)]
         )
         self.assertEqual(self.lists.summary(self.conversation)["version"], version + 1)
-        # Dropped by a filter, not removed by hand.
+        # Hidden by a filter, not removed by hand.
         self.assertFalse(RecruitingListEntry.all_objects.filter(is_removed=True))
 
-    def test_the_version_moves_even_when_nobody_is_dropped(self):
+    def test_the_version_moves_even_when_nobody_is_hidden(self):
         # Arrange
         self._list(located(1))
         version = self.lists.summary(self.conversation)["version"]
@@ -142,7 +137,7 @@ class RecruitingListFilterTests(TestCase):
         # Assert
         self.assertEqual(self.lists.summary(self.conversation)["version"], version + 1)
 
-    def test_people_dropped_by_a_filter_can_return_when_it_is_lifted(self):
+    def test_people_hidden_by_a_filter_can_be_listed_when_it_is_lifted(self):
         # Arrange
         self._list(located(1), located(2, "US"))
         self.lists.replace_filters(self.conversation, GERMANY)
@@ -152,9 +147,10 @@ class RecruitingListFilterTests(TestCase):
         result = self.lists.set_list(
             self.conversation,
             [{"openalex_id": "A1"}, {"openalex_id": "A2", "reason": "Back."}],
+            read_version=self.lists.read(self.conversation)["version"],
         )
 
-        # Assert: A2 is still a candidate, so the agent may list them again.
+        # Assert
         self.assertEqual([row["openalex_id"] for row in result["list"]], ["A1", "A2"])
 
     def test_a_person_the_agent_dropped_can_be_listed_again(self):
@@ -197,7 +193,7 @@ class RecruitingListFilterTests(TestCase):
         )
 
         # Assert
-        self.assertEqual(change["dropped"], ["A1"])
+        self.assertEqual(change["hidden"], ["A1"])
 
     def test_brief_marks_last_until_the_recruiter_changes_that_filter(self):
         # Arrange
@@ -511,7 +507,7 @@ class SetFiltersToolTests(TestCase):
         self.assertEqual(
             result["summary"], "Austria, Switzerland, Germany; academia only"
         )
-        self.assertEqual(result["dropped"], ["A2"])
+        self.assertEqual(result["hidden"], ["A2"])
         self.assertEqual(result["count"], 1)
         self.assertEqual(listed(self.conversation), ["A1"])
         recruiting_list = RecruitingList.objects.get(conversation=self.conversation)

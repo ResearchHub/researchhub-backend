@@ -13,11 +13,13 @@ to refetch the list. Removing a person by hand also publishes
 ``LIST_UPDATED`` to the chat's WebSocket group.
 
 The search's filters are changed by the agent (``set_filters``) or by the
-recruiter through ``update_filters``. A recruiter's change drops whoever now
-fails, writes a ``Filters changed: ...`` line into the chat as the
-recruiter's own message, and makes that line the trigger of one ordinary
-turn that refills the list; when the daily budget is spent, the line is
-written without a turn.
+recruiter through ``update_filters``. A recruiter's change hides whoever now
+fails and restores hidden people who pass again (see ``list_service``),
+writes a ``Filters changed: ...`` line into the chat as the recruiter's own
+message, and makes that line the trigger of one ordinary turn that refills
+the list; when the daily budget is spent, the line is written without a
+turn. The model reads only its own turns, so it is told of such a change by
+a notice on the recruiter's next message (``RecruitingWorkflow.turn_notice``).
 
 Free accounts are limited by ``access_service``: every route here that sends
 list data to the browser cuts it to what the owner may see (``visibility``),
@@ -242,9 +244,10 @@ class RecruitingChatService:
 
         Raises ``AgentConversationBusyError`` while a turn runs, before
         anything is validated or saved, and ``FiltersError`` for invalid
-        filters. Otherwise saves them, drops whoever now fails from the list,
-        and writes the ``Filters changed`` line: as the trigger of a refill
-        turn (``refill: "started"``), or alone when the daily budget is spent
+        filters. Otherwise saves them, hides whoever now fails, restores the
+        hidden people who pass again and need no recheck, and writes the
+        ``Filters changed`` line: as the trigger of a refill turn (``refill:
+        "started"``), or alone when the daily budget is spent
         (``"skipped_budget"``). ``UsageWorkInProgressError`` (too many of the
         user's requests in flight) undoes everything and propagates.
         """
@@ -264,11 +267,13 @@ class RecruitingChatService:
             change = self.lists.replace_filters(conversation, filters)
             line = changed_line(filters)
             try:
-                self.engine.submit_message(None, conversation, line)
+                execution = self.engine.submit_message(None, conversation, line)
+                message = execution.trigger_message
                 refill = REFILL_STARTED
             except UsageLimitExceededError:
-                self.engine.conversations.add_human_message(locked, line)
+                message = self.engine.conversations.add_human_message(locked, line)
                 refill = REFILL_SKIPPED_BUDGET
+            self.lists.record_filter_line(conversation, message.sequence)
             self.engine.events.publish(conversation.id, None, LIST_UPDATED)
         return {
             "filters": change["filters"],

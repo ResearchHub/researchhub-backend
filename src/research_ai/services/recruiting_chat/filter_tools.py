@@ -3,8 +3,9 @@
 The agent sets a filter only for a hard requirement the recruiter states, in
 the first brief or a later message. Only the keys given change, and they are
 marked as read from the brief (``filters_from_brief``). The change takes
-effect at once: whoever now fails is dropped from the list, and every later
-``find_people`` call in the turn applies it. Region shortcuts ("EU",
+effect at once: whoever now fails is hidden, and every later ``find_people``
+call in the turn applies it. Nobody comes back by it: the result names the
+hidden people who pass again, and the agent decides. Region shortcuts ("EU",
 "Europe", "Nordics") are expanded to country codes here; the saved filters
 hold codes only. The call shows in the chat's activity feed with the filters
 in one line (``summary``) and the list version it left.
@@ -25,7 +26,11 @@ from research_ai.services.recruiting_chat.filters import (
     validate_filters,
 )
 from research_ai.services.recruiting_chat.limits import FILTERS_LOCKED_CODE
-from research_ai.services.recruiting_chat.list_service import RecruitingListService
+from research_ai.services.recruiting_chat.list_service import (
+    RecruitingListService,
+    fit_result,
+)
+from research_ai.services.recruiting_chat.list_tools import free_account_note
 
 logger = logging.getLogger(__name__)
 
@@ -104,12 +109,15 @@ class RecruitingFilterToolset:
         conversation: AgentConversation,
         list_service: RecruitingListService | None = None,
         allowed: Callable[[], bool] | None = None,
+        shown_limit: Callable[[], int | None] | None = None,
     ):
         """``allowed`` says whether filters may be set now (a free account
-        may only during a chat's first turn); ``None`` always allows."""
+        may only during a chat's first turn); ``None`` always allows.
+        ``shown_limit`` is as for the list tools."""
         self._conversation = conversation
         self._lists = RecruitingListService() if list_service is None else list_service
         self._allowed = allowed
+        self._shown_limit = shown_limit
 
     def build_tools(self) -> list[Tool]:
         return [
@@ -121,12 +129,15 @@ class RecruitingFilterToolset:
                     'only"), never for preferences or your own guesses. '
                     "Give only the filters to change; the others stay. They "
                     "take effect at once: people on the list who fail are "
-                    "dropped, and find_people applies them from now on, so "
-                    "search again afterwards to refill the list. Location, "
+                    "taken off it, and find_people applies them from now on, "
+                    "so search again afterwards to refill the list. Location, "
                     "sector and institutions test where a person works now. "
                     "Never loosen or clear a filter unless the recruiter asks. "
-                    "Returns the filters in force, a one-line summary, and "
-                    "who was dropped."
+                    "Returns the filters in force, a one-line summary, who "
+                    "was taken off (hidden), and passing_again: people taken "
+                    "off earlier who pass now, with the reasons they had. "
+                    "They are not put back by themselves; list those who "
+                    "still fit with set_list, by id and without a reason."
                 ),
                 input_schema=_SCHEMA,
                 handler=self._set_filters,
@@ -154,15 +165,21 @@ class RecruitingFilterToolset:
         try:
             change = self._lists.apply_brief_filters(self._conversation, values)
             summary = self._lists.summary(self._conversation)
+            limit = self._shown_limit() if self._shown_limit is not None else None
         except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception(
                 "set_filters failed (conversation=%s)", self._conversation.id
             )
             return {"error": "The filters could not be saved; try again."}
-        return {
+        result = {
             "summary": change["summary"],
             "filters": change["filters"],
-            "dropped": change["dropped"],
+            "hidden": change["hidden"],
+            "passing_again": change["passing_again"],
             "version": summary["version"],
             "count": summary["count"],
         }
+        fit_result(result)
+        if limit is not None:
+            result.setdefault("notes", []).append(free_account_note(limit))
+        return result

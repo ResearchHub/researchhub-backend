@@ -55,7 +55,7 @@ class FunderViewSet(viewsets.ViewSet):
         permission_classes=[IsAuthenticated],
         authentication_classes=[
             *api_settings.DEFAULT_AUTHENTICATION_CLASSES,
-            DelegatedTokenAuthentication,
+            DelegatedTokenAuthentication.with_scopes("read"),
         ],
     )
     def funding_overview(self, request, *args, **kwargs):

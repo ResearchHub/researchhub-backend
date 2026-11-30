@@ -33,14 +33,24 @@ the model: reads omit it, edits apply against the note without it, and every
 saved version gets it back. A stale edit returns the note's current version
 so the model can re-apply against it, and ``changed_notes_notice`` tells a new
 turn which notes changed since the model last saw them.
+
+The reads and edits themselves are ``note.services.note_block_service``'s;
+these tools add access checks, argument parsing and model-facing messages.
 """
 
 import logging
 from collections.abc import Callable, Collection, Iterable, Iterator
 
-from django.db import transaction
-
-from note.related_models.note_model import Note, NoteContent, parse_note_json
+from note.related_models.note_model import Note, NoteContent
+from note.services.note_block_service import (
+    MAX_BLOCKS_PER_READ,
+    InvalidBlockEditsError,
+    NoteBlockService,
+    StaleVersionError,
+    VersionNotFoundError,
+    VersionRequiredError,
+    normalize_title,
+)
 from note.services.note_content_service import NoteContentService
 from research_ai.services.agent import (
     Message,
@@ -49,21 +59,9 @@ from research_ai.services.agent import (
     Toolset,
     ToolUseBlock,
 )
-from research_ai.services.note_block_edits import (
-    apply_block_edits,
-    check_block_edits,
-    parse_block_edits,
-    parse_edit_blocks,
-)
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
-)
-from utils.prosemirror import (
-    BLOCK_EDITOR,
-    EDITOR_ID_ATTRS,
-    compact_blocks,
-    is_trailing_paragraph,
 )
 
 logger = logging.getLogger(__name__)
@@ -72,8 +70,6 @@ READ_NOTE = "read_note"
 EDIT_NOTE = "edit_note"
 RENAME_NOTE = "rename_note"
 CREATE_NOTE = "create_note"
-_MAX_BLOCKS_PER_READ = 50
-_MAX_TITLE_CHARS = 255
 _CREATABLE_NOTE_TYPES = (PREREGISTRATION, GRANT)
 
 _BLOCK_FORMAT = (
@@ -123,7 +119,7 @@ class NoteToolset:
         note_creator: Callable[[str, str], Note] | None = None,
     ):
         self._user = user
-        self._service = service or NoteContentService()
+        self._blocks = NoteBlockService(service)
         self._note_ids = None if note_ids is None else set(note_ids)
         self._note_creator = note_creator
 
@@ -201,7 +197,7 @@ class NoteToolset:
                         "max_blocks": {
                             "type": "integer",
                             "minimum": 1,
-                            "maximum": _MAX_BLOCKS_PER_READ,
+                            "maximum": MAX_BLOCKS_PER_READ,
                             "description": (
                                 "Maximum blocks to return (default and limit 50)."
                             ),
@@ -349,12 +345,10 @@ class NoteToolset:
     def _create_note(self, input: dict) -> dict:
         if self._user is None or getattr(self._user, "is_anonymous", False):
             return {"error": "a signed-in user is required to create a note"}
-        title = input.get("title")
-        if not isinstance(title, str) or not title.strip():
-            return {"error": "title must be a non-empty string"}
-        title = " ".join(title.split())
-        if len(title) > _MAX_TITLE_CHARS:
-            return {"error": f"title must be at most {_MAX_TITLE_CHARS} characters"}
+        try:
+            title = normalize_title(input.get("title"))
+        except ValueError as exc:
+            return {"error": str(exc)}
         document_type = input.get("document_type")
         if document_type not in _CREATABLE_NOTE_TYPES:
             return {"error": "document_type must be PREREGISTRATION or GRANT"}
@@ -377,82 +371,43 @@ class NoteToolset:
         note = self.get_readable_note(input.get("note_id"))
         if note is None:
             return {"error": f"note {input.get('note_id')} not found or not accessible"}
-        try:
-            start = self._read_bound(input.get("start_block"), default=0, minimum=0)
-            limit = self._read_bound(
-                input.get("max_blocks"),
-                default=_MAX_BLOCKS_PER_READ,
-                minimum=1,
-                maximum=_MAX_BLOCKS_PER_READ,
-            )
-            version = self._read_version(note, input.get("version_id"), start=start)
-        except ValueError as exc:
-            return {"error": str(exc)}
-
-        # Stored JSON may be a JSON-encoded string rather than a dict;
-        # normalize before block extraction.
-        doc = parse_note_json(version.json) if version else None
-        if doc is None:
-            blocks = None
-        else:
-            try:
-                blocks = compact_blocks(BLOCK_EDITOR, doc, omit_attrs=EDITOR_ID_ATTRS)
-                if blocks and is_trailing_paragraph(doc["content"][-1]):
-                    blocks.pop()
-            except ValueError as exc:
-                # Stored content is expected to parse (pre-schema notes were
-                # cleaned up), so surface the mismatch instead of hiding it.
-                logger.warning("note %s content fails the editor schema", note.id)
-                return {"error": f"note {note.id} content could not be read: {exc}"}
-        block_count = 0 if blocks is None else len(blocks)
-        if start > block_count:
-            return {
-                "error": (
-                    f"start_block {start} is out of range; note {note.id} has "
-                    f"{block_count} blocks"
-                )
-            }
-        end = min(start + limit, block_count)
-        result = {
-            "note_id": note.id,
-            "title": note.title,
-            "version_id": version.id if version else None,
-            "block_count": block_count,
-            "start_block": start,
-            "returned_block_count": end - start,
-            "next_start_block": end if end < block_count else None,
-            "blocks": (
-                None
-                if blocks is None
-                else {str(index): blocks[index] for index in range(start, end)}
-            ),
-        }
-        return result
-
-    @staticmethod
-    def _read_version(note: Note, version_id, *, start: int) -> NoteContent | None:
-        """Resolve one immutable version and require it for continuation reads."""
-        if version_id is None:
-            if start > 0:
-                raise ValueError(
-                    "version_id is required when start_block is greater than 0; "
-                    "pass the version_id from the first read_note response"
-                )
-            return note.latest_version
+        version_id = input.get("version_id")
         recovery = (
             f'Restart with read_note({{"note_id": {note.id}, "start_block": 0}}) '
             "and omit version_id or set it to null to fetch the latest version. "
             "Use the returned version_id for subsequent pages and edits; "
             "never guess version ids."
         )
-        if isinstance(version_id, bool) or not isinstance(version_id, int):
-            raise ValueError(f"read_note version_id must be an integer. {recovery}")
-        version = NoteContent.objects.filter(note_id=note.id, id=version_id).first()
-        if version is None:
-            raise ValueError(
-                f"version {version_id} not found for note {note.id}. {recovery}"
+        try:
+            start = self._read_bound(input.get("start_block"), default=0, minimum=0)
+            limit = self._read_bound(
+                input.get("max_blocks"),
+                default=MAX_BLOCKS_PER_READ,
+                minimum=1,
+                maximum=MAX_BLOCKS_PER_READ,
             )
-        return version
+            if version_id is not None and (
+                isinstance(version_id, bool) or not isinstance(version_id, int)
+            ):
+                raise ValueError(f"read_note version_id must be an integer. {recovery}")
+            return self._blocks.read(
+                note, start=start, limit=limit, version_id=version_id
+            )
+        except VersionRequiredError:
+            return {
+                "error": (
+                    "version_id is required when start_block is greater than 0; "
+                    "pass the version_id from the first read_note response"
+                )
+            }
+        except VersionNotFoundError:
+            return {
+                "error": (
+                    f"version {version_id} not found for note {note.id}. {recovery}"
+                )
+            }
+        except ValueError as exc:
+            return {"error": str(exc)}
 
     @staticmethod
     def _read_bound(value, *, default: int, minimum: int, maximum: int | None = None):
@@ -478,38 +433,23 @@ class NoteToolset:
         ):
             return {"error": f"no edit permission on note {note.id}"}
 
-        # Parse the operations and schema-validate their payload blocks
-        # before taking any lock; neither depends on the stored document.
+        expected = input.get("expected_version_id")
         try:
-            edits = parse_block_edits(input.get("edits"))
-            for index, edit in enumerate(edits):
-                if edit.blocks is not None:
-                    edit.blocks = parse_edit_blocks(
-                        BLOCK_EDITOR, edit.blocks, f"edits[{index}].blocks"
-                    )
-        except ValueError as exc:
+            version, block_count = self._blocks.edit(
+                note,
+                user=self._user,
+                expected_version_id=expected,
+                edits=input.get("edits"),
+                created_via=NoteContent.CREATED_VIA_AGENT,
+            )
+        except InvalidBlockEditsError as exc:
             return {
                 "error": f"{exc}. No edits were saved by this call. "
                 "Correct the arguments and retry edit_note directly with "
                 "the intended content and the same expected_version_id; "
                 "edit_note is not available inside code_execution."
             }
-
-        expected = input.get("expected_version_id")
-        try:
-            stale = False
-            with transaction.atomic():
-                # Lock the note row so the version check and the append are
-                # one atomic step; a concurrent edit blocks here and then
-                # sees the new latest_version_id (-> stale error) on entry.
-                locked = Note.objects.select_for_update().get(id=note.id)
-                if locked.latest_version_id != expected:
-                    stale = True
-                else:
-                    version, block_count = self._apply_edits(locked, edits)
-        except (ValueError, Note.DoesNotExist) as exc:
-            return {"error": str(exc)}
-        if stale:
+        except StaleVersionError:
             # Read outside the lock; a newer version landing meanwhile is
             # caught by the next edit's check.
             current = self._read_note({"note_id": note.id})
@@ -523,50 +463,14 @@ class NoteToolset:
                 ),
                 "current": current,
             }
+        except (ValueError, Note.DoesNotExist) as exc:
+            return {"error": str(exc)}
         return {
             "note_id": note.id,
             "version_id": version.id,
             "saved": True,
             "block_count": block_count,
         }
-
-    def _apply_edits(self, locked: Note, edits) -> tuple[NoteContent, int]:
-        """Save ``edits`` applied to ``locked``'s latest version.
-
-        Runs under the caller's row lock. Returns the new version and its
-        block count as read_note reports it. Raises ``ValueError``.
-        """
-        stored = (
-            parse_note_json(locked.latest_version.json)
-            if locked.latest_version
-            else None
-        )
-        base = stored.get("content") if stored else None
-        base = base if isinstance(base, list) else []
-        # Indices are the model's, which never include the trailing
-        # paragraph; the save puts it back.
-        if base and is_trailing_paragraph(base[-1]):
-            base = base[:-1]
-        check_block_edits(edits, len(base))
-        content = apply_block_edits(base, edits)
-        if not content:
-            raise ValueError(
-                "these edits would leave the note empty; "
-                "a note needs at least one block"
-            )
-        document = {"type": "doc", "content": content}
-        version = self._service.create_version(
-            locked,
-            document,
-            created_by=self._user,
-            created_via=NoteContent.CREATED_VIA_AGENT,
-            # The verified expected version is the base this edit was
-            # applied against.
-            parent_version_id=locked.latest_version_id,
-        )
-        saved = parse_note_json(version.json)["content"]
-        block_count = len(saved) - (1 if is_trailing_paragraph(saved[-1]) else 0)
-        return version, block_count
 
     def _rename_note(self, input: dict) -> dict:
         note = self.get_readable_note(input.get("note_id"))
@@ -580,19 +484,11 @@ class NoteToolset:
         ):
             return {"error": f"no edit permission on note {note.id}"}
 
-        title = input.get("title")
-        if not isinstance(title, str) or not title.strip():
-            return {"error": "title must be a non-empty string"}
-        title = " ".join(title.split())
-        if len(title) > _MAX_TITLE_CHARS:
-            return {"error": f"title must be at most {_MAX_TITLE_CHARS} characters"}
-
-        # Like the note API, only a real rename is saved and broadcast.
-        if note.title != title:
-            note.title = title
-            note.save(update_fields=["title", "updated_date"])
-            notify_note_updated(note)
-        return {"note_id": note.id, "title": note.title}
+        try:
+            title = self._blocks.rename(note, input.get("title"))
+        except ValueError as exc:
+            return {"error": str(exc)}
+        return {"note_id": note.id, "title": title}
 
     # -- turn context -----------------------------------------------------
 
@@ -657,23 +553,6 @@ class NoteToolset:
         if not note.is_readable_by(self._user):
             return None
         return note
-
-
-def notify_note_updated(note: Note) -> None:
-    """Tell an open notebook about a Details write or a rename, neither of
-    which adds a NoteContent.
-
-    Best-effort: an ownerless note has no org room, and the write is committed.
-    """
-    if note.organization_id is None:
-        return
-    try:
-        note.notify_note_updated_title()
-    except Exception:  # noqa: BLE001 - the write is already saved
-        logger.warning(
-            "could not publish note update after a Details change or rename",
-            exc_info=True,
-        )
 
 
 _NOTE_RESULT_TOOLS = frozenset({READ_NOTE, EDIT_NOTE, CREATE_NOTE, RENAME_NOTE})

@@ -21,7 +21,10 @@ from research_ai.tests.recruiting_chat.test_recruiting_chat_views import (
     CHATS_URL,
     MODEL_SETTINGS,
 )
-from research_ai.tests.recruiting_chat.test_recruiting_list_filters import located
+from research_ai.tests.recruiting_chat.test_recruiting_list_filters import (
+    listed,
+    located,
+)
 
 INSTITUTIONS_URL = "/api/research_ai/recruiting/institutions/"
 ADMISSION = "research_ai.services.notebook_chat.service.atomic_turn_admission"
@@ -83,7 +86,7 @@ class RecruitingFiltersViewTests(APITestCase):
         self.assertEqual(response.data["list"]["count"], 2)
         self.assertEqual(response.data["list"]["version"], version + 1)
         self.assertEqual(
-            list(RecruitingListEntry.objects.values_list("openalex_id", flat=True)),
+            listed(self.conversation),
             ["A1", "A3"],
         )
         message = AgentConversationMessage.objects.get(conversation=self.conversation)
@@ -431,3 +434,86 @@ class RecruitingInstitutionSearchViewTests(APITestCase):
 
         # Assert
         self.assertEqual(response.status_code, 401)
+
+
+FILTER_OPTIONS_URL = "/api/research_ai/recruiting/filter-options/"
+
+
+@override_settings(**MODEL_SETTINGS)
+class RecruitingFilterOptionsViewTests(APITestCase):
+    def setUp(self):
+        self.recruiter = get_user_model().objects.create_user(
+            username="owner@researchhub_test.com",
+            email="owner@researchhub_test.com",
+            is_staff=True,
+        )
+        onboard_recruiter(self.recruiter)
+
+    def test_returns_countries_chips_and_named_regions(self):
+        # Arrange
+        self.client.force_authenticate(self.recruiter)
+
+        # Act
+        response = self.client.get(FILTER_OPTIONS_URL)
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.data), {"countries", "regions", "named_regions"})
+        self.assertIn({"code": "DE", "name": "Germany"}, response.data["countries"])
+        self.assertEqual(
+            [(r["id"], r["label"]) for r in response.data["regions"]],
+            [
+                ("us", "US"),
+                ("uk", "UK"),
+                ("ca", "Canada"),
+                ("eu", "EU"),
+            ],
+        )
+        self.assertEqual(
+            [(r["id"], r["label"]) for r in response.data["named_regions"]],
+            [
+                ("eu", "EU"),
+                ("europe", "Europe"),
+                ("north-america", "North America"),
+                ("asia-pacific", "Asia-Pacific"),
+            ],
+        )
+        for region in response.data["regions"] + response.data["named_regions"]:
+            self.assertEqual(set(region), {"id", "label", "countries"})
+
+    def test_needs_the_same_access_as_the_institution_search(self):
+        # Arrange
+        not_onboarded = get_user_model().objects.create_user(
+            username="newstaff@researchhub_test.com",
+            email="newstaff@researchhub_test.com",
+            is_staff=True,
+        )
+        regular = get_user_model().objects.create_user(
+            username="regular@researchhub_test.com",
+            email="regular@researchhub_test.com",
+        )
+        cases = (
+            (None, 401),
+            (not_onboarded, 403),
+            (regular, 403),
+            (self.recruiter, 200),
+        )
+
+        for user, expected in cases:
+            with self.subTest(user=getattr(user, "email", None)):
+                self.client.force_authenticate(user)
+
+                # Act
+                options = self.client.get(FILTER_OPTIONS_URL)
+                institutions = self.client.get(
+                    "/api/research_ai/recruiting/institutions/", {"q": "x"}
+                )
+
+                # Assert: same refusal as the institution search, which
+                # answers a granted user's one-character query with 400.
+                self.assertEqual(options.status_code, expected)
+                if expected != 200:
+                    self.assertEqual(institutions.status_code, expected)
+                    self.assertEqual(
+                        options.data.get("code"), institutions.data.get("code")
+                    )
