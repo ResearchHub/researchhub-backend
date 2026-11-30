@@ -38,13 +38,20 @@ from research_ai.services.usage_budget import (
     UsageWorkInProgressError,
     atomic_turn_admission,
     budget_status,
+    check_platform_admission,
     check_spend_admission,
     check_turn_admission,
     record,
     resolve_ai_tier,
 )
 from research_ai.services.usage_budget import service as usage_budget_service
-from research_ai.services.usage_budget.config import COVER_IMAGE_FEATURE
+from research_ai.services.usage_budget.config import (
+    COVER_IMAGE_FEATURE,
+    PLATFORM_DAILY_BUDGET_MICROUSD,
+    PLATFORM_DAILY_BUDGET_PER_USER_MICROUSD,
+    PLATFORM_TIER,
+)
+from research_ai.services.usage_budget.service import ensure_platform_budget_available
 from research_ai.tests.agent.test_loop import FakeProvider, _build_text_turn
 from user.tests.helpers import create_hub_editor, create_random_authenticated_user
 
@@ -461,6 +468,79 @@ class AgentLoopBudgetRecorderTests(TestCase):
         # Act / Assert
         with self.assertRaises(InterruptedError):
             self._recorder(execution).before_model_call()
+
+
+class PlatformPaidUsageTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            username="platform-paid", email="platform-paid@example.com"
+        )
+
+    def _spend(self, cost_microusd, *, user=None, tier=PLATFORM_TIER):
+        return LLMUsageEvent.objects.create(
+            user=user or self.user,
+            feature="researcher_profile",
+            tier=tier,
+            cost_microusd=cost_microusd,
+        )
+
+    def _other_user(self):
+        return get_user_model().objects.create_user(
+            username="other", email="other@example.com"
+        )
+
+    def test_platform_spend_takes_nothing_from_the_user_or_their_tier_pool(self):
+        # Arrange
+        before = budget_status(self.user)
+        self._spend(PLATFORM_DAILY_BUDGET_MICROUSD)
+        # Act
+        after = budget_status(self.user)
+        # Assert
+        self.assertEqual(after.spent_today_microusd, 0)
+        self.assertEqual(after.turns_used, 0)
+        self.assertEqual(after.pool_remaining_microusd, before.pool_remaining_microusd)
+        self.assertFalse(after.exhausted)
+
+    def test_user_spend_takes_nothing_from_the_platform(self):
+        # Arrange
+        self._spend(PLATFORM_DAILY_BUDGET_MICROUSD, tier="default")
+        # Act & Assert: a refusal would raise.
+        check_platform_admission(self.user)
+
+    def test_total_cap_refuses_admission_and_stops_work_under_way(self):
+        # Arrange: another user's builds used up the platform's day.
+        self._spend(PLATFORM_DAILY_BUDGET_MICROUSD, user=self._other_user())
+        # Act & Assert
+        with self.assertRaises(BudgetExceededError):
+            check_platform_admission(self.user)
+        with self.assertRaises(BudgetExceededError):
+            ensure_platform_budget_available(self.user)
+
+    def test_per_user_cap_refuses_new_work_but_not_work_under_way(self):
+        # Arrange
+        self._spend(PLATFORM_DAILY_BUDGET_PER_USER_MICROUSD)
+        # Act & Assert
+        with self.assertRaises(BudgetExceededError):
+            check_platform_admission(self.user)
+        self.assertEqual(ensure_platform_budget_available(self.user), PLATFORM_TIER)
+        check_platform_admission(self._other_user())
+
+    def test_caps_reset_daily(self):
+        # Arrange
+        event = self._spend(PLATFORM_DAILY_BUDGET_MICROUSD)
+        LLMUsageEvent.objects.filter(pk=event.pk).update(
+            created_date=timezone.now() - timedelta(days=1)
+        )
+        # Act & Assert: a refusal would raise.
+        check_platform_admission(self.user)
+
+    def test_blocked_user_gets_no_platform_paid_work(self):
+        # Arrange
+        self.user.is_suspended = True
+        self.user.save(update_fields=["is_suspended"])
+        # Act & Assert
+        with self.assertRaises(BudgetExceededError):
+            check_platform_admission(self.user)
 
 
 class AtomicAdmissionTests(TransactionTestCase):

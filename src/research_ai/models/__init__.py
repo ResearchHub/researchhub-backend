@@ -22,6 +22,7 @@ from .recruiting import (
     RecruitingListEntry,
     RecruitingPass,
 )
+from .researcher_profile import ResearcherProfile
 from .search_expert import SearchExpert
 from .usage_event import LLMUsageEvent
 
@@ -48,5 +49,6 @@ __all__ = [
     "RecruitingList",
     "RecruitingListEntry",
     "RecruitingPass",
+    "ResearcherProfile",
     "SearchExpert",
 ]

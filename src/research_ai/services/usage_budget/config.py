@@ -19,6 +19,13 @@ DOLLAR_ONLY_FEATURES = frozenset(
 )
 # Tiers on the extended budget, which also unlock paid recruiting features.
 EXTENDED_TIERS = frozenset({"invited", "privileged"})
+# Usage recorded under this tier is work the platform starts and pays for. It
+# spends the platform budgets below, never a user's own or a tier's shared one.
+PLATFORM_TIER = "platform"
+PLATFORM_DAILY_BUDGET_MICROUSD = 100_000_000
+# Admits new work only: a user can trigger platform-paid work (by editing their
+# profile, say), so one account must not be able to drain the shared budget.
+PLATFORM_DAILY_BUDGET_PER_USER_MICROUSD = 1_000_000
 MAX_IN_FLIGHT_JOBS_PER_USER = 5
 DEFAULT_DAILY_BUDGET_MICROUSD = 1_000_000
 # Shared by every default-tier user combined, on top of the per-user budget.

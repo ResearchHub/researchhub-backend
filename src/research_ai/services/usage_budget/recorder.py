@@ -9,7 +9,11 @@ from research_ai.services.agent.model_pricing import model_pricing
 from research_ai.services.agent.providers.registry import split_model_ref
 from research_ai.services.agent.types import AssistantTurn, Message, TurnUsage
 from research_ai.services.usage_budget.reservation import renew_active_reservation
-from research_ai.services.usage_budget.service import ensure_budget_available, record
+from research_ai.services.usage_budget.service import (
+    ensure_budget_available,
+    ensure_platform_budget_available,
+    record,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +25,9 @@ class AgentLoopBudgetRecorder:
     provider integrations and legacy LLM workflows never receive it and remain
     outside this budget rollout. Liveness of ``reservation_targets`` is the
     ``heartbeat``'s job, so callers that reserve budget should pass one.
+
+    ``platform_paid`` records the spend against ``user`` for attribution but
+    charges the platform's budget instead of theirs.
     """
 
     def __init__(
@@ -34,6 +41,7 @@ class AgentLoopBudgetRecorder:
         execution=None,
         reservation_targets=None,
         heartbeat=None,
+        platform_paid: bool = False,
     ):
         self.user = user
         self.feature = feature
@@ -48,6 +56,11 @@ class AgentLoopBudgetRecorder:
         )
         self._reservation_targets = tuple(target for target in targets if target)
         self._heartbeat = heartbeat
+        self._ensure_budget = (
+            ensure_platform_budget_available
+            if platform_paid
+            else ensure_budget_available
+        )
         # ``self.user`` can be stale; charge the tier the last check reloaded.
         self._checked_tier = None
         # Losing a usage row would silently reopen budget that was actually
@@ -77,7 +90,7 @@ class AgentLoopBudgetRecorder:
                 retryable=False,
             )
         if self.user is not None:
-            self._checked_tier = ensure_budget_available(self.user)
+            self._checked_tier = self._ensure_budget(self.user)
         # A lapsed lease may already have admitted another job for this user.
         if self._lease_lost():
             raise InterruptedError("usage reservation lease was lost")
