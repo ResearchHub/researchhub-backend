@@ -425,14 +425,26 @@ class FilterCheck:
 
     # -- what OpenAlex can narrow at the source ------------------------------
     #
-    # Location, sector and "only at" narrow the works searches to papers with
-    # an author at such an institution when the paper was written. That keeps
-    # the search on the people the filters ask for, at one known cost: someone
-    # who passes on their current position but wrote every matching paper
-    # somewhere else is not found. "Not from" does not narrow (a paper with
-    # one co-author at the excluded organisation still credits the others),
-    # nor does "last published" (any paper at all counts, not only a matching
-    # one); both are tested per person.
+    # Location, sector and "only at" narrow the works searches to papers that
+    # list an author at a matching institution (semantic search takes "only
+    # at" alone). That keeps the searches on the people the filters ask for,
+    # but the filters test a person's current position, and a paper's listed
+    # institutions are not that: the narrowing drops every matching paper
+    # that lists no institution at all, or lists only the other ones of
+    # someone with several, or an older or differently recorded one. People
+    # who pass, with no matching paper left, would never be found.
+    #
+    # ``author_conditions`` covers them: the same three filters as one
+    # condition tree on the author's current institutions. The search asks
+    # OpenAlex for the authors of the keyword matches who meet it (the 200
+    # with the most matching papers) and adds their papers to the narrowed
+    # ones. That pass is a supplement that may fail or be skipped, so the
+    # narrowing stays; each person is still checked in code (``failing_key``).
+    #
+    # "Not from" narrows nothing (a paper with one co-author at the excluded
+    # organisation still credits the others), nor does "last published" (any
+    # paper at all counts, not only a matching one); both are tested per
+    # person, by OpenAlex's author lookup and in code.
 
     def min_year(self) -> int | None:
         """Earliest year a paper counts as "last published" in, or ``None``."""
@@ -445,22 +457,28 @@ class FilterCheck:
             return []
         return [t for sector in sectors for t in SECTOR_TYPES[sector]]
 
+    def _position_values(self, *, location: bool) -> list[tuple[str, list[str]]]:
+        """Institution fields with the values that pass, per filter set:
+        location and sector (only with ``location``) and "only at"."""
+        values = []
+        if location and self.filters.countries:
+            values.append(("country_code", list(self.filters.countries)))
+        types = self._types()
+        if location and types:
+            values.append(("type", types))
+        if self.filters.institutions_include:
+            values.append(
+                ("lineage", [i for i, _n in self.filters.institutions_include])
+            )
+        return values
+
     def _institution_filters(
         self, prefix: str, *, location: bool, exclude: bool = False
     ) -> list:
-        filters = []
-        if location and self.filters.countries:
-            filters.append((f"{prefix}.country_code", "|".join(self.filters.countries)))
-        types = self._types()
-        if location and types:
-            filters.append((f"{prefix}.type", "|".join(types)))
-        if self.filters.institutions_include:
-            filters.append(
-                (
-                    f"{prefix}.lineage",
-                    "|".join(i for i, _n in self.filters.institutions_include),
-                )
-            )
+        filters = [
+            (f"{prefix}.{name}", "|".join(values))
+            for name, values in self._position_values(location=location)
+        ]
         if exclude:
             filters.extend(
                 (f"{prefix}.lineage", f"!{i}")
@@ -481,6 +499,29 @@ class FilterCheck:
         return self._institution_filters(
             "last_known_institutions", location=True, exclude=True
         )
+
+    def author_conditions(self) -> dict | None:
+        """Location, sector and "only at" as one condition tree on an author's
+        current institutions, or ``None`` when none of them is set.
+
+        The tree is a filter node of OpenAlex's query object: a leaf is
+        ``{"column_id", "value"}``, a branch ``{"join", "filters"}``. The
+        values of one filter are alternatives ("or"); the filters set are all
+        required ("and"). Nothing in the tree ties the filters to one and the
+        same institution of someone with several; ``failing_key`` does that.
+        """
+        nodes = []
+        for name, values in self._position_values(location=True):
+            leaves = [
+                {"column_id": f"last_known_institutions.{name}", "value": value}
+                for value in values
+            ]
+            nodes.append(
+                leaves[0] if len(leaves) == 1 else {"join": "or", "filters": leaves}
+            )
+        if not nodes:
+            return None
+        return nodes[0] if len(nodes) == 1 else {"join": "and", "filters": nodes}
 
     def source_keys(self) -> list[str]:
         """The set filters ``author_filters`` tests."""

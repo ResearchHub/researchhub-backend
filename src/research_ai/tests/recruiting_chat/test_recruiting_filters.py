@@ -356,6 +356,112 @@ class FilterCheckTests(TestCase):
         self.assertIsNone(_passes(_author()))
 
 
+def _conditions(**filters):
+    return FilterCheck(SearchFilters(**filters), year=YEAR).author_conditions()
+
+
+def _leaf(field, value):
+    return {"column_id": f"last_known_institutions.{field}", "value": value}
+
+
+class AuthorConditionsTests(TestCase):
+    def test_one_value_of_one_filter_is_a_single_condition(self):
+        # Act / Assert
+        self.assertEqual(_conditions(countries=("DE",)), _leaf("country_code", "DE"))
+        self.assertEqual(_conditions(sectors=("industry",)), _leaf("type", "company"))
+        self.assertEqual(
+            _conditions(institutions_include=(("I10", "Example University"),)),
+            _leaf("lineage", "I10"),
+        )
+
+    def test_values_are_alternatives_and_filters_are_all_required(self):
+        # Arrange
+        filters = {
+            "countries": ("DE", "FR"),
+            "sectors": ("industry", "other"),
+            "institutions_include": (
+                ("I10", "Example University"),
+                ("I11", "Example Institute"),
+            ),
+        }
+
+        # Act
+        conditions = _conditions(**filters)
+
+        # Assert
+        self.assertEqual(
+            conditions,
+            {
+                "join": "and",
+                "filters": [
+                    {
+                        "join": "or",
+                        "filters": [
+                            _leaf("country_code", "DE"),
+                            _leaf("country_code", "FR"),
+                        ],
+                    },
+                    {
+                        "join": "or",
+                        "filters": [
+                            _leaf("type", kind)
+                            for kind in ("company", "archive", "funder", "other")
+                        ],
+                    },
+                    {
+                        "join": "or",
+                        "filters": [_leaf("lineage", "I10"), _leaf("lineage", "I11")],
+                    },
+                ],
+            },
+        )
+
+    def test_not_from_last_published_and_experience_add_no_condition(self):
+        # Arrange
+        others = {
+            "institutions_exclude": (("I20", "Example Corp"),),
+            "published_within_years": 3,
+            "experience": ("0-5",),
+        }
+
+        # Act / Assert
+        self.assertIsNone(_conditions(**others))
+        self.assertEqual(
+            _conditions(countries=("DE",), **others), _leaf("country_code", "DE")
+        )
+
+    def test_all_three_sectors_and_no_filters_are_no_condition(self):
+        # Act / Assert
+        self.assertIsNone(_conditions(sectors=("academia", "industry", "other")))
+        self.assertIsNone(_conditions())
+
+    def test_the_conditions_match_the_author_lookup_filters(self):
+        # Arrange
+        check = FilterCheck(
+            SearchFilters(
+                countries=("DE", "FR"),
+                sectors=("academia",),
+                institutions_include=(("I10", "Example University"),),
+            ),
+            year=YEAR,
+        )
+
+        # Act
+        conditions = check.author_conditions()
+
+        # Assert: the same fields and values as the /authors filter.
+        as_filters = [
+            (
+                branch["filters"][0]["column_id"],
+                "|".join(leaf["value"] for leaf in branch["filters"]),
+            )
+            if "join" in branch
+            else (branch["column_id"], branch["value"])
+            for branch in conditions["filters"]
+        ]
+        self.assertEqual(as_filters, check.author_filters())
+
+
 class DescribeTests(TestCase):
     def test_the_chat_line_reads_like_the_contract_example(self):
         # Arrange
