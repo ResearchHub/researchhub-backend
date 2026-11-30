@@ -105,6 +105,8 @@ _RESULT_BYTE_BUDGET = 96 * 1024
 # paratext, datasets, conference abstracts and the like.
 _WORK_TYPES = "article|review|preprint|book-chapter|dissertation"
 _WORK_FIELDS = "id,doi,display_name,publication_year,type,primary_location,authorships"
+# The works field the keyword search matches on.
+_KEYWORD_FIELD = "title_and_abstract.search"
 # With the keyword search's score, to merge two result sets of one query.
 _SCORED_WORK_FIELDS = _WORK_FIELDS + ",relevance_score"
 _AUTHOR_FIELDS = (
@@ -755,9 +757,7 @@ class PeopleSearchToolset:
                 call.works,
                 "keyword search",
                 {
-                    "filter": _filter_param(
-                        {**filters, "title_and_abstract.search": keyword_query}
-                    ),
+                    "filter": _filter_param({**filters, _KEYWORD_FIELD: keyword_query}),
                     "per-page": keyword_works,
                 },
             )
@@ -867,7 +867,7 @@ class PeopleSearchToolset:
         base = [("type", _WORK_TYPES)]
         if year_from:
             base.append(("publication_year", f">{year_from - 1}"))
-        search = ("title_and_abstract.search", keyword_query)
+        search = (_KEYWORD_FIELD, keyword_query)
         keyword_filter = _filter_param([*base, *people_filter.works_filters(), search])
         position_query = _position_query(
             keyword_query, year_from, people_filter.author_conditions()
@@ -1104,7 +1104,7 @@ def _position_query(
         return None
     rows: list[dict] = [
         {
-            "column_id": "title_and_abstract.search",
+            "column_id": _KEYWORD_FIELD,
             "value": keyword_query,
             "operator": "has",
         },

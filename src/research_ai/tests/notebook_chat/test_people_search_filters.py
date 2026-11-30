@@ -652,12 +652,16 @@ def _own_surname(index, score=None):
     return work if score is None else {**work, "relevance_score": score}
 
 
-def _refusal():
+def _refusal(body=None):
+    """OpenAlex turning the query down; ``body`` replaces its usual answer."""
     response = requests.Response()
     response.status_code = 400
-    response._content = json.dumps(
-        {"validation": {"valid": False, "errors": [{"type": "query_too_slow"}]}}
-    ).encode()
+    response._content = (
+        body
+        or json.dumps(
+            {"validation": {"valid": False, "errors": [{"type": "query_too_slow"}]}}
+        ).encode()
+    )
     return requests.HTTPError("400 Client Error", response=response)
 
 
@@ -831,6 +835,7 @@ class CurrentPositionPassTests(TestCase):
         before = _find(self._client(), _BeforeThePass(check.filters, year=YEAR))
         failures = {
             "refused": _refusal(),
+            "refused without a readable reason": _refusal(b"<html>Bad Request</html>"),
             "failed": requests.ConnectionError("unavailable"),
             "timed out": requests.Timeout("too slow"),
         }
@@ -884,6 +889,48 @@ class CurrentPositionPassTests(TestCase):
 
         # Assert
         self.assertEqual(result, before)
+
+    def test_when_both_searches_fail_the_error_is_as_before(self):
+        # Arrange: the pass would answer, but no works search does.
+        client = self._client()
+
+        def get(path, filters=None):
+            if path == "works":
+                raise requests.ConnectionError("works unavailable")
+            return PositionOpenAlex._get(client, path, filters)
+
+        # Act
+        with patch.object(client, "_get", side_effect=get):
+            result = _find(client, _check(countries=("DE",)))
+
+        # Assert
+        self.assertEqual(result["error"], "OpenAlex search failed; try again shortly.")
+        self.assertEqual(
+            sorted(result["notes"]),
+            [
+                "OpenAlex keyword search failed; results may be incomplete.",
+                "OpenAlex semantic search failed; results may be incomplete.",
+            ],
+        )
+        self.assertEqual(client.calls_to("authors"), [])
+
+    def test_out_of_requests_the_pass_stops_without_a_note(self):
+        # Arrange: room for the query and the two searches, nothing more.
+        client = self._client()
+
+        # Act
+        with patch.object(people_search_tools, "_MAX_FILTERED_REQUESTS", 3):
+            result = _find(client, _check(countries=("DE",)))
+
+        # Assert: the papers are not fetched and nothing says so; the author
+        # lookup, which the search needs, does say so.
+        self.assertEqual(len(client.calls_to("")), 1)
+        self.assertEqual(client.paper_calls(), [])
+        self.assertEqual(client.calls_to("authors"), [])
+        self.assertIn(
+            "OpenAlex author lookup skipped: request limit reached.", result["notes"]
+        )
+        self.assertNotIn("current-position", " ".join(result["notes"]))
 
     def test_a_filter_too_long_for_one_request_runs_no_pass(self):
         # Arrange: every country there is.
