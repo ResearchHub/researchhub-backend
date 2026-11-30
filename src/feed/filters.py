@@ -36,7 +36,6 @@ from purchase.related_models.usd_fundraise_contribution_model import (
 )
 from review.models import Review
 
-# Wide enough for USD totals that include RSC converted at the feed rate.
 USD_TOTAL_FIELD = DecimalField(max_digits=30, decimal_places=10)
 
 
@@ -278,12 +277,7 @@ class FundOrderingFilter(OrderingFilter):
     @staticmethod
     def _grant_usd_total() -> ExpressionWrapper:
         """USD total a grant card shows: grant amount + pool RSC (at the feed
-        rate) + non-refunded DAF cents given to the pool.
-
-        Each part is a per-document subquery, so a post with several grants or
-        a pool with several gifts can't multiply rows and double-count.
-        Mirrors ``_grant_amount`` and ``_pool_amount_raised`` in the feed DTO.
-        """
+        rate) + non-refunded DAF cents given to the pool."""
         try:
             rsc_to_usd = Decimal(str(RscExchangeRate.get_latest()))
         except AttributeError:
