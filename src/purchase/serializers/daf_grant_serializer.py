@@ -27,3 +27,18 @@ class DafGrantSerializer(serializers.ModelSerializer):
                 "max_value": MAXIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS,
             }
         }
+
+
+class ModeratorDafGrantSerializer(DafGrantSerializer):
+    donor_name = serializers.CharField(source="user.full_name", read_only=True)
+    donor_email = serializers.EmailField(source="user.email", read_only=True)
+    proposal_title = serializers.CharField(
+        source="fundraise.unified_document.get_display_title", read_only=True
+    )
+
+    class Meta(DafGrantSerializer.Meta):
+        fields = DafGrantSerializer.Meta.fields + [
+            "donor_name",
+            "donor_email",
+            "proposal_title",
+        ]

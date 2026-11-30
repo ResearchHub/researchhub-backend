@@ -1,3 +1,4 @@
+from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.utils import timezone
 from django.utils.crypto import get_random_string
@@ -8,6 +9,7 @@ from purchase.models import DafGrant, Fundraise, UsdFundraiseContribution
 from purchase.related_models.constants import USD_FUNDRAISE_FEE_PERCENT
 from purchase.services.fundraise_service import FundraiseService
 from user.models import User
+from user.related_models.follow_model import Follow
 
 REFERENCE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -29,7 +31,7 @@ class DafGrantService:
         self, user: User, fundraise: Fundraise, amount_cents: int, sponsor: str
     ) -> DafGrant:
         """
-        Open a pending grant with a fresh reference code for the donor to quote.
+        Open a pending grant for the donor to quote, reusing their unsent one.
 
         Raises:
             ValidationError: If the fundraise cannot take the gift.
@@ -44,20 +46,31 @@ class DafGrantService:
         if not nonprofit_org or not nonprofit_org.endaoment_org_id:
             raise ValidationError("Fundraise nonprofit org is not configured")
 
-        return DafGrant.objects.create(
+        grant, _ = DafGrant.objects.get_or_create(
             user=user,
             fundraise=fundraise,
             amount_cents=amount_cents,
-            fee_cents=amount_cents * USD_FUNDRAISE_FEE_PERCENT // 100,
             sponsor=sponsor,
-            reference_code=f"RH-{get_random_string(6, REFERENCE_CODE_ALPHABET)}",
+            status=DafGrant.Status.STARTED,
+            defaults={
+                "fee_cents": amount_cents * USD_FUNDRAISE_FEE_PERCENT // 100,
+                "reference_code": f"RH-{get_random_string(6, REFERENCE_CODE_ALPHABET)}",
+            },
         )
+        return grant
 
     def confirm_grant(self, grant: DafGrant) -> DafGrant:
-        """Mark that the donor recommended the grant at their sponsor."""
-        return self._update_status(
+        """Mark that the donor recommended the grant and follow the proposal."""
+        grant = self._update_status(
             grant, (DafGrant.Status.STARTED,), DafGrant.Status.RECOMMENDED
         )
+        document = grant.fundraise.unified_document.get_document()
+        Follow.objects.get_or_create(
+            user_id=grant.user_id,
+            object_id=document.id,
+            content_type=ContentType.objects.get_for_model(document),
+        )
+        return grant
 
     def cancel_grant(self, grant: DafGrant) -> DafGrant:
         """Withdraw a grant the donor did not send."""
@@ -76,6 +89,7 @@ class DafGrantService:
                 fundraise=grant.fundraise,
                 amount_cents=grant.amount_cents,
                 fee_cents=grant.fee_cents,
+                origin_fund_id=f"daf:{grant.sponsor}:{grant.reference_code}",
                 destination_org_id=grant.fundraise.get_nonprofit_org().endaoment_org_id,
             )
             grant.save(update_fields=["contribution", "updated_date"])

@@ -14,6 +14,7 @@ from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import (
     PREREGISTRATION,
 )
+from user.related_models.follow_model import Follow
 from user.tests.helpers import create_random_authenticated_user
 
 
@@ -66,6 +67,29 @@ class DafGrantTests(APITestCase):
         self.assertEqual(response.data["fee_cents"], 4500)
         self.assertRegex(response.data["reference_code"], r"^RH-[A-Z2-9]{6}$")
 
+    def test_create_reuses_unsent_grant(self):
+        """Posting the same gift again returns the donor's unsent grant."""
+        # Arrange
+        first_grant_id = self._post_grant().data["id"]
+
+        # Act
+        response = self._post_grant()
+
+        # Assert
+        self.assertEqual(response.data["id"], first_grant_id)
+
+    def test_confirm_follows_proposal(self):
+        """Confirming a grant makes the donor follow the proposal."""
+        # Arrange
+        grant_id = self._post_grant().data["id"]
+
+        # Act
+        response = self._post_action(self.donor, grant_id, "confirm")
+
+        # Assert
+        self.assertEqual(response.data["status"], DafGrant.Status.RECOMMENDED)
+        self.assertTrue(Follow.objects.filter(user=self.donor).exists())
+
     def test_create_rejects_closed_fundraise(self):
         """A fundraise that is not open cannot take a grant."""
         # Arrange
@@ -100,7 +124,9 @@ class DafGrantTests(APITestCase):
 
         # Assert
         self.assertEqual(own_list.data["results"], [])
-        self.assertEqual([g["id"] for g in pending_list.data["results"]], [grant_id])
+        [pending_grant] = pending_list.data["results"]
+        self.assertEqual(pending_grant["id"], grant_id)
+        self.assertEqual(pending_grant["donor_email"], self.donor.email)
 
     @patch.object(FundraiseNotificationService, "notify_contribution_authors")
     def test_receive_records_contribution(self, notify_contribution_authors):
@@ -118,6 +144,10 @@ class DafGrantTests(APITestCase):
         self.assertEqual(response.data["status"], DafGrant.Status.RECEIVED)
         self.assertEqual(grant.contribution.amount_cents, 50000)
         self.assertEqual(grant.contribution.destination_org_id, "org-1")
+        self.assertEqual(
+            grant.contribution.origin_fund_id,
+            f"daf:FIDELITY_CHARITABLE:{grant.reference_code}",
+        )
         notify_contribution_authors.assert_called_once()
 
     def test_receive_rejects_cancelled_grant(self):
