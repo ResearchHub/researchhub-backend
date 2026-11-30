@@ -17,6 +17,13 @@ class AgentFileCompleteThrottle(UserRateThrottle):
     rate = "300/hour"
 
 
+class TranscriptionCreateThrottle(UserRateThrottle):
+    """The daily budget counts only finished calls, so this bounds queued ones."""
+
+    scope = "research_ai_transcription_create"
+    rate = "120/hour"
+
+
 class SharePostGenerateThrottle(CloudflareClientIPMixin, UserRateThrottle):
     """Anyone can share, so this bounds model calls per user (per IP when anonymous)."""
 

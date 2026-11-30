@@ -72,6 +72,10 @@ from research_ai.views.recruiting_chat_views import (
 )
 from research_ai.views.social_share_views import SharePostView
 from research_ai.views.template_views import TemplateDetailView, TemplateListView
+from research_ai.views.transcription_views import (
+    TranscriptionCreateView,
+    TranscriptionDetailView,
+)
 
 urlpatterns = [
     path("models/", AvailableModelsView.as_view()),
@@ -225,6 +229,11 @@ urlpatterns = [
     path(
         "cover-images/<int:generation_id>/",
         CoverImageGenerationDetailView.as_view(),
+    ),
+    path("transcriptions/", TranscriptionCreateView.as_view()),
+    path(
+        "transcriptions/<uuid:transcription_id>/",
+        TranscriptionDetailView.as_view(),
     ),
     path("files/", AgentFileListCreateView.as_view()),
     path("files/limits/", AgentFileLimitsView.as_view()),

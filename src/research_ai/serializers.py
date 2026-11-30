@@ -1156,6 +1156,14 @@ class ProposalDraftSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class TranscriptionCreateSerializer(serializers.Serializer):
+    """
+    A recording to transcribe; ``TranscriptionService`` checks what is in it.
+    """
+
+    audio = serializers.FileField(allow_empty_file=True)
+
+
 class CoverImageGenerationCreateSerializer(serializers.Serializer):
     """
     The text a proposal or RFP cover banner shows, taken from the publishing form.
