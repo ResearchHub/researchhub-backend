@@ -448,6 +448,18 @@ class TranscriptionViewTests(APITestCase):
         self.assertEqual(empty.status_code, 400)
         self.assertEqual(missing.status_code, 400)
 
+    def test_a_chunk_larger_than_its_file_is_a_400(self):
+        # Arrange
+        malformed = b"RIFF\x0d\0\0\0WAVEJUNK\x64\0\0\0x"
+
+        # Act
+        response = self._post(malformed)
+
+        # Assert
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "recording_invalid")
+        self.enqueue.assert_not_called()
+
     def test_an_oversized_upload_is_not_read_whole(self):
         # Arrange
         oversized = b"\0" * (transcription_service.MAX_BYTES * 2)

@@ -199,7 +199,8 @@ def check_recording(audio: bytes) -> None:
                 recording.getframerate(),
             )
             frames = recording.readframes(recording.getnframes())
-    except (wave.Error, EOFError) as error:
+    # A chunk that claims to outrun the file is a RuntimeError.
+    except (wave.Error, EOFError, RuntimeError) as error:
         raise InvalidRecordingError("This recording could not be read.") from error
     if shape != (1, _SAMPLE_WIDTH, SAMPLE_RATE):
         raise InvalidRecordingError("This recording could not be read.")
