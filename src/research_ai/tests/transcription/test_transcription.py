@@ -268,6 +268,49 @@ class TranscriptionServiceTests(TestCase):
         # Assert
         self.assertEqual(self._state(started).status, FAILED)
 
+    @override_settings(OPENROUTER_API_KEY="key")
+    def test_a_worker_calls_the_model_with_its_own_key(self):
+        # Arrange
+        self._start()
+
+        # Act
+        with patch.object(
+            transcription_service,
+            "OpenRouterTranscriptionClient",
+            return_value=self.client,
+        ) as build:
+            TranscriptionService().run(*self.queued[0])
+
+        # Assert
+        build.assert_called_once_with("key")
+        self.assertEqual(len(self.client.calls), 1)
+
+    def test_a_deleted_user_stops_the_paid_call(self):
+        # Arrange
+        started = self._start()
+        user_id, _ = self.queued[0]
+        get_user_model().objects.filter(id=user_id).delete()
+
+        # Act
+        self.service.run(*self.queued[0])
+
+        # Assert
+        self.assertEqual(self.client.calls, [])
+        self.assertEqual(self._state(started).status, FAILED)
+
+    def test_a_missing_cost_is_logged_and_keeps_the_words(self):
+        # Arrange
+        self.client.transcript = Transcript("CRISPR screens")
+        started = self._start()
+
+        # Act
+        with self.assertLogs(transcription_service.logger, "WARNING"):
+            self.service.run(*self.queued[0])
+
+        # Assert
+        self.assertEqual(self._state(started).status, READY)
+        self.assertTrue(LLMUsageEvent.objects.filter(user=self.user).exists())
+
     def test_a_failed_accounting_write_keeps_the_words(self):
         # Arrange
         started = self._start()
@@ -301,6 +344,14 @@ class TranscriptionServiceTests(TestCase):
         # Assert
         self.assertEqual(self.client.calls, [])
         self.assertEqual(self._state(started).status, FAILED)
+
+    def test_the_worker_task_is_queued_by_default(self):
+        # Act
+        with patch.object(transcribe_recording_task, "delay") as delay:
+            started = TranscriptionService().start(self.user, _wav())
+
+        # Assert
+        delay.assert_called_once_with(self.user.id, started.id)
 
     def test_a_broker_failure_is_reported(self):
         # Arrange
@@ -431,6 +482,19 @@ class TranscriptionViewTests(APITestCase):
         # Assert
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.data["code"], "usage_limit_exceeded")
+
+    def test_a_broker_failure_is_a_503_with_its_code(self):
+        # Act
+        with patch(self.ENQUEUE, side_effect=ConnectionError("broker")):
+            response = self.client.post(
+                self.URL,
+                {"audio": SimpleUploadedFile("recording.wav", _wav(), "audio/wav")},
+                format="multipart",
+            )
+
+        # Assert
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.data["code"], "transcription_enqueue_failed")
 
     def test_another_users_transcription_is_a_404(self):
         # Arrange
