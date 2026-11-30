@@ -101,6 +101,7 @@ class RecruitingListFilterTests(TestCase):
                 {"openalex_id": "A1", "reason": "Fits."},
                 {"openalex_id": "A2", "reason": "Fits too."},
             ],
+            read_version=self.lists.read(self.conversation)["version"],
         )
 
         # Assert
@@ -152,6 +153,7 @@ class RecruitingListFilterTests(TestCase):
         result = self.lists.set_list(
             self.conversation,
             [{"openalex_id": "A1"}, {"openalex_id": "A2", "reason": "Back."}],
+            read_version=self.lists.read(self.conversation)["version"],
         )
 
         # Assert: A2 is still a candidate, so the agent may list them again.

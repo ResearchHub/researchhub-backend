@@ -1051,6 +1051,11 @@ class NotebookChatService:
         notes_notice = build_created_notes_notice(linked_notes)
         if notes_notice:
             prompt = f"{notes_notice}\n\n{prompt}"
+        # What changed outside this chat's turns, as the workflow tells it.
+        turn_notice = getattr(chat_workflow, "turn_notice", None)
+        workflow_notice = turn_notice(conversation, trigger) if turn_notice else None
+        if workflow_notice:
+            prompt = f"{workflow_notice}\n\n{prompt}"
         try:
             result = agent.continue_conversation(context, prompt, images=images)
         except AgentRunError as exc:

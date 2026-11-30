@@ -7,6 +7,11 @@ other chat workflow supplies those three through a ``ChatWorkflow``, looked up
 by ``conversation.workflow`` -- one Celery task runs turns for every workflow,
 so the choice has to come from the row, not from how the engine was built.
 
+A workflow may also define ``hides_thinking(conversation)`` and
+``turn_notice(conversation, trigger)``: a short text put before the message in
+the model's prompt (never in the chat), or ``None``. It is how a turn hears of
+what changed outside the chat's turns, with the system prompt left as it is.
+
 To add a workflow: implement ``ChatWorkflow`` and return it from
 ``default_chat_workflow`` for its name.
 """

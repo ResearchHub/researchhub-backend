@@ -16,6 +16,11 @@ Who may be on it is the server's rule, not the model's:
   drops whoever now fails from the list (``replace_filters``,
   ``apply_brief_filters``). Those rows are deleted, not removed by hand, so a
   person can return when a filter is lifted.
+- The agent cannot revise a list it has not seen: after the recruiter changes
+  the filters, ``set_list`` is refused until the turn has read the list
+  (``RecruitingList.unread_change_version``), because it would drop or bring
+  back people from the agent's older picture of the list. Until then
+  ``change_notice`` tells the agent what changed.
 
 Reads that reach the browser take ``limit``: how many people from the top the
 viewer may see (``None`` for all; see ``access_service``). Everyone below it
@@ -71,6 +76,17 @@ _SHORT_REASON_CHARS = 100
 # Well under the 128 KiB tool result cap; past it, read_list sheds papers.
 _READ_BYTE_BUDGET = 96 * 1024
 _AUTHOR_ID = re.compile(r"^A\d+$")
+UNREAD_CHANGE_ERROR = (
+    "The list was not changed: the recruiter changed the filters since you last "
+    "revised it. Call read_list, then send the list again."
+)
+CHANGE_NOTICE = (
+    "[Server note, not from the recruiter: the recruiter has changed the filters "
+    "beside the list, and the list has not been revised since. Filters now in "
+    "force: {filters}. People who fail them have been dropped, so the list is "
+    "not as you last saw it; call read_list before you revise it or answer "
+    "about it.]"
+)
 # A spreadsheet runs a cell starting with these as a formula.
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -273,7 +289,13 @@ class RecruitingListService:
 
     # -- the agent's writes ------------------------------------------------
 
-    def set_list(self, conversation: AgentConversation, people: object) -> dict:
+    def set_list(
+        self,
+        conversation: AgentConversation,
+        people: object,
+        *,
+        read_version: int | None = None,
+    ) -> dict:
         """Make the list ``people``, best fit first; the tool result.
 
         Each item is ``{"openalex_id", "reason"}``. A person already on the
@@ -283,6 +305,10 @@ class RecruitingListService:
         is reported in ``notes``. When everything given is refused, the list
         is left as it was rather than emptied. Nobody who fails the search's
         filters can be listed.
+
+        ``read_version`` is the version this turn's ``read`` returned, or
+        ``None`` when it made none. The call is refused, changing nothing,
+        when the recruiter has changed the filters since then.
         """
         if not isinstance(people, list):
             return {"error": "people must be a list of {openalex_id, reason}"}
@@ -296,6 +322,8 @@ class RecruitingListService:
             requested = requested[:MAX_LIST_PEOPLE]
         with transaction.atomic():
             recruiting_list = self._locked_list(conversation)
+            if self._unread(recruiting_list, read_version):
+                return {"error": UNREAD_CHANGE_ERROR}
             current = {
                 entry.openalex_id: entry
                 for entry in recruiting_list.entries.order_by("rank", "id")
@@ -344,11 +372,29 @@ class RecruitingListService:
             entries, added, dropped, changed = self._apply(
                 recruiting_list, current, accepted, candidates
             )
-            if changed:
-                recruiting_list.version += 1
-                recruiting_list.save(update_fields=["version", "updated_date"])
+            self._save_revised(recruiting_list, changed)
         return self._change_result(
             recruiting_list, entries, changed, added, dropped, notes
+        )
+
+    @staticmethod
+    def _unread(recruiting_list: RecruitingList, read_version: int | None) -> bool:
+        """Whether the recruiter's latest change is newer than ``read_version``."""
+        unread = recruiting_list.unread_change_version
+        if unread is None:
+            return False
+        return read_version is None or read_version < unread
+
+    @staticmethod
+    def _save_revised(recruiting_list: RecruitingList, changed: bool) -> None:
+        """Save what a revision by the agent settles: nothing is unread now."""
+        if not changed and recruiting_list.unread_change_version is None:
+            return
+        recruiting_list.unread_change_version = None
+        if changed:
+            recruiting_list.version += 1
+        recruiting_list.save(
+            update_fields=["version", "unread_change_version", "updated_date"]
         )
 
     @staticmethod
@@ -556,12 +602,15 @@ class RecruitingListService:
 
         Keys the agent set from the brief stay marked as such only while
         their value is unchanged. Whoever now fails is dropped from the list.
+        A change is marked as one the agent has not seen.
         """
 
         def from_brief(old: SearchFilters, marked: list[str]) -> list[str]:
             return [key for key in marked if getattr(old, key) == getattr(filters, key)]
 
-        return self._save_filters(conversation, lambda old: filters, from_brief)
+        return self._save_filters(
+            conversation, lambda old: filters, from_brief, outside_turn=True
+        )
 
     def apply_brief_filters(
         self, conversation: AgentConversation, values: dict
@@ -578,7 +627,18 @@ class RecruitingListService:
             conversation, lambda old: old.replace(**values), from_brief
         )
 
-    def _save_filters(self, conversation, build, from_brief) -> dict:
+    def change_notice(self, conversation: AgentConversation) -> str | None:
+        """What the agent must know before a turn: that the recruiter changed
+        the filters and the list has not been revised since, or ``None``."""
+        recruiting_list = self._list(conversation)
+        if recruiting_list is None or recruiting_list.unread_change_version is None:
+            return None
+        filters = SearchFilters.from_stored(recruiting_list.filters)
+        return CHANGE_NOTICE.format(filters=describe(filters))
+
+    def _save_filters(
+        self, conversation, build, from_brief, *, outside_turn: bool = False
+    ) -> dict:
         with transaction.atomic():
             recruiting_list = self._locked_list(conversation)
             old = SearchFilters.from_stored(recruiting_list.filters)
@@ -592,10 +652,13 @@ class RecruitingListService:
             # Bumped even when nobody dropped: the filters are part of what a
             # client shows beside the list.
             recruiting_list.version += 1
+            if outside_turn and (new != old or dropped):
+                recruiting_list.unread_change_version = recruiting_list.version
             recruiting_list.save(
                 update_fields=[
                     "filters",
                     "filters_from_brief",
+                    "unread_change_version",
                     "version",
                     "updated_date",
                 ]

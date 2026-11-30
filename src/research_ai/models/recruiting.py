@@ -81,6 +81,15 @@ class RecruitingList(DefaultModel):
             "messages and the recruiter has not changed since."
         ),
     )
+    unread_change_version = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "Version of the latest change made outside an agent turn (the "
+            "recruiter's filters); null once the agent revised the list from "
+            "a read of that version or later."
+        ),
+    )
 
     class Meta:
         db_table = "research_ai_recruiting_list"

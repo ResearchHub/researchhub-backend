@@ -38,6 +38,7 @@ from research_ai.services.recruiting_chat.contact_tools import (
     RecruitingContactToolset,
 )
 from research_ai.services.recruiting_chat.filter_tools import RecruitingFilterToolset
+from research_ai.services.recruiting_chat.filters import changed_line
 from research_ai.services.recruiting_chat.list_service import RecruitingListService
 from research_ai.services.recruiting_chat.list_tools import RecruitingListToolset
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
@@ -127,7 +128,8 @@ class RecruitingWorkflow:
     list tools say how much of the list the recruiter sees, ``set_filters``
     works for a free account in a chat's first turn only, and the model's
     reasoning is kept out of the stream preview while the owner sees only
-    part of the list (``hides_thinking``).
+    part of the list (``hides_thinking``). ``turn_notice`` tells the model of
+    filter changes it has not seen.
     """
 
     native_tools = frozenset()
@@ -169,6 +171,14 @@ class RecruitingWorkflow:
         owner sees only part of the list, it would name people they may not
         see."""
         return not self.access.visibility(conversation).full_access
+
+    def turn_notice(self, conversation, trigger) -> str | None:
+        """What the turn's prompt opens with: the recruiter's filter changes
+        since the agent last revised the list. ``None`` when there are none,
+        or when the message is the line that reports them."""
+        if trigger.content == changed_line(self.lists.filters(conversation)):
+            return None
+        return self.lists.change_notice(conversation)
 
     def system_prompt(self) -> str:
         return build_recruiting_chat_system_prompt()
