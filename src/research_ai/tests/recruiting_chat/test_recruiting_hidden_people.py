@@ -550,7 +550,10 @@ class AgentTests(HiddenPeopleTestCase):
 
         # Act
         result = tools[SET_LIST](
-            {"people": [{"openalex_id": i} for i in ("A2", "A3", "A4")]}
+            {
+                "brief": "Protein chemists.",
+                "people": [{"openalex_id": i} for i in ("A2", "A3", "A4")],
+            }
         )
 
         # Assert
@@ -646,7 +649,10 @@ class AgentTests(HiddenPeopleTestCase):
                 tool_turn(
                     "c2",
                     SET_LIST,
-                    {"people": [{"openalex_id": i} for i in ("A1", "A2", "A4")]},
+                    {
+                        "brief": "Lab heads.",
+                        "people": [{"openalex_id": i} for i in ("A1", "A2", "A4")],
+                    },
                 ),
                 text_turn("Put one back."),
             ]

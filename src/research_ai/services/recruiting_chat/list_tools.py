@@ -5,6 +5,10 @@ publishing, adding, dropping, reordering and rewording; a person already on
 the list keeps their reason when it is left out, so unchanged reasons are not
 re-sent. The rules on who may be listed are the list service's (see
 ``list_service``); refusals come back as ``notes``.
+
+Every ``set_list`` also carries the agent's brief and may say how many people
+are wanted. They are saved for the job that refills the list after a filter
+change (``refill_service``) and never shown to anyone.
 """
 
 import logging
@@ -14,6 +18,7 @@ from research_ai.models import AgentConversation
 from research_ai.services.agent import Tool
 from research_ai.services.recruiting_chat.list_service import (
     DEFAULT_LIST_PEOPLE,
+    MAX_BRIEF_CHARS,
     MAX_LIST_PEOPLE,
     MAX_REASON_CHARS,
     RecruitingListService,
@@ -50,16 +55,58 @@ _SET_LIST_SCHEMA = {
                             f"{MAX_REASON_CHARS} characters. Required for a "
                             "new person; leave it out to keep the reason a "
                             "person on the list or in passing_again already "
-                            "has."
+                            "has. Give one to anyone whose reason is empty."
                         ),
                     },
                 },
                 "required": ["openalex_id"],
             },
-        }
+        },
+        "brief": {
+            "type": "string",
+            "maxLength": MAX_BRIEF_CHARS,
+            "description": (
+                "What the recruiter wants, as it stands now, whole every time: "
+                "who fits, who does not, standing instructions (including who "
+                "or what to leave out or put first), and how many people are "
+                "wanted. The server refills the list from it when the "
+                "recruiter changes the filters without you, so it must make "
+                "sense without the chat. No personal characteristics (gender, "
+                "age, ethnicity, nationality and the like), and not the "
+                "filters. Never shown to the recruiter. At most "
+                f"{MAX_BRIEF_CHARS} characters."
+            ),
+        },
+        "people_wanted": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MAX_LIST_PEOPLE,
+            "description": (
+                "How many people the recruiter asked for. Give it whenever "
+                f"that is not {DEFAULT_LIST_PEOPLE} or has changed; left out, "
+                "the number given last stands."
+            ),
+        },
     },
-    "required": ["people"],
+    "required": ["people", "brief"],
 }
+
+BRIEF_REQUIRED_ERROR = (
+    "The list was not changed: set_list needs a brief. Send the list again with "
+    "who fits, who does not, the recruiter's standing instructions and how many "
+    "people are wanted."
+)
+
+
+def clean_brief(value: object) -> str:
+    """The brief as it is saved; empty when the model gave none."""
+    return value.replace("\x00", "").strip() if isinstance(value, str) else ""
+
+
+def _wanted(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
 
 
 def free_account_note(limit: int) -> str:
@@ -112,7 +159,9 @@ class RecruitingListToolset:
                     "find_people's records. People the user removed stay "
                     "removed. Aim for about "
                     f"{DEFAULT_LIST_PEOPLE} people unless the user asks "
-                    f"otherwise; at most {MAX_LIST_PEOPLE}. Refused until you "
+                    f"otherwise; at most {MAX_LIST_PEOPLE}. Every call needs "
+                    "the brief as it stands now, which only the server reads. "
+                    "Refused until you "
                     "call read_list if the recruiter has changed the filters "
                     "since you last revised the list. Returns the new "
                     "order and notes on anyone left off."
@@ -147,14 +196,24 @@ class RecruitingListToolset:
         return result
 
     def _set_list(self, args: dict) -> dict:
+        args = args or {}
+        brief = clean_brief(args.get("brief"))
+        if not brief:
+            return {"error": BRIEF_REQUIRED_ERROR}
         try:
-            return self._shown(
-                self._lists.set_list(
-                    self._conversation,
-                    (args or {}).get("people"),
-                    read_version=self._read_version,
-                )
+            result = self._lists.set_list(
+                self._conversation,
+                args.get("people"),
+                read_version=self._read_version,
+                brief=brief,
+                wanted=_wanted(args.get("people_wanted")),
             )
+            if len(brief) > MAX_BRIEF_CHARS and "error" not in result:
+                result.setdefault("notes", []).append(
+                    f"The brief was cut to {MAX_BRIEF_CHARS} characters; keep it "
+                    "shorter."
+                )
+            return self._shown(result)
         except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception("set_list failed (conversation=%s)", self._conversation.id)
             return {"error": "The list could not be saved; try again."}

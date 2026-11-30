@@ -12,7 +12,9 @@ own tool).
 
 ``find_people`` reads the search's saved filters at every call (never the
 model's word for them), so a ``set_filters`` call or a recruiter's change
-applies to the next search, and records each person's filter values.
+applies to the next search, and records each person's filter values. The
+searches of the latest turn that made any are kept for the job that refills
+the list after a filter change (``refill_service``).
 """
 
 from collections.abc import Callable
@@ -120,8 +122,9 @@ class RecruitingWorkflow:
 
     Every collaborator is injectable for tests. ``people_search_toolset_factory``
     is called with ``oa_client``, ``people_sink``, ``people_filter``,
-    ``author_fields`` and ``report_pool_size`` (off); the sink records each
-    search's people so ``set_list`` can accept them in any later turn, and
+    ``author_fields``, ``report_pool_size`` (off) and ``search_sink``; the
+    people sink records each search's people so ``set_list`` can accept them
+    in any later turn, the search sink keeps the turn's searches, and
     ``people_filter`` returns the search's saved filters at each call.
     ``pass_service`` decides who is extended; ``contact_service`` runs their
     email lookups; ``access_service`` applies the free-account limits: the
@@ -185,6 +188,12 @@ class RecruitingWorkflow:
 
     def build_toolset(self, turn: WorkflowTurn) -> Toolset:
         conversation = turn.conversation
+        searches: list[dict] = []  # this turn's, so far
+
+        def keep_search(search: dict) -> None:
+            searches.append(search)
+            self.lists.save_searches(conversation, searches)
+
         contact_toolset = None
         # Decided per turn, from the tier as it is now: a pass bought or
         # lapsed between turns shows up in the next one.
@@ -203,6 +212,7 @@ class RecruitingWorkflow:
                 people_filter=lambda: self.lists.filter_check(conversation),
                 author_fields=PERSON_AUTHOR_FIELDS,
                 report_pool_size=False,
+                search_sink=keep_search,
             ),
             list_toolset=RecruitingListToolset(
                 conversation=conversation,

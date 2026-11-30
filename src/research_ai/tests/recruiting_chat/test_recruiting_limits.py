@@ -631,7 +631,11 @@ class AgentToolLimitTests(TestCase):
                 conversation=conversation,
                 shown_limit=lambda: self.access.visibility(conversation).limit,
             )
-            args = {} if name == READ_LIST else {"people": [{"openalex_id": "A1"}]}
+            args = (
+                {}
+                if name == READ_LIST
+                else {"brief": "Fits.", "people": [{"openalex_id": "A1"}]}
+            )
             return " ".join(self._tool(toolset, name).handler(args).get("notes", []))
 
         # Act / Assert

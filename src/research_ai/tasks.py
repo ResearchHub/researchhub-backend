@@ -34,6 +34,9 @@ from research_ai.services.proposal_draft.liveness_service import (
 from research_ai.services.recruiting_chat.contact_service import (
     RecruitingContactService,
 )
+from research_ai.services.recruiting_chat.refill_job import (
+    RecruitingRefillJobService,
+)
 from research_ai.services.social_share_service import (
     GENERATION_TIME_LIMIT_SECONDS,
     SocialShareService,
@@ -59,6 +62,8 @@ HARD_TIME_LIMIT_GRACE = 5 * 60
 AGENT_FILE_PROCESSING_TIME_LIMIT = 5 * 60
 # One lookup bounds itself to about two minutes; this is the backstop.
 RECRUITING_EMAIL_LOOKUP_TIME_LIMIT = 5 * 60
+# Likewise: a refill bounds itself to a minute from when it was asked for.
+RECRUITING_REFILL_TIME_LIMIT = 2 * 60
 
 
 def _update_search_progress(
@@ -300,6 +305,18 @@ def find_recruiting_email_task(entry_id: int):
         "entry_id": entry_id,
         "status": RecruitingContactService().run_lookup(entry_id),
     }
+
+
+@app.task(
+    queue=QUEUE_AGENTS,
+    soft_time_limit=RECRUITING_REFILL_TIME_LIMIT,
+    time_limit=RECRUITING_REFILL_TIME_LIMIT + HARD_TIME_LIMIT_GRACE,
+)
+def refill_recruiting_list_task(job_id: int):
+    """
+    Refill a recruiting list after a filter change.
+    """
+    return {"job_id": job_id, "status": RecruitingRefillJobService().run(job_id)}
 
 
 @app.task(queue=QUEUE_AGENTS)

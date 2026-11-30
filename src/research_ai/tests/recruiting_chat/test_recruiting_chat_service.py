@@ -284,7 +284,10 @@ class RecruitingChatServiceTests(TestCase):
                 tool_turn(
                     "t2",
                     SET_LIST,
-                    {"people": [{"openalex_id": "A1", "reason": "Leads it."}]},
+                    {
+                        "brief": "Spike sorting.",
+                        "people": [{"openalex_id": "A1", "reason": "Leads it."}],
+                    },
                 ),
                 text_turn("Searched spike sorting; listed one person."),
             ],
@@ -300,11 +303,12 @@ class RecruitingChatServiceTests(TestCase):
                     "t3",
                     SET_LIST,
                     {
+                        "brief": "Spike sorting.",
                         "people": [
                             {"openalex_id": "A1"},
                             {"openalex_id": "A2", "reason": "Arrays."},
                             {"openalex_id": "A9", "reason": "Made up."},
-                        ]
+                        ],
                     },
                 ),
                 text_turn("Added one."),
@@ -446,7 +450,10 @@ class RecruitingChatServiceTests(TestCase):
                 tool_turn(
                     "t2",
                     SET_LIST,
-                    {"people": [{"openalex_id": "A1", "reason": "Leads it."}]},
+                    {
+                        "brief": "Spike sorting.",
+                        "people": [{"openalex_id": "A1", "reason": "Leads it."}],
+                    },
                 ),
                 text_turn("Listed one person."),
             ],

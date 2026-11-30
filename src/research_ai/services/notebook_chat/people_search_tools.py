@@ -643,11 +643,17 @@ class PeopleSearchToolset:
             force, or ``None``; called at every search, so a filter changed
             mid-turn applies to the next search.
         author_fields: Author record fields to fetch beyond the default.
+        search_sink: Optional callable given the arguments of each search that
+            went through (not one that was refused or failed), to run again
+            later. One that raises is logged and changes nothing.
         report_pool_size: Whether the result says how many works matched and
             people were found (``works_matched``, ``people_found``, and the
             semantic-only note's paper count). Off for recruiting, which
             never says how many were searched or found.
         clock: Monotonic seconds, for the filtered search's time limit.
+
+    ``shortfall`` counts, per rule, the people it ruled out of the filtered
+    searches that found fewer people than asked for (see ``tightest_rules``).
     """
 
     def __init__(
@@ -660,6 +666,7 @@ class PeopleSearchToolset:
         author_fields: tuple[str, ...] = (),
         clock: Callable[[], float] = time.monotonic,
         report_pool_size: bool = True,
+        search_sink: Callable[[dict], None] | None = None,
     ):
         self._oa = oa_client or OpenAlex()
         self.max_calls = max_calls
@@ -671,6 +678,8 @@ class PeopleSearchToolset:
         )
         self._clock = clock
         self._report_pool_size = report_pool_size
+        self._search_sink = search_sink
+        self.shortfall: Counter = Counter()
 
     def build_tools(self) -> list[Tool]:
         return [
@@ -729,14 +738,43 @@ class PeopleSearchToolset:
         year_from = _year(args.get("year_from"))
         # Keyword search needs every word in a paper, so a long description
         # matches nothing; the model's own short keywords are used when given.
-        keywords = str(args.get("keywords") or "").strip() or description
+        given_keywords = " ".join(str(args.get("keywords") or "").split())
+        keywords = given_keywords or description
         keyword_query = _FILTER_SYNTAX.sub(" ", keywords)[:_MAX_KEYWORD_CHARS]
         keyword_query = " ".join(keyword_query.split())
         people_filter = self._people_filter() if self._people_filter else None
         if people_filter is not None:
-            return self._find_filtered(
+            result = self._find_filtered(
                 description, keyword_query, count, year_from, people_filter
             )
+        else:
+            result = self._find_unfiltered(description, keyword_query, count, year_from)
+        if self._search_sink is not None and "error" not in result:
+            self._keep_search(
+                {
+                    "description": description[:_MAX_DESCRIPTION_CHARS],
+                    "keywords": given_keywords[:_MAX_KEYWORD_CHARS],
+                    "year_from": year_from,
+                    "max_people": count,
+                }
+            )
+        return result
+
+    def _keep_search(self, search: dict) -> None:
+        kept = {key: value for key, value in search.items() if value}
+        try:
+            self._search_sink(kept)
+        except Exception:  # noqa: BLE001 - the search result still stands
+            logger.exception("find_people: could not keep the search")
+
+    def _find_unfiltered(
+        self,
+        description: str,
+        keyword_query: str,
+        count: int,
+        year_from: int | None,
+    ) -> dict:
+        """``find_people`` with no filter set."""
         call = _Call(self._oa, author_fields=self._author_fields)
 
         filters = {"type": _WORK_TYPES}
@@ -946,6 +984,7 @@ class PeopleSearchToolset:
             more = len(page) >= _MAX_KEYWORD_WORKS
         chosen = passing[:count]
         if len(chosen) < count:
+            self.shortfall.update(lookup.failures())
             call.notes.append(lookup.short_note(people_filter))
         logger.info(
             "find_people (filtered): %d keyword pages, %d people checked, "
@@ -1066,33 +1105,43 @@ class _FilteredLookup:
             if verdict is None:
                 self.records[author_id] = record
 
-    def short_note(self, people_filter: PeopleFilter) -> str:
-        """Why the call returned fewer people than asked, without numbers."""
-        failures = Counter(
+    def failures(self) -> Counter:
+        """How many people each rule ruled out."""
+        return Counter(
             verdict
             for verdict in self.verdicts.values()
             if verdict is not None and verdict != _UNVERIFIED
         )
-        if not failures:
+
+    def short_note(self, people_filter: PeopleFilter) -> str:
+        """Why the call returned fewer people than asked, without numbers."""
+        tightest = tightest_rules(self.failures(), people_filter)
+        if tightest is None:
             return (
                 "Fewer people than asked were found under the saved filters "
                 f"({people_filter.describe()}): the search ran out of matching "
                 "papers. Say the list is short; try broader keywords."
             )
-        tightest, _count = failures.most_common(1)[0]
-        keys = (
-            people_filter.source_keys() if tightest == _SOURCE_REJECTED else [tightest]
-        )
         return (
             "Fewer people than asked pass the saved filters "
             f"({people_filter.describe()}). The filter that ruled out the "
-            f"most people: {people_filter.describe_keys(keys)}. Say the list "
+            f"most people: {tightest}. Say the list "
             "is short and name that filter; do not loosen it yourself."
         )
 
 
 _UNCHECKED = object()
 _SOURCE_REJECTED = "source"
+
+
+def tightest_rules(failures: Counter, people_filter: PeopleFilter) -> str | None:
+    """The rule that ruled out the most people, in plain words (several when
+    OpenAlex's own filter does not say which), or ``None`` if none did."""
+    if not failures:
+        return None
+    tightest, _count = failures.most_common(1)[0]
+    keys = people_filter.source_keys() if tightest == _SOURCE_REJECTED else [tightest]
+    return people_filter.describe_keys(keys)
 
 
 def _filter_param(filters: dict | list[tuple[str, str]]) -> str:

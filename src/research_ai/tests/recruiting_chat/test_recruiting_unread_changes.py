@@ -76,10 +76,10 @@ class SetListGuardTests(UnreadChangeTestCase):
         tools = self.tools()
 
         # Act
-        refused = tools[SET_LIST]({"people": rows(3)})
+        refused = tools[SET_LIST]({"brief": "Protein chemists.", "people": rows(3)})
         listed_after_refusal = listed(self.conversation)
         tools[READ_LIST]({})
-        accepted = tools[SET_LIST]({"people": rows(1, 3)})
+        accepted = tools[SET_LIST]({"brief": "Protein chemists.", "people": rows(1, 3)})
 
         # Assert
         self.assertEqual(refused, {"error": UNREAD_CHANGE_ERROR})
@@ -94,7 +94,9 @@ class SetListGuardTests(UnreadChangeTestCase):
         self.tools()[READ_LIST]({})
 
         # Act
-        result = self.tools()[SET_LIST]({"people": rows(3)})
+        result = self.tools()[SET_LIST](
+            {"brief": "Protein chemists.", "people": rows(3)}
+        )
 
         # Assert
         self.assertEqual(result, {"error": UNREAD_CHANGE_ERROR})
@@ -106,7 +108,7 @@ class SetListGuardTests(UnreadChangeTestCase):
         self.lists.replace_filters(self.conversation, GERMANY)
 
         # Act
-        result = tools[SET_LIST]({"people": rows(3)})
+        result = tools[SET_LIST]({"brief": "Protein chemists.", "people": rows(3)})
 
         # Assert
         self.assertEqual(result, {"error": UNREAD_CHANGE_ERROR})
@@ -119,7 +121,9 @@ class SetListGuardTests(UnreadChangeTestCase):
         tools[READ_LIST]({})
 
         # Act
-        result = tools[SET_LIST]({"people": [{"openalex_id": "A1"}]})
+        result = tools[SET_LIST](
+            {"brief": "Protein chemists.", "people": [{"openalex_id": "A1"}]}
+        )
 
         # Assert
         self.assertFalse(result["changed"])
@@ -132,7 +136,7 @@ class SetListGuardTests(UnreadChangeTestCase):
         tools[READ_LIST]({})
 
         # Act
-        tools[SET_LIST]({"people": rows(2)})
+        tools[SET_LIST]({"brief": "Protein chemists.", "people": rows(2)})
 
         # Assert
         self.assertIsNotNone(self.unread())
@@ -142,10 +146,12 @@ class SetListGuardTests(UnreadChangeTestCase):
         self.lists.replace_filters(self.conversation, GERMANY)
         tools = self.tools()
         tools[READ_LIST]({})
-        tools[SET_LIST]({"people": rows(1)})
+        tools[SET_LIST]({"brief": "Protein chemists.", "people": rows(1)})
 
         # Act
-        result = self.tools()[SET_LIST]({"people": rows(1, 3)})
+        result = self.tools()[SET_LIST](
+            {"brief": "Protein chemists.", "people": rows(1, 3)}
+        )
 
         # Assert
         self.assertTrue(result["changed"])
@@ -173,7 +179,9 @@ class SetListGuardTests(UnreadChangeTestCase):
 
                 # Assert
                 self.assertIsNone(self.unread())
-                result = self.tools()[SET_LIST]({"people": rows(3)})
+                result = self.tools()[SET_LIST](
+                    {"brief": "Protein chemists.", "people": rows(3)}
+                )
                 self.assertNotIn("error", result)
 
 
@@ -273,7 +281,9 @@ class TurnNoticeTests(UnreadChangeTestCase):
         second = self.run_turn(
             self.send("Anyone else?"),
             tool_turn("c1", READ_LIST, {}),
-            tool_turn("c2", SET_LIST, {"people": rows(1, 3)}),
+            tool_turn(
+                "c2", SET_LIST, {"brief": "Protein chemists.", "people": rows(1, 3)}
+            ),
         )
         third = self.run_turn(self.send("Thanks."))
 

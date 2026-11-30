@@ -137,6 +137,31 @@ class SearchFilters:
         fields = {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
         return SearchFilters(**{**fields, **values})
 
+    def rules(self) -> dict:
+        """The filters without what does not change who passes: the order
+        values were given in, and the institutions' names."""
+        return {
+            COUNTRIES_KEY: sorted(self.countries),
+            SECTORS_KEY: sorted(self.sectors),
+            INCLUDE_KEY: sorted(i for i, _n in self.institutions_include),
+            EXCLUDE_KEY: sorted(i for i, _n in self.institutions_exclude),
+            PUBLISHED_KEY: self.published_within_years,
+            EXPERIENCE_KEY: sorted(self.experience),
+        }
+
+    def narrows(self, other: SearchFilters) -> bool:
+        """Whether everyone who passes these filters passes ``other`` too, as
+        their values alone can tell; equal filters do."""
+        mine, theirs = self.rules(), other.rules()
+        for key in (COUNTRIES_KEY, SECTORS_KEY, INCLUDE_KEY, EXPERIENCE_KEY):
+            # An empty choice lets everyone pass.
+            if theirs[key] and not (mine[key] and set(mine[key]) <= set(theirs[key])):
+                return False
+        if not set(theirs[EXCLUDE_KEY]) <= set(mine[EXCLUDE_KEY]):
+            return False
+        years, limit = mine[PUBLISHED_KEY], theirs[PUBLISHED_KEY]
+        return limit is None or (years is not None and years <= limit)
+
 
 # -- validation -------------------------------------------------------------
 

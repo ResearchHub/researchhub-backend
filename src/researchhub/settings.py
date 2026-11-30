@@ -651,6 +651,15 @@ RESEARCH_AI_RECRUITING_OPEN = (
     os.environ.get("RESEARCH_AI_RECRUITING_OPEN", "false").lower() == "true"
 )
 
+# For whom a background job, instead of an agent turn, refills a Scientist
+# Finder list after a filter change. "off" (default): nobody, and any other
+# value means off too. "privileged": the privileged Research AI tier only.
+# "extended": everyone who may change filters (the pass, a hand-granted tier,
+# or the privileged tier).
+RESEARCH_AI_RECRUITING_REFILL_JOB = os.environ.get(
+    "RESEARCH_AI_RECRUITING_REFILL_JOB", "off"
+).lower()
+
 AI_PEER_REVIEW_EXPERT_EMAIL = os.environ.get(
     "AI_PEER_REVIEW_EXPERT_EMAIL",
     getattr(keys, "AI_PEER_REVIEW_EXPERT_EMAIL", ""),
