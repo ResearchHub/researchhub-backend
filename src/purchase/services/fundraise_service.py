@@ -639,28 +639,28 @@ class FundraiseService:
                 destination_org_id=destination_org_id,
                 endaoment_transfer_id=endaoment_transfer_id,
             )
-
-            # Track in Amplitude
-            fee_dollars = fee_cents / 100.0
-            track_revenue_event.apply_async(
-                (
-                    user.id,
-                    "FUNDRAISE_CONTRIBUTION_FEE_USD",
-                    str(fee_dollars),
-                    None,
-                    "USD",
-                ),
-                priority=1,
-            )
-
-            transaction.on_commit(
-                lambda: self.fundraise_notification_service.notify_contribution_authors(
-                    contribution.id, USD
-                ),
-                robust=True,
-            )
+            self.announce_usd_contribution(contribution)
 
         return contribution, None
+
+    def announce_usd_contribution(self, contribution: UsdFundraiseContribution) -> None:
+        """Track the contribution's fee as revenue and notify the authors."""
+        track_revenue_event.apply_async(
+            (
+                contribution.user_id,
+                "FUNDRAISE_CONTRIBUTION_FEE_USD",
+                str(contribution.fee_cents / 100.0),
+                None,
+                "USD",
+            ),
+            priority=1,
+        )
+        transaction.on_commit(
+            lambda: self.fundraise_notification_service.notify_contribution_authors(
+                contribution.id, USD
+            ),
+            robust=True,
+        )
 
     @staticmethod
     def validate_usd_amount_cents(amount) -> int:
