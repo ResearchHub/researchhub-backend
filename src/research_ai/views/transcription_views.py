@@ -19,6 +19,7 @@ from rest_framework.views import APIView
 from research_ai.permissions import ResearchAIBudgetPermission
 from research_ai.serializers import TranscriptionCreateSerializer
 from research_ai.services.transcription_service import (
+    MAX_BYTES,
     InvalidRecordingError,
     Transcription,
     TranscriptionEnqueueError,
@@ -46,7 +47,8 @@ class TranscriptionCreateView(APIView):
     def post(self, request):
         serializer = TranscriptionCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        audio = serializer.validated_data["audio"].read()
+        # One byte over the limit is enough to refuse an oversized upload.
+        audio = serializer.validated_data["audio"].read(MAX_BYTES + 1)
         try:
             transcription = TranscriptionService().start(request.user, audio)
         except InvalidRecordingError as error:

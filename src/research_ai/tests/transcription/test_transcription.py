@@ -397,6 +397,26 @@ class TranscriptionViewTests(APITestCase):
         self.assertEqual(empty.status_code, 400)
         self.assertEqual(missing.status_code, 400)
 
+    def test_an_oversized_upload_is_not_read_whole(self):
+        # Arrange
+        oversized = b"\0" * (transcription_service.MAX_BYTES * 2)
+
+        # Act
+        with patch.object(
+            TranscriptionService,
+            "start",
+            autospec=True,
+            side_effect=TranscriptionService.start,
+        ) as start:
+            response = self._post(oversized)
+
+        # Assert
+        _, _, read = start.call_args.args
+        self.assertEqual(len(read), transcription_service.MAX_BYTES + 1)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "recording_invalid")
+        self.enqueue.assert_not_called()
+
     def test_a_spent_budget_is_a_429_with_its_code(self):
         # Arrange
         status = SimpleNamespace(as_dict=lambda: {"remaining": "0"})
