@@ -322,8 +322,7 @@ class RecruitingListService:
             requested = requested[:MAX_LIST_PEOPLE]
         with transaction.atomic():
             recruiting_list = self._locked_list(conversation)
-            unread = recruiting_list.unread_change_version
-            if unread is not None and (read_version is None or read_version < unread):
+            if self._unread(recruiting_list, read_version):
                 return {"error": UNREAD_CHANGE_ERROR}
             current = {
                 entry.openalex_id: entry
@@ -373,15 +372,29 @@ class RecruitingListService:
             entries, added, dropped, changed = self._apply(
                 recruiting_list, current, accepted, candidates
             )
-            recruiting_list.unread_change_version = None
-            if changed:
-                recruiting_list.version += 1
-            if changed or unread is not None:
-                recruiting_list.save(
-                    update_fields=["version", "unread_change_version", "updated_date"]
-                )
+            self._save_revised(recruiting_list, changed)
         return self._change_result(
             recruiting_list, entries, changed, added, dropped, notes
+        )
+
+    @staticmethod
+    def _unread(recruiting_list: RecruitingList, read_version: int | None) -> bool:
+        """Whether the recruiter's latest change is newer than ``read_version``."""
+        unread = recruiting_list.unread_change_version
+        if unread is None:
+            return False
+        return read_version is None or read_version < unread
+
+    @staticmethod
+    def _save_revised(recruiting_list: RecruitingList, changed: bool) -> None:
+        """Save what a revision by the agent settles: nothing is unread now."""
+        if not changed and recruiting_list.unread_change_version is None:
+            return
+        recruiting_list.unread_change_version = None
+        if changed:
+            recruiting_list.version += 1
+        recruiting_list.save(
+            update_fields=["version", "unread_change_version", "updated_date"]
         )
 
     @staticmethod
