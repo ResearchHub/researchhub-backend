@@ -79,7 +79,7 @@ class RecruitingChatConsumerTests(TransactionTestCase):
         self.assertEqual(response["code"], CLOSE_UNAUTHENTICATED)
 
     async def test_a_user_who_may_not_onboard_is_forbidden(self):
-        # Act: even onboarded, on a chat of their own, while Recruiting is closed.
+        # Act: even onboarded, on a chat of their own, while Scientist Finder is closed.
         _communicator, response = await self._connect(
             self.regular_user, conversation_id=self.regular_conversation.id
         )

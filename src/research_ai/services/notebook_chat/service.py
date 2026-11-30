@@ -1108,13 +1108,21 @@ class NotebookChatService:
     def _publishing_recorder(
         self, recorder, execution: AgentExecution
     ) -> PublishingRecorder:
-        """Wrap ``recorder`` so its writes nudge the chat's WebSocket group."""
+        """Wrap ``recorder`` so its writes nudge the chat's WebSocket group.
+
+        A chat workflow with ``hides_thinking(conversation)`` returning true
+        keeps the model's reasoning out of the stream preview.
+        """
+        conversation = execution.conversation
+        chat_workflow = self._chat_workflow(conversation.workflow)
+        hides_thinking = getattr(chat_workflow, "hides_thinking", None)
         return PublishingRecorder(
             recorder,
             self.events,
             conversation_id=execution.conversation_id,
             execution_id=execution.id,
             stream_store=self.streams,
+            hide_thinking=bool(hides_thinking and hides_thinking(conversation)),
         )
 
     def _stream_snapshot(self, execution_id: int) -> dict | None:

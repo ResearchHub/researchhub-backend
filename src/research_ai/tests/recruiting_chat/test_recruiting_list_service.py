@@ -359,8 +359,10 @@ class RecruitingListServiceTests(TestCase):
                 "1002",
             ],
         )
+        # Sector and experience are unknown without an author record.
+        self.assertEqual(first[12:15], ["", "", ""])
         self.assertEqual(
-            first[12:],
+            first[15:],
             [
                 "Paper 2.1",
                 "https://doi.org/10.1/2.1",

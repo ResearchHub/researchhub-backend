@@ -20,17 +20,34 @@ How one call works:
 
 A failed search or lookup is reported in ``notes`` and the call returns what
 it has; it fails only when no search succeeded.
+
+A caller may give the toolset a ``PeopleFilter`` (the recruiting search's
+saved filters), read at every call. With one set, only people who pass it
+are returned, and the search changes shape (``_find_filtered``): both
+searches are narrowed by the filter's works filters, the author lookup is
+filtered by OpenAlex too and every record is checked in code, and the
+keyword search keeps paging until enough people pass, up to
+``_MAX_KEYWORD_PAGES`` pages or ``_FILTERED_SEARCH_SECONDS``. Narrowing by a
+paper's institutions loses people who pass on their current position, so a
+current-position pass (``_position_query``) runs beside the two searches and
+adds the keyword matches of the authors who meet the filter's conditions
+now. Without a filter, requests are exactly as above.
 """
 
+import heapq
 import json
 import logging
 import math
 import re
 import threading
+import time
 import unicodedata
+import urllib.parse
+from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import requests
 
@@ -54,6 +71,25 @@ _AUTHOR_BATCH = 100  # ids per /authors request (OpenAlex ORs up to 100 values)
 _MAX_REQUESTS_PER_CALL = 2 + math.ceil(MAX_PEOPLE / _AUTHOR_BATCH)
 _RRF_K = 60  # reciprocal rank fusion damping (the standard constant)
 
+# With a filter set: keyword pages of _MAX_KEYWORD_WORKS, and when to stop.
+_MAX_KEYWORD_PAGES = 10
+_FILTERED_SEARCH_SECONDS = 20.0
+_MAX_FILTERED_AUTHOR_REQUESTS = 30
+# The current-position pass: one grouped query, waited for this long, for at
+# most this many authors (OpenAlex's largest page of groups), then their
+# matching papers, _AUTHOR_BATCH authors a request.
+_POSITION_PASS_SECONDS = 8.0
+_POSITION_PEOPLE = 200
+_POSITION_PASS_REQUESTS = 1 + math.ceil(_POSITION_PEOPLE / _AUTHOR_BATCH)
+# OpenAlex caps a request line at 8,190 bytes; a query encoded past this
+# (dozens of countries with a long institution list) is not sent.
+_MAX_POSITION_QUERY_BYTES = 7000
+_MAX_FILTERED_REQUESTS = (
+    1 + _MAX_KEYWORD_PAGES + _MAX_FILTERED_AUTHOR_REQUESTS + _POSITION_PASS_REQUESTS
+)
+# A person whose record could not be fetched cannot be shown to pass.
+_UNVERIFIED = "unverified"
+
 # Authorship credit (see ``_rank_people``).
 _LEAD_CREDIT = 1.0  # first, last or corresponding author
 _MIDDLE_CREDIT = 0.25
@@ -69,12 +105,17 @@ _RESULT_BYTE_BUDGET = 96 * 1024
 # paratext, datasets, conference abstracts and the like.
 _WORK_TYPES = "article|review|preprint|book-chapter|dissertation"
 _WORK_FIELDS = "id,doi,display_name,publication_year,type,primary_location,authorships"
+# The works field the keyword search matches on.
+_KEYWORD_FIELD = "title_and_abstract.search"
+# With the keyword search's score, to merge two result sets of one query.
+_SCORED_WORK_FIELDS = _WORK_FIELDS + ",relevance_score"
 _AUTHOR_FIELDS = (
     "id,display_name,orcid,works_count,cited_by_count,summary_stats,"
     "last_known_institutions"
 )
 # Characters with a meaning inside an OpenAlex filter value.
 _FILTER_SYNTAX = re.compile(r"[,|:]")
+_AUTHOR_ID = re.compile(r"^A\d+$")
 
 _INPUT_SCHEMA = {
     "type": "object",
@@ -110,6 +151,44 @@ _INPUT_SCHEMA = {
     },
     "required": ["description"],
 }
+
+
+class PeopleFilter(Protocol):
+    """Rules every returned person must pass (see the module docstring).
+
+    The works filters keep the searches on papers from matching
+    institutions; ``author_conditions`` finds the passing people those
+    filters lose, and ``rejection`` has the final word on everyone.
+
+    Filter lists are ``(key, value)`` pairs, joined into OpenAlex's
+    ``filter`` parameter; a key may repeat (OpenAlex ANDs them).
+    """
+
+    def works_filters(self) -> list[tuple[str, str]]:
+        """Extra filters for the keyword works search."""
+
+    def semantic_filters(self) -> list[tuple[str, str]]:
+        """Extra filters semantic search accepts."""
+
+    def author_filters(self) -> list[tuple[str, str]]:
+        """Extra filters for the ``/authors`` lookup."""
+
+    def author_conditions(self) -> dict | None:
+        """What the works filters ask of a paper's institutions, asked of an
+        author's current ones: a filter node of OpenAlex's query object, or
+        ``None`` when the works filters narrow nothing."""
+
+    def source_keys(self) -> list[str]:
+        """The rule names ``author_filters`` stands for."""
+
+    def rejection(self, author: dict) -> str | None:
+        """The rule an author record fails, or ``None`` when it passes."""
+
+    def describe(self) -> str:
+        """The rules in one line."""
+
+    def describe_keys(self, keys: list[str]) -> str:
+        """Rule names in plain words."""
 
 
 @dataclass
@@ -557,7 +636,18 @@ class PeopleSearchToolset:
             of their matched works, before the result is abbreviated for the
             model. A flow that must keep what the search found (the
             recruiting list) records it here. A sink that raises leaves the
-            result intact and adds a note.
+            result intact and adds a note. Each person given to the sink also
+            carries ``openalex_author``: the ``last_known_institutions`` and
+            ``counts_by_year`` of their author record, when it was fetched.
+        people_filter: Optional callable returning the ``PeopleFilter`` in
+            force, or ``None``; called at every search, so a filter changed
+            mid-turn applies to the next search.
+        author_fields: Author record fields to fetch beyond the default.
+        report_pool_size: Whether the result says how many works matched and
+            people were found (``works_matched``, ``people_found``, and the
+            semantic-only note's paper count). Off for recruiting, which
+            never says how many were searched or found.
+        clock: Monotonic seconds, for the filtered search's time limit.
     """
 
     def __init__(
@@ -566,11 +656,21 @@ class PeopleSearchToolset:
         oa_client: OpenAlex | None = None,
         max_calls: int = _DEFAULT_MAX_CALLS,
         people_sink: Callable[[list[dict]], None] | None = None,
+        people_filter: Callable[[], PeopleFilter | None] | None = None,
+        author_fields: tuple[str, ...] = (),
+        clock: Callable[[], float] = time.monotonic,
+        report_pool_size: bool = True,
     ):
         self._oa = oa_client or OpenAlex()
         self.max_calls = max_calls
         self._calls_used = 0
         self._people_sink = people_sink
+        self._people_filter = people_filter
+        self._author_fields = ",".join(
+            [_AUTHOR_FIELDS, *(f for f in author_fields if f not in _AUTHOR_FIELDS)]
+        )
+        self._clock = clock
+        self._report_pool_size = report_pool_size
 
     def build_tools(self) -> list[Tool]:
         return [
@@ -594,6 +694,13 @@ class PeopleSearchToolset:
                     f"{MAX_PEOPLE}. Limited to {self.max_calls} calls per "
                     "turn; use get_author or get_author_works to look closer "
                     "at one person."
+                    + (
+                        " The search's saved filters are applied on the "
+                        "server: everyone returned passes them, and the "
+                        "result names them under filters."
+                        if self._people_filter is not None
+                        else ""
+                    )
                 ),
                 input_schema=_INPUT_SCHEMA,
                 handler=self.find_people,
@@ -620,16 +727,21 @@ class PeopleSearchToolset:
             args.get("max_people"), default=DEFAULT_PEOPLE, maximum=MAX_PEOPLE
         )
         year_from = _year(args.get("year_from"))
-        call = _Call(self._oa)
-
-        filters = {"type": _WORK_TYPES}
-        if year_from:
-            filters["publication_year"] = f">{year_from - 1}"
         # Keyword search needs every word in a paper, so a long description
         # matches nothing; the model's own short keywords are used when given.
         keywords = str(args.get("keywords") or "").strip() or description
         keyword_query = _FILTER_SYNTAX.sub(" ", keywords)[:_MAX_KEYWORD_CHARS]
         keyword_query = " ".join(keyword_query.split())
+        people_filter = self._people_filter() if self._people_filter else None
+        if people_filter is not None:
+            return self._find_filtered(
+                description, keyword_query, count, year_from, people_filter
+            )
+        call = _Call(self._oa, author_fields=self._author_fields)
+
+        filters = {"type": _WORK_TYPES}
+        if year_from:
+            filters["publication_year"] = f">{year_from - 1}"
         keyword_works = min(_MAX_KEYWORD_WORKS, max(_MIN_KEYWORD_WORKS, 2 * count))
         with ThreadPoolExecutor(max_workers=2) as pool:
             semantic = pool.submit(
@@ -645,9 +757,7 @@ class PeopleSearchToolset:
                 call.works,
                 "keyword search",
                 {
-                    "filter": _filter_param(
-                        {**filters, "title_and_abstract.search": keyword_query}
-                    ),
+                    "filter": _filter_param({**filters, _KEYWORD_FIELD: keyword_query}),
                     "per-page": keyword_works,
                 },
             )
@@ -663,28 +773,48 @@ class PeopleSearchToolset:
                 "Keyword search matched no papers, so these people come from "
                 "semantic search alone (at most "
                 f"{_SEMANTIC_WORKS} papers). Pass shorter keywords to widen it."
+                if self._report_pool_size
+                else "Keyword search matched no papers, so these people come "
+                "from semantic search alone. Pass shorter keywords to widen it."
             )
         fused = _fuse([ranking for ranking in rankings if ranking])
         ranked = _rank_people(fused)
         chosen = ranked[:count]
         records = call.authors([candidate.author_id for candidate in chosen])
+        return self._result(
+            call, description, year_from, fused, ranked, chosen, records
+        )
+
+    def _result(
+        self,
+        call: _Call,
+        description: str,
+        year_from: int | None,
+        fused: list,
+        ranked: list[_Candidate],
+        chosen: list[_Candidate],
+        records: dict,
+        *,
+        filters: str | None = None,
+    ) -> dict:
         people = [
             _person_view(candidate, records.get(candidate.author_id), rank)
             for rank, candidate in enumerate(chosen, start=1)
         ]
         if self._people_sink is not None and chosen:
             self._keep(call, chosen, records)
-        result = {
-            "description": description,
-            "people": people,
-            "works_matched": len(fused),
-            "people_found": len(ranked),
-        }
+        result = {"description": description, "people": people}
+        if self._report_pool_size:
+            result["works_matched"] = len(fused)
+            result["people_found"] = len(ranked)
         if year_from:
             result["year_from"] = year_from
+        if filters is not None:
+            result["filters"] = filters
         if call.notes:
             result["notes"] = call.notes
-        if not people:
+        # With a filter, the short-list note already says why.
+        if not people and filters is None:
             result.setdefault("notes", []).append(
                 "No matching papers with credited authors; describe the "
                 "expertise differently or drop the year limit."
@@ -698,11 +828,155 @@ class PeopleSearchToolset:
         )
         return _fit(result)
 
+    # -- with a filter set ---------------------------------------------------
+
+    def _find_filtered(
+        self,
+        description: str,
+        keyword_query: str,
+        count: int,
+        year_from: int | None,
+        people_filter: PeopleFilter,
+    ) -> dict:
+        """``find_people`` with ``people_filter`` in force.
+
+        Both searches take the filter's works filters (semantic search only
+        those it accepts, institution lineage), and the keyword
+        search takes ``_MAX_KEYWORD_WORKS`` papers a page. After each page
+        the fused ranking's leading people are looked up, best first, in
+        ``/authors`` batches that OpenAlex itself filters on their current
+        institutions; each returned record is then checked in code against
+        every rule. Paging stops once ``count`` people pass, the keyword
+        search runs out, ``_MAX_KEYWORD_PAGES`` pages are read, or
+        ``_FILTERED_SEARCH_SECONDS`` have passed.
+
+        The current-position pass runs beside the two searches when the
+        filter has ``author_conditions``: one query for the authors of the
+        keyword matches who meet them now, then those authors' matching
+        papers, merged into the keyword pages by score. It only ever adds
+        papers. A query that fails, is refused, or is not back
+        ``_POSITION_PASS_SECONDS`` after the search began is dropped without
+        a note, and the search goes on as it would without the pass.
+        """
+        deadline = self._clock() + _FILTERED_SEARCH_SECONDS
+        call = _Call(
+            self._oa,
+            author_fields=self._author_fields,
+            max_requests=_MAX_FILTERED_REQUESTS,
+        )
+        base = [("type", _WORK_TYPES)]
+        if year_from:
+            base.append(("publication_year", f">{year_from - 1}"))
+        search = (_KEYWORD_FIELD, keyword_query)
+        keyword_filter = _filter_param([*base, *people_filter.works_filters(), search])
+        position_query = _position_query(
+            keyword_query, year_from, people_filter.author_conditions()
+        )
+        # The score is asked for only when there may be papers to merge by it.
+        keyword_fields = _SCORED_WORK_FIELDS if position_query else _WORK_FIELDS
+
+        def keyword_page(page: int):
+            return call.works(
+                "keyword search",
+                {
+                    "filter": keyword_filter,
+                    "per-page": _MAX_KEYWORD_WORKS,
+                    "page": page,
+                },
+                fields=keyword_fields,
+            )
+
+        # Not a ``with`` block: leaving one waits for every thread, and the
+        # current-position query is given up on while it may still be running.
+        pool = ThreadPoolExecutor(max_workers=3)
+        try:
+            started = time.monotonic()
+            position_future = pool.submit(call.position_people, position_query)
+            semantic_future = pool.submit(
+                call.works,
+                "semantic search",
+                {
+                    "search.semantic": description[:_MAX_DESCRIPTION_CHARS],
+                    "filter": _filter_param([*base, *people_filter.semantic_filters()]),
+                    "per-page": _SEMANTIC_WORKS,
+                },
+            )
+            first_page = pool.submit(keyword_page, 1)
+            semantic, keyword = semantic_future.result(), first_page.result()
+            if semantic is None and keyword is None:
+                return {
+                    "error": "OpenAlex search failed; try again shortly.",
+                    "notes": call.notes,
+                }
+            position_people = _within(
+                position_future,
+                _POSITION_PASS_SECONDS - (time.monotonic() - started),
+            )
+        finally:
+            pool.shutdown(wait=False)
+        position_works = call.position_works(position_people or [], [*base, search])
+        lookup = _FilteredLookup(call, people_filter, count)
+        works = list(keyword or [])
+        pages = 1
+        more = keyword is not None and len(keyword) >= _MAX_KEYWORD_WORKS
+        while True:
+            keyword_ranking = _merge_by_relevance(works, position_works)
+            fused = _fuse(
+                [ranking for ranking in (semantic, keyword_ranking) if ranking]
+            )
+            ranked = _rank_people(fused)
+            # The first round always looks people up, however slow the search.
+            passing = lookup.fill(
+                ranked, deadline=deadline, clock=self._clock, at_least_once=pages == 1
+            )
+            if (
+                len(passing) >= count
+                or not more
+                or pages >= _MAX_KEYWORD_PAGES
+                or self._clock() >= deadline
+                # No lookups left to check a new page's people with.
+                or call.author_requests >= _MAX_FILTERED_AUTHOR_REQUESTS
+            ):
+                break
+            pages += 1
+            page = keyword_page(pages)
+            if page is None:
+                break
+            works.extend(page)
+            more = len(page) >= _MAX_KEYWORD_WORKS
+        chosen = passing[:count]
+        if len(chosen) < count:
+            call.notes.append(lookup.short_note(people_filter))
+        logger.info(
+            "find_people (filtered): %d keyword pages, %d people checked, "
+            "current-position pass: %s",
+            pages,
+            len(lookup.verdicts),
+            _pass_summary(position_query, position_people, position_works),
+        )
+        return self._result(
+            call,
+            description,
+            year_from,
+            fused,
+            ranked,
+            chosen,
+            lookup.records,
+            filters=people_filter.describe(),
+        )
+
     def _keep(self, call: _Call, chosen: list[_Candidate], records: dict) -> None:
-        full = [
-            _person_view(candidate, records.get(candidate.author_id), rank, works=None)
-            for rank, candidate in enumerate(chosen, start=1)
-        ]
+        full = []
+        for rank, candidate in enumerate(chosen, start=1):
+            record = records.get(candidate.author_id)
+            person = _person_view(candidate, record, rank, works=None)
+            if record:
+                person["openalex_author"] = {
+                    key: record.get(key)
+                    for key in ("last_known_institutions", "counts_by_year")
+                    if key in record
+                }
+            full.append(person)
         try:
             self._people_sink(full)
         except Exception:  # noqa: BLE001 - the search result still stands
@@ -713,8 +987,227 @@ class PeopleSearchToolset:
             )
 
 
-def _filter_param(filters: dict) -> str:
-    return ",".join(f"{key}:{value}" for key, value in filters.items())
+class _FilteredLookup:
+    """Who has been checked against a ``PeopleFilter`` in one call.
+
+    ``verdicts`` maps an author id to ``None`` (passes) or the rule they
+    failed; ``records`` keeps the author records of those who pass.
+    """
+
+    def __init__(self, call: _Call, people_filter: PeopleFilter, count: int):
+        self._call = call
+        self._filter = people_filter
+        self._count = count
+        self.verdicts: dict[str, str | None] = {}
+        self.records: dict[str, dict] = {}
+
+    def fill(
+        self,
+        ranked: list[_Candidate],
+        *,
+        deadline: float,
+        clock: Callable[[], float],
+        at_least_once: bool = False,
+    ) -> list[_Candidate]:
+        """The leading people of ``ranked`` who pass, looking up whom it must.
+
+        Looks up the first unchecked people, a batch at a time, until the
+        first ``count`` people not known to fail are all known to pass, or
+        time or requests run out. A batch starts at the best-ranked unchecked
+        person and runs on down the ranking, so one request settles many.
+        With ``at_least_once`` the first batch is looked up even past the
+        deadline.
+        """
+        checked = False
+        passing, settled = self._leading(ranked)
+        while not settled and self._may_look_up(
+            deadline, clock, deadline_applies=checked or not at_least_once
+        ):
+            batch = [c.author_id for c in ranked if c.author_id not in self.verdicts]
+            self._check(batch[:_AUTHOR_BATCH])
+            checked = True
+            passing, settled = self._leading(ranked)
+        return passing
+
+    def _leading(self, ranked: list[_Candidate]) -> tuple[list[_Candidate], bool]:
+        """Who passes among the first ``count`` people not known to fail, and
+        whether all of those are known to pass."""
+        window = []
+        for candidate in ranked:
+            verdict = self.verdicts.get(candidate.author_id, _UNCHECKED)
+            if verdict is None or verdict is _UNCHECKED:
+                window.append(candidate)
+                if len(window) >= self._count:
+                    break
+        passing = [c for c in window if self.verdicts.get(c.author_id, 0) is None]
+        return passing, len(passing) == len(window)
+
+    def _may_look_up(
+        self, deadline: float, clock: Callable[[], float], *, deadline_applies: bool
+    ) -> bool:
+        """Whether requests and, when it applies, time are left for a batch."""
+        if self._call.author_requests >= _MAX_FILTERED_AUTHOR_REQUESTS:
+            return False
+        return not (deadline_applies and clock() >= deadline)
+
+    def _check(self, batch: list[str]) -> None:
+        response = self._call.filtered_authors(batch, self._filter.author_filters())
+        if response is None:
+            self.verdicts.update(dict.fromkeys(batch, _UNVERIFIED))
+            return
+        for author_id in batch:
+            record = response.get(author_id)
+            if record is None:
+                # OpenAlex's own filter left them out.
+                self.verdicts[author_id] = _SOURCE_REJECTED
+                continue
+            verdict = self._filter.rejection(record)
+            self.verdicts[author_id] = verdict
+            if verdict is None:
+                self.records[author_id] = record
+
+    def short_note(self, people_filter: PeopleFilter) -> str:
+        """Why the call returned fewer people than asked, without numbers."""
+        failures = Counter(
+            verdict
+            for verdict in self.verdicts.values()
+            if verdict is not None and verdict != _UNVERIFIED
+        )
+        if not failures:
+            return (
+                "Fewer people than asked were found under the saved filters "
+                f"({people_filter.describe()}): the search ran out of matching "
+                "papers. Say the list is short; try broader keywords."
+            )
+        tightest, _count = failures.most_common(1)[0]
+        keys = (
+            people_filter.source_keys() if tightest == _SOURCE_REJECTED else [tightest]
+        )
+        return (
+            "Fewer people than asked pass the saved filters "
+            f"({people_filter.describe()}). The filter that ruled out the "
+            f"most people: {people_filter.describe_keys(keys)}. Say the list "
+            "is short and name that filter; do not loosen it yourself."
+        )
+
+
+_UNCHECKED = object()
+_SOURCE_REJECTED = "source"
+
+
+def _filter_param(filters: dict | list[tuple[str, str]]) -> str:
+    pairs = filters.items() if isinstance(filters, dict) else filters
+    return ",".join(f"{key}:{value}" for key, value in pairs)
+
+
+def _position_query(
+    keyword_query: str, year_from: int | None, conditions: dict | None
+) -> dict | None:
+    """The current-position pass's query, as an OpenAlex query object.
+
+    It takes the works the keyword search matches (before any narrowing by
+    institution), groups them by author, keeps the authors who meet
+    ``conditions`` and counts each one's matching papers; OpenAlex returns
+    the authors with the most first. ``None`` when there are no conditions
+    or the query is too long to send.
+    """
+    if not conditions or not keyword_query:
+        return None
+    rows: list[dict] = [
+        {
+            "column_id": _KEYWORD_FIELD,
+            "value": keyword_query,
+            "operator": "has",
+        },
+        {
+            "join": "or",
+            "filters": [
+                {"column_id": "type", "value": work_type}
+                for work_type in _WORK_TYPES.split("|")
+            ],
+        },
+    ]
+    if year_from:
+        rows.append(
+            {"column_id": "publication_year", "value": year_from - 1, "operator": ">"}
+        )
+    query = {
+        "get_rows": "works",
+        "filter_rows": rows,
+        "group_by": [{"column_id": "authorships.author.id", "where": conditions}],
+        "calculate": [{"measure": "count"}],
+    }
+    if len(urllib.parse.quote(_compact_json(query), safe="")) > (
+        _MAX_POSITION_QUERY_BYTES
+    ):
+        logger.info("find_people: current-position query too long to send")
+        return None
+    return query
+
+
+def _compact_json(value: dict) -> str:
+    return json.dumps(value, separators=(",", ":"))
+
+
+def _within(future: Future, seconds: float):
+    """The future's result if it is there within ``seconds``, else ``None``."""
+    try:
+        return future.result(timeout=max(0.0, seconds))
+    except TimeoutError:
+        logger.info("find_people: current-position query not back in time")
+        return None
+
+
+def _relevance(work: dict) -> float:
+    score = work.get("relevance_score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return 0.0
+    return float(score)
+
+
+def _merge_by_relevance(ranked: list[dict], extra: list[dict]) -> list[dict]:
+    """``ranked`` with the works of ``extra`` it lacks slotted in by score.
+
+    Both lists answer one keyword query, so their ``relevance_score`` values
+    compare. ``ranked`` keeps its own order whatever its scores say, and at
+    equal scores its work comes first. A work without a score counts as
+    scoring nothing. Without ``extra``, ``ranked`` is returned as it is.
+    """
+    if not extra:
+        return ranked
+    seen = {normalize_openalex_id(work.get("id")).upper() for work in ranked}
+    new = []
+    for work in sorted(extra, key=lambda work: -_relevance(work)):
+        key = normalize_openalex_id(work.get("id")).upper()
+        if key and key not in seen:
+            seen.add(key)
+            new.append(work)
+    return list(heapq.merge(ranked, new, key=lambda work: -_relevance(work)))
+
+
+def _pass_summary(
+    query: dict | None, people: list[str] | None, works: list[dict]
+) -> str:
+    """What the current-position pass did in one search, for the log."""
+    if query is None:
+        return "not run"
+    if people is None:
+        return "no answer"
+    return f"{len(people)} people, {len(works)} papers"
+
+
+def _reason(exc: Exception) -> str:
+    """A failed request in a few words: the status and OpenAlex's own error
+    types (``query_too_slow``) when it answered, else the exception's name."""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return type(exc).__name__
+    try:
+        errors = (response.json().get("validation") or {}).get("errors") or []
+    except ValueError, AttributeError:
+        errors = []
+    types = ",".join(str(e.get("type")) for e in errors if isinstance(e, dict))
+    return f"HTTP {response.status_code} {types}".strip()
 
 
 class _Call:
@@ -722,46 +1215,155 @@ class _Call:
 
     Failed requests become ``notes`` instead of exceptions; only request and
     response-decoding failures are absorbed, anything else is a bug and
-    propagates (the ``Toolset`` turns it into an error result).
+    propagates (the ``Toolset`` turns it into an error result). A ``quiet``
+    request counts like any other but leaves no note when it fails: it is
+    for the current-position pass, which the search can do without.
     """
 
-    def __init__(self, client: OpenAlex):
+    def __init__(
+        self,
+        client: OpenAlex,
+        *,
+        author_fields: str = _AUTHOR_FIELDS,
+        max_requests: int = _MAX_REQUESTS_PER_CALL,
+    ):
         self._client = client
         self._lock = threading.Lock()  # requests run on pool threads
+        self._author_fields = author_fields
+        self._max_requests = max_requests
         self.requests = 0
+        self.author_requests = 0
         self.notes: list[str] = []
 
-    def _get(self, what: str, path: str, params: dict) -> dict | None:
+    def _get(
+        self, what: str, path: str, params: dict, *, quiet: bool = False
+    ) -> dict | None:
         with self._lock:
-            if self.requests >= _MAX_REQUESTS_PER_CALL:
-                self.notes.append(f"OpenAlex {what} skipped: request limit reached.")
+            if self.requests >= self._max_requests:
+                if not quiet:
+                    self.notes.append(
+                        f"OpenAlex {what} skipped: request limit reached."
+                    )
                 return None
             self.requests += 1
+            if path == "authors":
+                self.author_requests += 1
         try:
             response = self._client._get(path, filters=params)
         except (requests.RequestException, ValueError) as exc:
+            if quiet:
+                logger.info("find_people: OpenAlex %s failed: %s", what, _reason(exc))
+                return None
             logger.info("find_people: OpenAlex %s failed: %s", what, exc)
             with self._lock:
-                self.notes.append(f"OpenAlex {what} failed; results may be incomplete.")
+                note = f"OpenAlex {what} failed; results may be incomplete."
+                if note not in self.notes:
+                    self.notes.append(note)
             return None
         return response if isinstance(response, dict) else {}
 
-    def works(self, what: str, params: dict) -> list[dict] | None:
-        response = self._get(what, "works", {**params, "select": _WORK_FIELDS})
+    def works(
+        self,
+        what: str,
+        params: dict,
+        *,
+        fields: str = _WORK_FIELDS,
+        quiet: bool = False,
+    ) -> list[dict] | None:
+        response = self._get(what, "works", {**params, "select": fields}, quiet=quiet)
         if response is None:
             return None
         return [w for w in response.get("results") or [] if isinstance(w, dict)]
 
-    def _author_batch(self, batch: list[str]) -> dict | None:
+    def position_people(self, query: dict | None) -> list[str] | None:
+        """Bare ids of the authors the current-position ``query`` returns,
+        those with the most matching papers first.
+
+        ``None`` without a query (nothing is sent), when the request failed,
+        or when OpenAlex refused the query (it turns down one it expects to
+        be slow, ``query_too_slow``). Quiet: the search stands without this.
+        """
+        if query is None:
+            return None
+        response = self._get(
+            "current-position query",
+            "",  # query objects are sent to the API root
+            {"oqo": _compact_json(query), "per-page": _POSITION_PEOPLE},
+            quiet=True,
+        )
+        if response is None:
+            return None
+        groups = response.get("group_by")
+        keys = [
+            normalize_openalex_id(group.get("key")).upper()
+            for group in (groups if isinstance(groups, list) else [])
+            if isinstance(group, dict)
+        ]
+        # In OpenAlex's order, each author once.
+        ids = [key for key in dict.fromkeys(keys) if _AUTHOR_ID.match(key)]
+        return ids[:_POSITION_PEOPLE]
+
+    def position_works(
+        self, author_ids: list[str], filters: list[tuple[str, str]]
+    ) -> list[dict]:
+        """The works matching ``filters`` by any of ``author_ids``, with their
+        scores: per ``_AUTHOR_BATCH`` authors, the ``_MAX_KEYWORD_WORKS`` most
+        relevant. Quiet: a failed batch is only left out."""
+        batches = [
+            author_ids[i : i + _AUTHOR_BATCH]
+            for i in range(0, len(author_ids), _AUTHOR_BATCH)
+        ]
+        if not batches:
+            return []
+
+        def fetch(batch: list[str]) -> list[dict] | None:
+            return self.works(
+                "current-position papers",
+                {
+                    "filter": _filter_param(
+                        [*filters, ("authorships.author.id", "|".join(batch))]
+                    ),
+                    "per-page": _MAX_KEYWORD_WORKS,
+                },
+                fields=_SCORED_WORK_FIELDS,
+                quiet=True,
+            )
+
+        with ThreadPoolExecutor(max_workers=len(batches)) as pool:
+            fetched = list(pool.map(fetch, batches))
+        return [work for works in fetched for work in works or []]
+
+    def _author_batch(self, batch: list[str], extra: list | None = None) -> dict | None:
+        id_filter = "openalex:" + "|".join(batch)
         return self._get(
             "author lookup",
             "authors",
             {
-                "filter": "openalex:" + "|".join(batch),
+                "filter": ",".join([id_filter, _filter_param(extra)])
+                if extra
+                else id_filter,
                 "per-page": len(batch),
-                "select": _AUTHOR_FIELDS,
+                "select": self._author_fields,
             },
         )
+
+    @staticmethod
+    def _records(response: dict | None) -> dict[str, dict]:
+        records: dict[str, dict] = {}
+        for record in (response or {}).get("results") or []:
+            if isinstance(record, dict):
+                author_id = normalize_openalex_id(record.get("id")).upper()
+                if author_id:
+                    records[author_id] = record
+        return records
+
+    def filtered_authors(
+        self, author_ids: list[str], filters: list[tuple[str, str]]
+    ) -> dict[str, dict] | None:
+        """Records of the people in one batch OpenAlex's ``filters`` let
+        through; ``None`` when the request failed."""
+        response = self._author_batch(author_ids, filters)
+        return None if response is None else self._records(response)
 
     def authors(self, author_ids: list[str]) -> dict[str, dict]:
         """Author records by bare id; a failed batch leaves its people bare."""
@@ -775,11 +1377,7 @@ class _Call:
             responses = list(pool.map(self._author_batch, batches))
         records: dict[str, dict] = {}
         for response in responses:
-            for record in (response or {}).get("results") or []:
-                if isinstance(record, dict):
-                    author_id = normalize_openalex_id(record.get("id")).upper()
-                    if author_id:
-                        records[author_id] = record
+            records.update(self._records(response))
         if any(response is None for response in responses):
             self.notes.append(
                 "Some people lack current institution and metrics; their "

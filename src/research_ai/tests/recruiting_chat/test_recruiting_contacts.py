@@ -627,7 +627,7 @@ class RecruitingEmailViewTests(APITestCase):
         self.assertEqual(
             response.json(),
             {
-                "detail": "Email lookup comes with the ResearchHub Recruiting pass.",
+                "detail": "Email lookup comes with the Scientist Finder pass.",
                 "code": "recruiting_pass_required",
             },
         )

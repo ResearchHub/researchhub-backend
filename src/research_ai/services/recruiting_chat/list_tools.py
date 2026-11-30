@@ -8,6 +8,7 @@ re-sent. The rules on who may be listed are the list service's (see
 """
 
 import logging
+from collections.abc import Callable
 
 from research_ai.models import AgentConversation
 from research_ai.services.agent import Tool
@@ -67,9 +68,14 @@ class RecruitingListToolset:
         *,
         conversation: AgentConversation,
         list_service: RecruitingListService | None = None,
+        shown_limit: Callable[[], int | None] | None = None,
     ):
+        """``shown_limit`` returns how many people from the top the
+        recruiter's account shows (``None`` for all); a result for a list
+        shown in part tells the agent so."""
         self._conversation = conversation
         self._lists = RecruitingListService() if list_service is None else list_service
+        self._shown_limit = shown_limit
 
     def build_tools(self) -> list[Tool]:
         return [
@@ -110,16 +116,32 @@ class RecruitingListToolset:
             ),
         ]
 
+    def _shown(self, result: dict) -> dict:
+        limit = self._shown_limit() if self._shown_limit is not None else None
+        if limit is not None and "error" not in result:
+            result.setdefault("notes", []).append(
+                "The recruiter's free account shows only the people ranked 1 "
+                f"to {limit} on this list. Never name, describe or count anyone "
+                "ranked below that, and never say how many people are on the "
+                "list."
+                if limit
+                else "The recruiter's free account shows nobody on this list. "
+                "Never name, describe or count anyone on it."
+            )
+        return result
+
     def _set_list(self, args: dict) -> dict:
         try:
-            return self._lists.set_list(self._conversation, (args or {}).get("people"))
+            return self._shown(
+                self._lists.set_list(self._conversation, (args or {}).get("people"))
+            )
         except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception("set_list failed (conversation=%s)", self._conversation.id)
             return {"error": "The list could not be saved; try again."}
 
     def _read_list(self, args: dict) -> dict:
         try:
-            return self._lists.read(self._conversation)
+            return self._shown(self._lists.read(self._conversation))
         except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception(
                 "read_list failed (conversation=%s)", self._conversation.id

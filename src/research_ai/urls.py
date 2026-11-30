@@ -59,12 +59,16 @@ from research_ai.views.recruiting_chat_views import (
     RecruitingChatDetailView,
     RecruitingChatListCreateView,
     RecruitingChatMessageView,
+    RecruitingFilterOptionsView,
+    RecruitingFiltersView,
+    RecruitingInstitutionSearchView,
     RecruitingListExportView,
     RecruitingListPersonEmailView,
     RecruitingListPersonView,
     RecruitingListView,
     RecruitingOnboardingView,
     RecruitingPassCheckoutView,
+    RecruitingPassPortalView,
 )
 from research_ai.views.social_share_views import SharePostView
 from research_ai.views.template_views import TemplateDetailView, TemplateListView
@@ -184,6 +188,9 @@ urlpatterns = [
     path("recruiting/access/", RecruitingAccessView.as_view()),
     path("recruiting/onboarding/", RecruitingOnboardingView.as_view()),
     path("recruiting/pass/checkout/", RecruitingPassCheckoutView.as_view()),
+    path("recruiting/pass/portal/", RecruitingPassPortalView.as_view()),
+    path("recruiting/institutions/", RecruitingInstitutionSearchView.as_view()),
+    path("recruiting/filter-options/", RecruitingFilterOptionsView.as_view()),
     path("recruiting/chats/", RecruitingChatListCreateView.as_view()),
     path(
         "recruiting/chats/<int:conversation_id>/",
@@ -196,6 +203,10 @@ urlpatterns = [
     path(
         "recruiting/chats/<int:conversation_id>/cancel/",
         RecruitingChatCancelView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/filters/",
+        RecruitingFiltersView.as_view(),
     ),
     path(
         "recruiting/chats/<int:conversation_id>/list/",
