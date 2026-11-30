@@ -99,6 +99,55 @@ class RecruitingList(DefaultModel):
             "every other message of theirs was typed."
         ),
     )
+    # What a refill of the list works from (see ``services.recruiting_chat``'s
+    # ``refill_service``); none of it is ever shown.
+    brief = models.TextField(
+        default="",
+        db_default="",
+        blank=True,
+        db_comment="Who fits and who does not, as the agent last put it in set_list.",
+    )
+    brief_sequence = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "The chat's next message sequence when the brief was saved; messages "
+            "from it on came after the brief."
+        ),
+    )
+    people_wanted = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        db_comment="How many people the recruiter asked for; null for the default.",
+    )
+    searches = models.JSONField(
+        default=list,
+        db_default=[],
+        blank=True,
+        db_comment="find_people arguments of the latest agent turn that searched.",
+    )
+    refilled_rules = models.JSONField(
+        default=list,
+        db_default=[],
+        blank=True,
+        db_comment=(
+            "The filters the list was filled under since the recruiter's message "
+            "refilled_sequence."
+        ),
+    )
+    refilled_sequence = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        db_comment="The last typed message when refilled_rules was last added to.",
+    )
+    refill_owed_attempt = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "Set while the filters in force still wait for a refill: the chat's "
+            "latest execution attempt when they began to."
+        ),
+    )
 
     class Meta:
         db_table = "research_ai_recruiting_list"
@@ -209,6 +258,46 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
     @property
     def is_hidden(self) -> bool:
         return self.hidden_sequence is not None
+
+
+class RecruitingRefillJob(DefaultModel):
+    """One background refill of a recruiting list after a filter change.
+
+    A list's latest job is its only one that may be running. A job past its
+    time (``refill_state.JOB_SECONDS``) has failed, whatever its status says:
+    its worker may be gone.
+    """
+
+    class Status(models.TextChoices):
+        RUNNING = "running", "Running"
+        DONE = "done", "Done"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    recruiting_list = models.ForeignKey(
+        RecruitingList,
+        on_delete=models.CASCADE,
+        related_name="refill_jobs",
+    )
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.RUNNING
+    )
+    filters = models.JSONField(
+        default=dict, db_comment="The filters it refills the list under."
+    )
+    started_at = models.DateTimeField(
+        db_comment="When it was asked for; its time is counted from here."
+    )
+    claimed_at = models.DateTimeField(
+        null=True, blank=True, db_comment="When a worker took it."
+    )
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "research_ai_recruiting_refill_job"
+
+    def __str__(self):
+        return f"Refill job {self.id} for recruiting list {self.recruiting_list_id}"
 
 
 class RecruiterProfile(DefaultModel):

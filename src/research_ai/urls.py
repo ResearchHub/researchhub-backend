@@ -69,6 +69,7 @@ from research_ai.views.recruiting_chat_views import (
     RecruitingOnboardingView,
     RecruitingPassCheckoutView,
     RecruitingPassPortalView,
+    RecruitingRefillView,
 )
 from research_ai.views.social_share_views import SharePostView
 from research_ai.views.template_views import TemplateDetailView, TemplateListView
@@ -207,6 +208,10 @@ urlpatterns = [
     path(
         "recruiting/chats/<int:conversation_id>/filters/",
         RecruitingFiltersView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/refill/",
+        RecruitingRefillView.as_view(),
     ),
     path(
         "recruiting/chats/<int:conversation_id>/list/",

@@ -16,10 +16,12 @@ The search's filters are changed by the agent (``set_filters``) or by the
 recruiter through ``update_filters``. A recruiter's change hides whoever now
 fails and restores hidden people who pass again (see ``list_service``),
 writes a ``Filters changed: ...`` line into the chat as the recruiter's own
-message, and makes that line the trigger of one ordinary turn that refills
-the list; when the daily budget is spent, the line is written without a
-turn. The model reads only its own turns, so it is told of such a change by
-a notice on the recruiter's next message (``RecruitingWorkflow.turn_notice``).
+message, and has the list refilled: by a background job where those are on
+for the account (``refill_service``), else by one ordinary turn the line
+triggers. When the daily budget is spent, the line is written and nothing
+refills the list. A message the recruiter sends cancels the job. The model
+reads only its own turns, so it is told of such a change by a notice on the
+recruiter's next message (``RecruitingWorkflow.turn_notice``).
 
 Free accounts are limited by ``access_service``: every route here that sends
 list data to the browser cuts it to what the owner may see (``visibility``),
@@ -51,12 +53,17 @@ from research_ai.services.recruiting_chat.list_service import (
     RecruitingListService,
 )
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
+from research_ai.services.recruiting_chat.refill_service import (
+    REFILL_JOB_STARTED,
+    REFILL_NOT_NEEDED,
+    REFILL_SKIPPED_BUDGET,
+    REFILL_STARTED,
+    RecruitingRefillService,
+)
 from research_ai.services.recruiting_chat.workflow import RecruitingWorkflow
 from research_ai.services.usage_budget import UsageLimitExceededError
 
 WORKFLOW = RECRUITING_WORKFLOW
-REFILL_STARTED = "started"
-REFILL_SKIPPED_BUDGET = "skipped_budget"
 _ACTIVE = (AgentExecution.Status.PENDING, AgentExecution.Status.RUNNING)
 # Tool calls whose detail is the recruiter's own kind of text, safe to keep.
 _SAFE_DETAIL_TOOLS = frozenset(
@@ -102,8 +109,9 @@ class RecruitingChatService:
 
     ``engine`` is injectable for tests. ``screening_service``,
     ``list_service``, ``people_search_toolset_factory``, ``pass_service`` and
-    ``contact_service`` configure the recruiting turn; every other keyword
-    argument is passed through to ``NotebookChatService``.
+    ``contact_service`` configure the recruiting turn, ``refill_service`` the
+    background refills; every other keyword argument is passed through to
+    ``NotebookChatService``.
     """
 
     def __init__(
@@ -116,6 +124,7 @@ class RecruitingChatService:
         pass_service=None,
         contact_service=None,
         access_service: RecruitingAccessService | None = None,
+        refill_service: RecruitingRefillService | None = None,
         **engine_kwargs,
     ):
         self.lists = RecruitingListService() if list_service is None else list_service
@@ -138,6 +147,11 @@ class RecruitingChatService:
                 workflow=WORKFLOW, workflows={WORKFLOW: workflow}, **engine_kwargs
             )
         self.engine = engine
+        self.refills = (
+            RecruitingRefillService(list_service=self.lists, events=engine.events)
+            if refill_service is None
+            else refill_service
+        )
 
     # -- chats --------------------------------------------------------------
 
@@ -177,8 +191,12 @@ class RecruitingChatService:
         return self.engine.rename_conversation(conversation, title)
 
     def delete_conversation(self, conversation: AgentConversation) -> None:
-        """Soft-delete the chat; refused while a turn is running."""
-        self.engine.delete_conversation(conversation)
+        """Soft-delete the chat; refused while a turn is running. A refill job
+        at work is cancelled."""
+        with transaction.atomic():
+            AgentConversation.objects.select_for_update().get(id=conversation.id)
+            self.engine.delete_conversation(conversation)
+            self.refills.cancel(conversation)
 
     def representation(
         self, conversation: AgentConversation, *, activity_scope: str = ACTIVITY_ALL
@@ -188,6 +206,7 @@ class RecruitingChatService:
         The list summary counts only the people the owner may see; while
         that is part of the list, the activity is redacted (``_redact``).
         """
+        self.refills.settle(conversation)
         visibility = self.access.visibility(conversation)
         data = self.engine.representation(conversation, activity_scope=activity_scope)
         data["list"] = self.lists.summary(conversation, limit=visibility.limit)
@@ -203,16 +222,21 @@ class RecruitingChatService:
 
         Raises ``RecruitingLimitError`` (nothing created, nothing reserved)
         when a free account's limit refuses it; the check and the turn share
-        the conversation's lock, so concurrent sends cannot both pass.
+        the conversation's lock, so concurrent sends cannot both pass. A
+        refill job at work is cancelled under that lock too, so the turn
+        never runs beside one.
         """
         # A dead worker's turn would otherwise hold the engine's busy check.
         self.engine.reclaim_lost_work(user=conversation.user)
+        self.refills.settle(conversation)
         with transaction.atomic():
             locked = AgentConversation.objects.select_for_update().get(
                 id=conversation.id
             )
             self.access.check_send(locked)
-            return self.engine.submit_message(None, conversation, text, **options)
+            execution = self.engine.submit_message(None, conversation, text, **options)
+            self.refills.cancel(locked)
+            return execution
 
     def cancel_active_turn(
         self, conversation: AgentConversation
@@ -226,11 +250,17 @@ class RecruitingChatService:
 
     def get_list(self, conversation: AgentConversation) -> dict:
         """The list as its owner may see it (see ``access_service``)."""
+        self.refills.settle(conversation)
         visibility = self.access.visibility(conversation)
+        # Read before the list, so no reason is waited for after the job's end.
+        refill = self.refills.state(conversation)
         return {
             "conversation_id": conversation.id,
-            **self.lists.representation(conversation, limit=visibility.limit),
+            **self.lists.representation(
+                conversation, limit=visibility.limit, refilling=refill.running
+            ),
             "filters_editable": self.may_edit_filters(conversation.user),
+            "refill": refill.as_dict(),
         }
 
     # -- filters ------------------------------------------------------------
@@ -246,34 +276,41 @@ class RecruitingChatService:
         anything is validated or saved, and ``FiltersError`` for invalid
         filters. Otherwise saves them, hides whoever now fails, restores the
         hidden people who pass again and need no recheck, and writes the
-        ``Filters changed`` line: as the trigger of a refill turn (``refill:
-        "started"``), or alone when the daily budget is spent
-        (``"skipped_budget"``). ``UsageWorkInProgressError`` (too many of the
-        user's requests in flight) undoes everything and propagates.
+        ``Filters changed`` line. ``refill`` says how the list is refilled:
+
+        - With jobs on for the account and what one needs saved:
+          ``"job_started"``, ``"not_needed"``, ``"skipped_budget"`` or
+          ``"skipped_limit"`` (see ``refill_service``).
+        - Otherwise the line is the trigger of a refill turn (``"started"``),
+          or stands alone when the daily budget is spent
+          (``"skipped_budget"``). ``UsageWorkInProgressError`` (too many of
+          the user's requests in flight) undoes everything and propagates.
+
+        A job at work is cancelled either way.
         """
         # A dead worker's turn would otherwise hold the busy check below.
         self.engine.reclaim_lost_work(user=conversation.user)
+        self.refills.settle(conversation)
         with transaction.atomic():
-            locked = AgentConversation.objects.select_for_update().get(
-                id=conversation.id
-            )
-            if locked.executions.filter(status__in=_ACTIVE).exists():
-                raise AgentConversationBusyError(
-                    "agent conversation already has an active execution"
-                )
+            locked = self._locked_idle(conversation)
             filters = validate_filters(data)
             # Only extended accounts get here; their turn makes it full access.
+            jobs = self.refills.is_enabled(conversation.user)
+            if jobs:
+                self.refills.lock_account(conversation.user)
             self.access.mark_full_access(conversation, create=True)
+            old = self.lists.filters(conversation)
+            owed = self.refills.begin_change(locked)
             change = self.lists.replace_filters(conversation, filters)
-            line = changed_line(filters)
-            try:
-                execution = self.engine.submit_message(None, conversation, line)
-                message = execution.trigger_message
-                refill = REFILL_STARTED
-            except UsageLimitExceededError:
-                message = self.engine.conversations.add_human_message(locked, line)
-                refill = REFILL_SKIPPED_BUDGET
-            self.lists.record_filter_line(conversation, message.sequence)
+            if jobs and self.refills.is_possible(conversation):
+                self._write_filter_line(locked)
+                refill = self.refills.after_apply(locked, old, owed=owed)
+            else:
+                refill = self._refill_by_turn(locked)
+                if refill == REFILL_SKIPPED_BUDGET and jobs:
+                    self.refills.owe(locked)
+                else:
+                    self.refills.settle_owed(locked)
             self.engine.events.publish(conversation.id, None, LIST_UPDATED)
         return {
             "filters": change["filters"],
@@ -281,6 +318,72 @@ class RecruitingChatService:
             "list": self.lists.summary(conversation),
             "refill": refill,
         }
+
+    def retry_refill(self, conversation: AgentConversation) -> dict:
+        """Start the refill the list still waits for (Try again).
+
+        Raises ``AgentConversationBusyError`` while a turn runs, and
+        ``UsageLimitExceededError`` when the daily budget is spent, changing
+        nothing. ``refill`` is as for ``update_filters``: ``"job_started"``
+        too when a job is at work already, and ``"not_needed"`` when the list
+        waits for none.
+        """
+        self.engine.reclaim_lost_work(user=conversation.user)
+        self.refills.settle(conversation)
+        with transaction.atomic():
+            locked = self._locked_idle(conversation)
+            if self.refills.is_enabled(conversation.user):
+                self.refills.lock_account(conversation.user)
+            refill = self._retry(locked)
+        return {"refill": refill, "list": self.lists.summary(conversation)}
+
+    def _retry(self, conversation: AgentConversation) -> str:
+        state = self.refills.state(conversation)
+        if state.running:
+            return REFILL_JOB_STARTED
+        if not state.can_retry:
+            return REFILL_NOT_NEEDED
+        if self.refills.is_possible(conversation):
+            return self.refills.retry(conversation)
+        # A search with nothing saved for a job: a turn, as when it was asked.
+        self._start_refill_turn(conversation)
+        self.refills.settle_owed(conversation)
+        return REFILL_STARTED
+
+    @staticmethod
+    def _locked_idle(conversation: AgentConversation) -> AgentConversation:
+        """The chat, locked; ``AgentConversationBusyError`` while a turn runs."""
+        locked = AgentConversation.objects.select_for_update().get(id=conversation.id)
+        if locked.executions.filter(status__in=_ACTIVE).exists():
+            raise AgentConversationBusyError(
+                "agent conversation already has an active execution"
+            )
+        return locked
+
+    def _filter_line(self, conversation: AgentConversation) -> str:
+        return changed_line(self.lists.filters(conversation))
+
+    def _write_filter_line(self, conversation: AgentConversation) -> None:
+        """Write the ``Filters changed`` line without a turn."""
+        message = self.engine.conversations.add_human_message(
+            conversation, self._filter_line(conversation)
+        )
+        self.lists.record_filter_line(conversation, message.sequence)
+
+    def _start_refill_turn(self, conversation: AgentConversation) -> None:
+        """Write the line as the trigger of a turn that refills the list."""
+        execution = self.engine.submit_message(
+            None, conversation, self._filter_line(conversation)
+        )
+        self.lists.record_filter_line(conversation, execution.trigger_message.sequence)
+
+    def _refill_by_turn(self, conversation: AgentConversation) -> str:
+        try:
+            self._start_refill_turn(conversation)
+        except UsageLimitExceededError:
+            self._write_filter_line(conversation)
+            return REFILL_SKIPPED_BUDGET
+        return REFILL_STARTED
 
     def remove_person(
         self, conversation: AgentConversation, openalex_id: str

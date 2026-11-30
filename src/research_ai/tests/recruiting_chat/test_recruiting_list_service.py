@@ -423,5 +423,5 @@ class RecruitingListServiceTests(TestCase):
         set_list, read_list = toolset.build_tools()
 
         # Act / Assert
-        self.assertIn("error", set_list.handler({"people": []}))
+        self.assertIn("error", set_list.handler({"brief": "Any.", "people": []}))
         self.assertIn("error", read_list.handler({}))

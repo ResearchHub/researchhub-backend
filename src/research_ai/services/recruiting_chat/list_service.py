@@ -32,6 +32,10 @@ Who may be on it is the server's rule, not the model's:
   (``RecruitingList.unread_change_version``), because it would drop or bring
   back people from the agent's older picture of the list. Until then
   ``change_notice`` tells the agent what changed.
+- With each revision the agent also leaves its brief and the number of people
+  wanted, and ``save_searches`` keeps its searches: what a refill job works
+  from after a filter change (``refill_service``, ``refill_list``). They are
+  never shown.
 
 Reads that reach the browser take ``limit``: how many people from the top the
 viewer may see (``None`` for all; see ``access_service``). Everyone below it
@@ -61,6 +65,7 @@ from research_ai.models import (
     RecruitingList,
     RecruitingListEntry,
 )
+from research_ai.services.recruiting_chat import refill_state
 from research_ai.services.recruiting_chat.filters import (
     FILTER_KEYS,
     KEY_NAMES,
@@ -83,6 +88,10 @@ MAX_EMAIL_LOOKUPS = 25  # people per find_emails call
 LIST_UPDATED = "list_updated"
 KEY_PAPERS = 3  # papers shown per person; every matched one is stored
 MAX_REASON_CHARS = 300
+MAX_BRIEF_CHARS = 1500
+MAX_SAVED_SEARCHES = 3
+# More sets of filters than this are never gone through between two messages.
+_MAX_REFILLED_RULES = 50
 _MAX_TITLE_CHARS = 200
 _MAX_READ_TITLE_CHARS = 120
 _MAX_REMOVED_LISTED = 200
@@ -99,9 +108,17 @@ UNREAD_CHANGE_ERROR = (
 CHANGE_NOTICE = (
     "[Server note, not from the recruiter: the recruiter has changed the filters "
     "beside the list, and the list has not been revised since. Filters now in "
-    "force: {filters}. People who fail them have been taken off the list and "
-    "people who pass again may be back on it, so the list is not as you last "
-    "saw it; call read_list before you revise it or answer about it.]"
+    "force: {filters}. People who fail them have been taken off the list, and "
+    "people who pass may have been put on it, so the list is not as you last "
+    "saw it; call read_list before you revise it or answer about it.{refill}]"
+)
+REFILL_CUT_SHORT = (
+    "A refill of the list under the filters in force was cut short or never "
+    "ran: people may be missing from it, and some on it may have no reason yet."
+)
+REFILL_NOTICE = (
+    "[Server note, not from the recruiter: " + REFILL_CUT_SHORT + " Call "
+    "read_list before you revise the list or answer about it.]"
 )
 # A spreadsheet runs a cell starting with these as a formula.
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -149,11 +166,16 @@ def _line(value: object, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
-def _reason(value: object) -> str | None:
+def clean_reason(value: object) -> str | None:
     """A one-line reason, or ``None`` when the model gave none."""
     if not isinstance(value, str):
         return None
     return _line(value, MAX_REASON_CHARS) or None
+
+
+def people_wanted(recruiting_list: RecruitingList) -> int:
+    """How many people the recruiter wants on the list."""
+    return recruiting_list.people_wanted or DEFAULT_LIST_PEOPLE
 
 
 def _count(value: object) -> int | None:
@@ -262,7 +284,7 @@ def _position(entry: RecruitingListEntry, filters: SearchFilters | None) -> dict
     )
 
 
-def _agent_person(entry: RecruitingListEntry, filters: SearchFilters | None) -> dict:
+def agent_person(entry: RecruitingListEntry, filters: SearchFilters | None) -> dict:
     """One person as ``read_list`` gives them, listed or hidden."""
     return {
         "openalex_id": entry.openalex_id,
@@ -280,7 +302,7 @@ def _agent_person(entry: RecruitingListEntry, filters: SearchFilters | None) -> 
     }
 
 
-def _record_fields(record: dict) -> dict:
+def record_fields(record: dict) -> dict:
     """A row's fields from a candidate's record, but for the name."""
     return {
         "institution": record.get("institution") or "",
@@ -360,6 +382,8 @@ class RecruitingListService:
         people: object,
         *,
         read_version: int | None = None,
+        brief: str | None = None,
+        wanted: int | None = None,
     ) -> dict:
         """Make the list ``people``, best fit first; the tool result.
 
@@ -375,6 +399,10 @@ class RecruitingListService:
         ``read_version`` is the version this turn's ``read`` returned, or
         ``None`` when it made none. The call is refused, changing nothing,
         when the recruiter has changed the filters since then.
+
+        ``brief`` (at most ``MAX_BRIEF_CHARS`` are kept) and ``wanted``, how
+        many people the recruiter wants, are saved with the revision; left
+        out, the ones saved before stand.
         """
         if not isinstance(people, list):
             return {"error": "people must be a list of {openalex_id, reason}"}
@@ -387,14 +415,14 @@ class RecruitingListService:
             )
             requested = requested[:MAX_LIST_PEOPLE]
         with transaction.atomic():
-            recruiting_list = self._locked_list(conversation)
+            recruiting_list = self.locked_list(conversation)
             if self._unread(recruiting_list, read_version):
                 return {"error": UNREAD_CHANGE_ERROR}
             current, hidden = {}, {}
             for entry in recruiting_list.entries.order_by("rank", "id"):
                 group = hidden if entry.is_hidden else current
                 group[entry.openalex_id] = entry
-            removed = self._removed_ids(recruiting_list)
+            removed = self.removed_ids(recruiting_list)
             unlisted = [
                 openalex_id
                 for openalex_id, _reason in requested
@@ -429,7 +457,7 @@ class RecruitingListService:
             entries, added, dropped, changed = self._apply(
                 recruiting_list, current, hidden, accepted, candidates
             )
-            self._save_revised(recruiting_list, changed)
+            self._save_revised(recruiting_list, changed, brief=brief, wanted=wanted)
         return self._change_result(
             recruiting_list, entries, changed, added, dropped, notes
         )
@@ -442,17 +470,34 @@ class RecruitingListService:
             return False
         return read_version is None or read_version < unread
 
-    @staticmethod
-    def _save_revised(recruiting_list: RecruitingList, changed: bool) -> None:
-        """Save what a revision by the agent settles: nothing is unread now."""
-        if not changed and recruiting_list.unread_change_version is None:
-            return
+    def _save_revised(
+        self,
+        recruiting_list: RecruitingList,
+        changed: bool,
+        *,
+        brief: str | None,
+        wanted: int | None,
+    ) -> None:
+        """Save what a revision by the agent settles: nothing is unread now,
+        the list is filled under its filters, and no refill is owed."""
+        fields = ["unread_change_version", "refill_owed_attempt"]
+        # A revision that changes nothing a client shows leaves ``updated_date``.
+        if changed or recruiting_list.unread_change_version is not None:
+            fields.append("updated_date")
         recruiting_list.unread_change_version = None
+        recruiting_list.refill_owed_attempt = None
         if changed:
             recruiting_list.version += 1
-        recruiting_list.save(
-            update_fields=["version", "unread_change_version", "updated_date"]
-        )
+            fields.append("version")
+        if brief:
+            recruiting_list.brief = brief[:MAX_BRIEF_CHARS]
+            recruiting_list.brief_sequence = self._next_sequence(recruiting_list)
+            fields.extend(["brief", "brief_sequence"])
+        if wanted is not None:
+            recruiting_list.people_wanted = max(1, min(wanted, MAX_LIST_PEOPLE))
+            fields.append("people_wanted")
+        fields.extend(self.mark_refilled(recruiting_list))
+        recruiting_list.save(update_fields=fields)
 
     @staticmethod
     def _refuse(openalex_id, reason, *, failed, removed, known, candidates):
@@ -496,7 +541,7 @@ class RecruitingListService:
         failed = check.failing_key(record)
         if entry is not None and failed is None:
             fields = {"name": record.get("name") or entry.name}
-            fields.update(_record_fields(record))
+            fields.update(record_fields(record))
             for field, value in fields.items():
                 setattr(entry, field, value)
             entry.save(update_fields=[*fields, "updated_date"])
@@ -521,7 +566,7 @@ class RecruitingListService:
                 notes.append(f"{openalex_id} was given twice; kept the first.")
                 continue
             seen.add(openalex_id)
-            requested.append((openalex_id, _reason(item.get("reason"))))
+            requested.append((openalex_id, clean_reason(item.get("reason"))))
         return requested
 
     def _apply(self, recruiting_list, current, hidden, accepted, candidates):
@@ -541,7 +586,7 @@ class RecruitingListService:
         for rank, (openalex_id, reason) in zip(places, accepted, strict=False):
             entry = known.get(openalex_id)
             if entry is None:
-                entry = self._new_entry(
+                entry = self.new_entry(
                     recruiting_list, openalex_id, rank, reason, candidates[openalex_id]
                 )
                 created.append(entry)
@@ -572,14 +617,14 @@ class RecruitingListService:
         return True
 
     @staticmethod
-    def _new_entry(recruiting_list, openalex_id, rank, reason, record):
+    def new_entry(recruiting_list, openalex_id, rank, reason, record):
         return RecruitingListEntry(
             recruiting_list=recruiting_list,
             openalex_id=openalex_id,
             rank=rank,
             reason=reason,
             name=record.get("name") or openalex_id,
-            **_record_fields(record),
+            **record_fields(record),
         )
 
     @staticmethod
@@ -606,6 +651,52 @@ class RecruitingListService:
             for row in result["list"]:
                 row.pop("name")
         return result
+
+    def save_searches(
+        self, conversation: AgentConversation, searches: list[dict]
+    ) -> None:
+        """Keep the searches the latest searching turn has made so far, in
+        place of an earlier turn's."""
+        with transaction.atomic():
+            recruiting_list = self.locked_list(conversation)
+            unique = [
+                search
+                for index, search in enumerate(searches)
+                if search not in searches[:index]
+            ]
+            recruiting_list.searches = unique[:MAX_SAVED_SEARCHES]
+            recruiting_list.save(update_fields=["searches"])
+
+    # -- what a refill works from --------------------------------------------
+
+    def mark_refilled(self, recruiting_list: RecruitingList) -> list[str]:
+        """Note that the list is filled under the filters in force, as far as
+        what the recruiter typed so far goes; the fields to save. The caller
+        holds the list's lock."""
+        typed = self.last_typed_sequence(recruiting_list)
+        rules = recruiting_list.refilled_rules
+        if recruiting_list.refilled_sequence != typed:
+            rules = []
+        current = SearchFilters.from_stored(recruiting_list.filters).rules()
+        if current not in rules:
+            rules = [*rules, current][-_MAX_REFILLED_RULES:]
+        recruiting_list.refilled_rules = rules
+        recruiting_list.refilled_sequence = typed
+        return ["refilled_rules", "refilled_sequence"]
+
+    def is_refilled(self, recruiting_list: RecruitingList) -> bool:
+        """Whether the list was filled under the filters in force already and
+        the recruiter has typed nothing since."""
+        current = SearchFilters.from_stored(recruiting_list.filters).rules()
+        typed = self.last_typed_sequence(recruiting_list)
+        return (
+            current in recruiting_list.refilled_rules
+            and recruiting_list.refilled_sequence == typed
+        )
+
+    def has_enough(self, recruiting_list: RecruitingList) -> bool:
+        """Whether the list shows as many people as the recruiter wants."""
+        return self.shown(recruiting_list).count() >= people_wanted(recruiting_list)
 
     # -- the user's writes -------------------------------------------------
 
@@ -634,7 +725,7 @@ class RecruitingListService:
                 return None
             visible = {
                 entry.openalex_id: entry
-                for entry in self._shown(recruiting_list)[:limit]
+                for entry in self.shown(recruiting_list)[:limit]
             }
             entry = visible.get(openalex_id)
             if entry is None:
@@ -731,7 +822,7 @@ class RecruitingListService:
         """Note that the recruiter's message ``sequence`` is a line a filter
         change wrote, not one they typed. The caller holds the conversation's
         lock."""
-        recruiting_list = self._locked_list(conversation)
+        recruiting_list = self.locked_list(conversation)
         recruiting_list.filter_line_sequences = [
             *recruiting_list.filter_line_sequences,
             sequence,
@@ -740,18 +831,25 @@ class RecruitingListService:
 
     def change_notice(self, conversation: AgentConversation) -> str | None:
         """What the agent must know before a turn: that the recruiter changed
-        the filters and the list has not been revised since, or ``None``."""
+        the filters and the list has not been revised since, and whether a
+        refill of it was cut short; ``None`` when neither is so."""
         recruiting_list = self._list(conversation)
-        if recruiting_list is None or recruiting_list.unread_change_version is None:
+        if recruiting_list is None:
             return None
+        cut_short = refill_state.is_cut_short(recruiting_list)
+        if recruiting_list.unread_change_version is None:
+            return REFILL_NOTICE if cut_short else None
         filters = SearchFilters.from_stored(recruiting_list.filters)
-        return CHANGE_NOTICE.format(filters=describe(filters))
+        return CHANGE_NOTICE.format(
+            filters=describe(filters),
+            refill=f" {REFILL_CUT_SHORT}" if cut_short else "",
+        )
 
     def _save_filters(
         self, conversation, build, from_brief, *, outside_turn: bool = False
     ) -> dict:
         with transaction.atomic():
-            recruiting_list = self._locked_list(conversation)
+            recruiting_list = self.locked_list(conversation)
             old = SearchFilters.from_stored(recruiting_list.filters)
             new = build(old)
             marked = _from_brief(
@@ -801,7 +899,7 @@ class RecruitingListService:
         or not it was shown before.
         """
         entries = list(recruiting_list.entries.order_by("rank", "id"))
-        typed = self._last_typed_sequence(recruiting_list) if restore else None
+        typed = self.last_typed_sequence(recruiting_list) if restore else None
         shown = {
             entry.openalex_id
             for entry in [
@@ -810,15 +908,11 @@ class RecruitingListService:
                 if check.passes(entry_values(entry))
                 and (
                     not entry.is_hidden
-                    or (restore and not self._needs_recheck(entry, typed))
+                    or (restore and not self.needs_recheck(entry, typed))
                 )
             ][:MAX_LIST_PEOPLE]
         }
-        sequence = (
-            AgentConversation.objects.filter(id=recruiting_list.conversation_id)
-            .values_list("next_chat_sequence", flat=True)
-            .get()
-        )
+        sequence = self._next_sequence(recruiting_list)
         hidden, restored, now = [], [], timezone.now()
         for entry in entries:
             if entry.is_hidden == (entry.openalex_id not in shown):
@@ -835,7 +929,16 @@ class RecruitingListService:
         )
 
     @staticmethod
-    def _last_typed_sequence(recruiting_list: RecruitingList) -> int | None:
+    def _next_sequence(recruiting_list: RecruitingList) -> int:
+        """The sequence the chat's next message will get."""
+        return (
+            AgentConversation.objects.filter(id=recruiting_list.conversation_id)
+            .values_list("next_chat_sequence", flat=True)
+            .get()
+        )
+
+    @staticmethod
+    def last_typed_sequence(recruiting_list: RecruitingList) -> int | None:
         """The sequence of the last message the recruiter typed, if any."""
         return (
             AgentConversationMessage.objects.filter(
@@ -847,7 +950,7 @@ class RecruitingListService:
         )
 
     @staticmethod
-    def _needs_recheck(entry: RecruitingListEntry, typed: int | None) -> bool:
+    def needs_recheck(entry: RecruitingListEntry, typed: int | None) -> bool:
         """Whether a hidden person may no longer fit: the recruiter typed a
         message (the last at ``typed``) since they were hidden."""
         return typed is not None and typed >= entry.hidden_sequence
@@ -865,7 +968,7 @@ class RecruitingListService:
             for entry in hidden.order_by("rank", "id")
             if check.passes(entry_values(entry))
         ]
-        return [_agent_person(entry, filters) for entry in passing[:MAX_LIST_PEOPLE]]
+        return [agent_person(entry, filters) for entry in passing[:MAX_LIST_PEOPLE]]
 
     # -- email lookups -------------------------------------------------------
 
@@ -901,7 +1004,7 @@ class RecruitingListService:
             entries = (
                 {
                     entry.openalex_id: entry
-                    for entry in self._shown(recruiting_list).filter(
+                    for entry in self.shown(recruiting_list).filter(
                         openalex_id__in=wanted
                     )
                 }
@@ -1011,7 +1114,7 @@ class RecruitingListService:
         recruiting_list = self._list(conversation)
         if recruiting_list is None:
             return {"version": 0, "updated_date": None, "count": 0}
-        count = self._shown(recruiting_list).count()
+        count = self.shown(recruiting_list).count()
         return {
             "version": recruiting_list.version,
             "updated_date": recruiting_list.updated_date,
@@ -1040,7 +1143,7 @@ class RecruitingListService:
                 "passing_again": [],
                 "removed_by_user": [],
             }
-        entries = list(self._shown(recruiting_list))
+        entries = list(self.shown(recruiting_list))
         removed = list(
             RecruitingListEntry.all_objects.filter(
                 recruiting_list=recruiting_list, is_removed=True
@@ -1055,7 +1158,7 @@ class RecruitingListService:
             "people": [
                 {
                     "rank": rank,
-                    **_agent_person(entry, filters),
+                    **agent_person(entry, filters),
                     "email": entry.email,
                     "email_status": entry.email_status,
                 }
@@ -1075,12 +1178,18 @@ class RecruitingListService:
         return fit_result(result)
 
     def representation(
-        self, conversation: AgentConversation, *, limit: int | None = None
+        self,
+        conversation: AgentConversation,
+        *,
+        limit: int | None = None,
+        refilling: bool = False,
     ) -> dict:
         """The list as the API returns it, cut to the top ``limit`` people.
 
         ``full_access`` says nothing was cut; ``more_people`` that the list
         holds people below the cut (a flag only, never how many).
+        ``refilling`` says a refill job is at work, so a reason that is
+        missing is on its way.
         """
         recruiting_list = self._list(conversation)
         summary = {
@@ -1090,7 +1199,7 @@ class RecruitingListService:
         }
         if recruiting_list is None:
             return {**summary, "more_people": False, "people": [], "removed": []}
-        entries = list(self._shown(recruiting_list)[: _plus_one(limit)])
+        entries = list(self.shown(recruiting_list)[: _plus_one(limit)])
         more_people = limit is not None and len(entries) > limit
         entries = entries[:limit]
         removed = RecruitingListEntry.all_objects.filter(
@@ -1101,7 +1210,7 @@ class RecruitingListService:
             **summary,
             "more_people": more_people,
             "people": [
-                self._person(entry, rank, filters)
+                self._person(entry, rank, filters, refilling=refilling)
                 for rank, entry in enumerate(entries, start=1)
             ],
             "removed": [
@@ -1121,13 +1230,22 @@ class RecruitingListService:
             return None
         bare = author_id(openalex_id)
         filters = SearchFilters.from_stored(recruiting_list.filters)
-        for rank, entry in enumerate(self._shown(recruiting_list), start=1):
+        for rank, entry in enumerate(self.shown(recruiting_list), start=1):
             if entry.openalex_id == bare:
-                return self._person(entry, rank, filters)
+                job = refill_state.latest_job(recruiting_list)
+                return self._person(
+                    entry, rank, filters, refilling=refill_state.is_live(job)
+                )
         return None
 
     @staticmethod
-    def _person(entry: RecruitingListEntry, rank: int, filters: SearchFilters) -> dict:
+    def _person(
+        entry: RecruitingListEntry,
+        rank: int,
+        filters: SearchFilters,
+        *,
+        refilling: bool,
+    ) -> dict:
         """One person as the API returns them; ``filters`` pick the
         institution, country and sector shown (``shown_position``)."""
         return {
@@ -1136,6 +1254,7 @@ class RecruitingListService:
             "name": entry.name,
             **_position(entry, filters),
             "reason": entry.reason,
+            "reason_pending": refilling and not entry.reason,
             "orcid": entry.orcid,
             "orcid_url": orcid_url(entry.orcid),
             "openalex_url": openalex_url(entry.openalex_id),
@@ -1169,7 +1288,7 @@ class RecruitingListService:
         writer.writerow(CSV_HEADER)
         recruiting_list = self._list(conversation)
         entries = (
-            self._shown(recruiting_list)[:limit] if recruiting_list is not None else []
+            self.shown(recruiting_list)[:limit] if recruiting_list is not None else []
         )
         filters = (
             SearchFilters.from_stored(recruiting_list.filters)
@@ -1214,7 +1333,7 @@ class RecruitingListService:
         return RecruitingList.objects.filter(conversation=conversation).first()
 
     @staticmethod
-    def _shown(recruiting_list: RecruitingList) -> QuerySet[RecruitingListEntry]:
+    def shown(recruiting_list: RecruitingList) -> QuerySet[RecruitingListEntry]:
         """The people on the list, best fit first: neither removed nor hidden."""
         return recruiting_list.entries.filter(hidden_sequence__isnull=True).order_by(
             "rank", "id"
@@ -1228,12 +1347,12 @@ class RecruitingListService:
         return None if filters.is_empty else FilterCheck(filters)
 
     @staticmethod
-    def _locked_list(conversation: AgentConversation) -> RecruitingList:
+    def locked_list(conversation: AgentConversation) -> RecruitingList:
         RecruitingList.objects.get_or_create(conversation=conversation)
         return RecruitingList.objects.select_for_update().get(conversation=conversation)
 
     @staticmethod
-    def _removed_ids(recruiting_list: RecruitingList) -> set[str]:
+    def removed_ids(recruiting_list: RecruitingList) -> set[str]:
         return set(
             RecruitingListEntry.all_objects.filter(
                 recruiting_list=recruiting_list, is_removed=True

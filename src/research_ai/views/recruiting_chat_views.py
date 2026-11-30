@@ -12,7 +12,8 @@ report the account's ``plan``.
 ``pass/checkout/`` starts subscribing to the Scientist Finder pass, and
 ``pass/portal/`` opens the billing page where it is managed and cancelled.
 ``chats/<id>/filters/`` replaces a search's filters (extended accounts only;
-the agent may set them for anyone), ``institutions/?q=`` finds
+the agent may set them for anyone), ``chats/<id>/refill/`` tries again to
+refill the list after such a change, ``institutions/?q=`` finds
 institutions for the institution filters, and ``filter-options/`` lists the
 location filter's countries and region chips.
 """
@@ -279,14 +280,7 @@ class RecruitingListPersonEmailView(APIView):
         try:
             person = self.service_class().request_lookup(conversation, openalex_id)
         except UsageLimitExceededError as error:
-            return Response(
-                {
-                    "detail": "Daily AI usage limit reached.",
-                    "code": error.code,
-                    **error.status.as_dict(),
-                },
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
-            )
+            return _usage_limit_response(error)
         except EmailLookupBusyError:
             return Response(
                 {
@@ -318,8 +312,36 @@ class RecruitingListExportView(APIView):
         return response
 
 
+def _pass_required_response() -> Response:
+    return Response(
+        {"detail": FILTERS_PASS_REQUIRED_DETAIL, "code": FILTERS_PASS_REQUIRED_CODE},
+        status=status.HTTP_403_FORBIDDEN,
+    )
+
+
+def _turn_running_response() -> Response:
+    return Response(
+        {
+            "detail": "The assistant is still working on this search.",
+            "code": TURN_RUNNING_CODE,
+        },
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _usage_limit_response(error: UsageLimitExceededError) -> Response:
+    return Response(
+        {
+            "detail": "Daily AI usage limit reached.",
+            "code": error.code,
+            **error.status.as_dict(),
+        },
+        status=status.HTTP_429_TOO_MANY_REQUESTS,
+    )
+
+
 class RecruitingFiltersView(APIView):
-    """Replace the search's filters; prunes the list and starts a refill turn.
+    """Replace the search's filters; prunes the list and has it refilled.
 
     403 ``recruiting_pass_required`` without extended access, 409 ``turn_running`` while
     a turn runs, 400 with a field-keyed body for invalid filters.
@@ -332,23 +354,11 @@ class RecruitingFiltersView(APIView):
         service = self.service_class()
         conversation = _get_conversation_or_404(service, request.user, conversation_id)
         if not service.may_edit_filters(request.user):
-            return Response(
-                {
-                    "detail": FILTERS_PASS_REQUIRED_DETAIL,
-                    "code": FILTERS_PASS_REQUIRED_CODE,
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
+            return _pass_required_response()
         try:
             result = service.update_filters(conversation, request.data)
         except AgentConversationBusyError:
-            return Response(
-                {
-                    "detail": "The assistant is still working on this search.",
-                    "code": TURN_RUNNING_CODE,
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
+            return _turn_running_response()
         except UsageWorkInProgressError as error:
             return Response(
                 {"detail": str(error), "code": error.code},
@@ -357,6 +367,35 @@ class RecruitingFiltersView(APIView):
         except FiltersError as error:
             return Response(error.errors, status=status.HTTP_400_BAD_REQUEST)
         return Response(result)
+
+
+class RecruitingRefillView(APIView):
+    """Try again to refill the list, after a refill that failed or never ran.
+
+    202 with ``refill`` and the list's summary. 403 and 409 are as for
+    ``filters/``; 429 when the daily AI budget is spent.
+    """
+
+    permission_classes = RECRUITING_CHAT_PERMISSIONS
+    service_class = RecruitingChatService
+
+    def post(self, request, conversation_id):
+        service = self.service_class()
+        conversation = _get_conversation_or_404(service, request.user, conversation_id)
+        if not service.may_edit_filters(request.user):
+            return _pass_required_response()
+        try:
+            result = service.retry_refill(conversation)
+        except AgentConversationBusyError:
+            return _turn_running_response()
+        except UsageWorkInProgressError as error:
+            return Response(
+                {"detail": str(error), "code": error.code},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except UsageLimitExceededError as error:
+            return _usage_limit_response(error)
+        return Response(result, status=status.HTTP_202_ACCEPTED)
 
 
 class RecruitingInstitutionSearchView(APIView):
