@@ -1,7 +1,12 @@
+from typing import TYPE_CHECKING
+
 from django.conf import settings
 from django.db import models
 
 from utils.models import DefaultModel
+
+if TYPE_CHECKING:
+    from researchhub_document.models import ResearchhubUnifiedDocument
 
 
 def get_receiving_fund_id() -> str:
@@ -11,7 +16,8 @@ def get_receiving_fund_id() -> str:
 
 class DafGrant(DefaultModel):
     """
-    A grant a donor recommends from a DAF held outside Endaoment.
+    A grant a donor recommends from a DAF held outside Endaoment, to a
+    proposal's ``fundraise`` or an RFP's ``funding_pool``.
 
     The donor's sponsor pays Endaoment, which credits the ResearchHub
     Charitable Fund and completes the grant's Endaoment pledge. The grant
@@ -45,6 +51,15 @@ class DafGrant(DefaultModel):
         "purchase.Fundraise",
         on_delete=models.CASCADE,
         related_name="daf_grants",
+        null=True,
+        blank=True,
+    )
+    funding_pool = models.ForeignKey(
+        "purchase.FundingPool",
+        on_delete=models.CASCADE,
+        related_name="daf_grants",
+        null=True,
+        blank=True,
     )
     amount_cents = models.IntegerField(help_text="Gift amount in cents")
     fee_cents = models.IntegerField(help_text="9% fee in cents")
@@ -75,6 +90,20 @@ class DafGrant(DefaultModel):
 
     class Meta:
         ordering = ["-created_date"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(fundraise__isnull=False, funding_pool__isnull=True)
+                    | models.Q(fundraise__isnull=True, funding_pool__isnull=False)
+                ),
+                name="daf_grant_fundraise_xor_funding_pool",
+            ),
+        ]
+
+    @property
+    def unified_document(self) -> ResearchhubUnifiedDocument:
+        """The proposal or RFP the grant funds."""
+        return (self.fundraise or self.funding_pool.grant).unified_document
 
     @property
     def grant_purpose(self) -> str:

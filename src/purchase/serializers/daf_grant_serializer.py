@@ -15,6 +15,7 @@ class DafGrantSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "fundraise",
+            "funding_pool",
             "amount_cents",
             "fee_cents",
             "sponsor",
@@ -31,6 +32,14 @@ class DafGrantSerializer(serializers.ModelSerializer):
             }
         }
 
+    def validate(self, attrs: dict) -> dict:
+        """Require a grant to fund exactly one proposal or RFP."""
+        if bool(attrs.get("fundraise")) == bool(attrs.get("funding_pool")):
+            raise serializers.ValidationError(
+                "Give either a fundraise or a funding pool."
+            )
+        return attrs
+
 
 class DafGrantDonorSerializer(serializers.Serializer):
     """The donor's name on their DAF account and address, for the pledge."""
@@ -44,13 +53,13 @@ class DafGrantDonorSerializer(serializers.Serializer):
 class ModeratorDafGrantSerializer(DafGrantSerializer):
     donor_name = serializers.CharField(source="user.full_name", read_only=True)
     donor_email = serializers.EmailField(source="user.email", read_only=True)
-    proposal_title = serializers.CharField(
-        source="fundraise.unified_document.get_display_title", read_only=True
+    title = serializers.CharField(
+        source="unified_document.get_display_title", read_only=True
     )
 
     class Meta(DafGrantSerializer.Meta):
         fields = DafGrantSerializer.Meta.fields + [
             "donor_name",
             "donor_email",
-            "proposal_title",
+            "title",
         ]

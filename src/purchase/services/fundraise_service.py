@@ -644,11 +644,14 @@ class FundraiseService:
         return contribution, None
 
     def announce_usd_contribution(self, contribution: UsdFundraiseContribution) -> None:
-        """Track the contribution's fee as revenue and notify the authors."""
+        """Track the contribution's fee as revenue and notify its authors."""
+        is_pool_gift = contribution.funding_pool_id is not None
         track_revenue_event.apply_async(
             (
                 contribution.user_id,
-                "FUNDRAISE_CONTRIBUTION_FEE_USD",
+                "FUNDING_POOL_DAF_FEE_USD"
+                if is_pool_gift
+                else "FUNDRAISE_CONTRIBUTION_FEE_USD",
                 str(contribution.fee_cents / 100.0),
                 None,
                 "USD",
@@ -656,8 +659,14 @@ class FundraiseService:
             priority=1,
         )
         transaction.on_commit(
-            lambda: self.fundraise_notification_service.notify_contribution_authors(
-                contribution.id, USD
+            lambda: (
+                self.fundraise_notification_service.notify_grant_authors_usd(
+                    contribution.id
+                )
+                if is_pool_gift
+                else self.fundraise_notification_service.notify_contribution_authors(
+                    contribution.id, USD
+                )
             ),
             robust=True,
         )

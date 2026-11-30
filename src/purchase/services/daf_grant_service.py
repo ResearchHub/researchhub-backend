@@ -6,7 +6,12 @@ from rest_framework import status
 from rest_framework.exceptions import APIException, ValidationError
 
 from purchase.endaoment.service import EndaomentService
-from purchase.models import DafGrant, Fundraise, UsdFundraiseContribution
+from purchase.models import (
+    DafGrant,
+    FundingPool,
+    Fundraise,
+    UsdFundraiseContribution,
+)
 from purchase.related_models.constants import USD_FUNDRAISE_FEE_PERCENT
 from purchase.related_models.daf_grant_model import get_receiving_fund_id
 from purchase.services.fundraise_service import FundraiseService
@@ -35,27 +40,29 @@ class DafGrantService:
         self.endaoment_service = endaoment_service or EndaomentService()
 
     def start_grant(
-        self, user: User, fundraise: Fundraise, amount_cents: int, sponsor: str
+        self,
+        user: User,
+        amount_cents: int,
+        sponsor: str,
+        fundraise: Fundraise | None = None,
+        funding_pool: FundingPool | None = None,
     ) -> DafGrant:
         """
-        Open a pending grant for the donor to quote, reusing their unsent one.
+        Open a pending grant to a proposal or RFP for the donor to quote,
+        reusing their unsent one.
 
         Raises:
-            ValidationError: If the fundraise cannot take the gift.
+            ValidationError: If the fundraise or funding pool cannot take the gift.
         """
-        is_valid, error = self.fundraise_service.validate_fundraise_for_contribution(
-            fundraise, user
-        )
-        if not is_valid:
-            raise ValidationError(error)
-
-        nonprofit_org = fundraise.get_nonprofit_org()
-        if not nonprofit_org or not nonprofit_org.endaoment_org_id:
-            raise ValidationError("Fundraise nonprofit org is not configured")
+        if fundraise:
+            self._validate_fundraise(user, fundraise)
+        else:
+            self._validate_funding_pool(funding_pool)
 
         grant, _ = DafGrant.objects.get_or_create(
             user=user,
             fundraise=fundraise,
+            funding_pool=funding_pool,
             amount_cents=amount_cents,
             sponsor=sponsor,
             status=DafGrant.Status.STARTED,
@@ -89,7 +96,7 @@ class DafGrantService:
             )["id"]
             grant.save(update_fields=["pledge_id", "updated_date"])
 
-        document = grant.fundraise.unified_document.get_document()
+        document = grant.unified_document.get_document()
         Follow.objects.get_or_create(
             user_id=grant.user_id,
             object_id=document.id,
@@ -110,7 +117,10 @@ class DafGrantService:
         return grant
 
     def receive_grant(self, grant: DafGrant) -> DafGrant:
-        """Record the contribution once Endaoment has received the grant."""
+        """
+        Record the contribution to the proposal or RFP pool once Endaoment has
+        received the grant.
+        """
         with transaction.atomic():
             grant = self._update_status(
                 grant, DafGrant.OPEN_STATUSES, DafGrant.Status.RECEIVED
@@ -118,10 +128,15 @@ class DafGrantService:
             grant.contribution = UsdFundraiseContribution.objects.create(
                 user_id=grant.user_id,
                 fundraise=grant.fundraise,
+                funding_pool=grant.funding_pool,
                 amount_cents=grant.amount_cents,
                 fee_cents=grant.fee_cents,
                 origin_fund_id=f"daf:{grant.sponsor}:{grant.reference_code}",
-                destination_org_id=grant.fundraise.get_nonprofit_org().endaoment_org_id,
+                destination_org_id=(
+                    grant.fundraise.get_nonprofit_org().endaoment_org_id
+                    if grant.fundraise
+                    else ""
+                ),
             )
             grant.save(update_fields=["contribution", "updated_date"])
             self.fundraise_service.announce_usd_contribution(grant.contribution)
@@ -143,6 +158,37 @@ class DafGrantService:
             pledge_id__in=completed_pledge_ids, status__in=DafGrant.OPEN_STATUSES
         ):
             self.receive_grant(grant)
+
+    def _validate_fundraise(self, user: User, fundraise: Fundraise) -> None:
+        """
+        Check the proposal's fundraise can take a DAF gift from the donor.
+
+        Raises:
+            ValidationError: If the fundraise is closed or has no nonprofit.
+        """
+        is_valid, error = self.fundraise_service.validate_fundraise_for_contribution(
+            fundraise, user
+        )
+        if not is_valid:
+            raise ValidationError(error)
+
+        nonprofit_org = fundraise.get_nonprofit_org()
+        if not nonprofit_org or not nonprofit_org.endaoment_org_id:
+            raise ValidationError("Fundraise nonprofit org is not configured")
+
+    def _validate_funding_pool(self, funding_pool: FundingPool) -> None:
+        """
+        Check the RFP's funding pool can take a DAF gift.
+
+        Raises:
+            ValidationError: If the pool is closed or does not accept DAF gifts.
+        """
+        if not funding_pool.is_valid_for_contribution:
+            raise ValidationError("Funding pool is not open")
+        if not funding_pool.accepts_daf:
+            raise ValidationError(
+                "This funding pool does not accept donor-advised fund gifts"
+            )
 
     def _update_status(
         self,

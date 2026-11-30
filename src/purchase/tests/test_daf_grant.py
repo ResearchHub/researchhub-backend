@@ -7,7 +7,7 @@ from rest_framework.test import APITestCase
 from organizations.models import NonprofitFundraiseLink, NonprofitOrg
 from purchase.endaoment import EndaomentClient
 from purchase.endaoment.service import EndaomentService
-from purchase.models import DafGrant, Fundraise
+from purchase.models import DafGrant, FundingPool, Fundraise, Grant
 from purchase.services.fundraise_notification_service import (
     FundraiseNotificationService,
 )
@@ -15,6 +15,7 @@ from purchase.services.fundraise_service import FundraiseService
 from purchase.tasks import receive_completed_daf_grants
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import (
+    GRANT,
     PREREGISTRATION,
 )
 from user.related_models.follow_model import Follow
@@ -52,13 +53,13 @@ class DafGrantTests(APITestCase):
         self.addCleanup(patcher.stop)
         return patcher.start()
 
-    def _post_grant(self) -> Response:
-        """Post a $500 Fidelity grant from the donor."""
+    def _post_grant(self, **target: int) -> Response:
+        """Post a $500 Fidelity grant from the donor, to the proposal by default."""
         self.client.force_authenticate(self.donor)
         return self.client.post(
             "/api/daf_grant/",
             {
-                "fundraise": self.fundraise.id,
+                **(target or {"fundraise": self.fundraise.id}),
                 "amount_cents": 50000,
                 "sponsor": DafGrant.Sponsor.FIDELITY_CHARITABLE,
             },
@@ -182,6 +183,37 @@ class DafGrantTests(APITestCase):
             f"daf:FIDELITY_CHARITABLE:{grant.reference_code}",
         )
         notify_contribution_authors.assert_called_once()
+
+    @patch.object(FundraiseNotificationService, "notify_grant_authors_usd")
+    def test_receive_records_pool_grant_on_funding_pool(self, notify_grant_authors):
+        """Receiving a grant to an RFP records the gift on its funding pool."""
+        # Arrange
+        rfp = create_post(created_by=self.moderator, document_type=GRANT)
+        pool = FundingPool.objects.create(
+            grant=Grant.objects.create(
+                created_by=self.moderator,
+                unified_document=rfp.unified_document,
+                amount=1000,
+                currency="USD",
+                organization="Org",
+                description="RFP",
+                status=Grant.OPEN,
+                accepts_daf=True,
+            ),
+            created_by=self.moderator,
+        )
+        grant_id = self._post_grant(funding_pool=pool.id).data["id"]
+        self._confirm_grant(grant_id)
+
+        # Act
+        with self.captureOnCommitCallbacks(execute=True):
+            self._post_action(self.moderator, grant_id, "receive")
+
+        # Assert
+        contribution = DafGrant.objects.get(id=grant_id).contribution
+        self.assertEqual(contribution.funding_pool, pool)
+        self.assertEqual(pool.daf_holding_cents(), 50000)
+        notify_grant_authors.assert_called_once()
 
     @patch.object(FundraiseNotificationService, "notify_contribution_authors")
     def test_receive_completed_grants_receives_pledged_grant(self, _):

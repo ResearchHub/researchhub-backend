@@ -21,7 +21,7 @@ class DafGrantViewSet(
 ):
     serializer_class = DafGrantSerializer
     filter_backends = [DjangoFilterBackend]
-    filterset_fields = ["fundraise", "status", "reference_code"]
+    filterset_fields = ["fundraise", "funding_pool", "status", "reference_code"]
     staff_actions = ("pending", "receive")
 
     def dispatch(self, request: HttpRequest, *args, **kwargs) -> HttpResponseBase:
@@ -33,7 +33,9 @@ class DafGrantViewSet(
         """Scope donors to their own grants; staff reach every grant to match."""
         if self.action in self.staff_actions:
             return DafGrant.objects.select_related(
-                "user", "fundraise__unified_document"
+                "user",
+                "fundraise__unified_document",
+                "funding_pool__grant__unified_document",
             )
         return DafGrant.objects.filter(user=self.request.user)
 
