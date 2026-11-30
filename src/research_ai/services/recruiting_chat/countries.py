@@ -3,7 +3,12 @@
 ``COUNTRIES`` maps each ISO 3166-1 alpha-2 code (plus ``XK``, which OpenAlex
 uses for Kosovo) to a short English name for the chat's filter lines, and
 ``CONTINENTS`` to its continent. ``expand_region`` turns a shortcut such as
-"EU" or "Europe" into codes; the server stores only codes.
+"EU" or "Europe" into codes; the server stores only codes. ``RAIL_REGIONS``
+are the region shortcuts the filter rail offers as chips, each expanding to
+exactly what ``expand_region`` gives the agent for the same region.
+
+This is the one definition: the web reads countries and rail regions from
+``recruiting/filter-options/`` (``filter_options``).
 """
 
 # code, continent (AF, AN, AS, EU, NA, OC, SA), name. Transcontinental
@@ -328,13 +333,16 @@ MIDDLE_EAST = (
 )
 _CENTRAL_ASIA = ("KZ", "KG", "TJ", "TM", "UZ", "AF")
 _CAUCASUS = ("AM", "AZ", "GE")
+# "Europe" as a place to recruit leaves out Russia and Belarus, which the
+# continent table puts in Europe. Empty this to put them back.
+_OUTSIDE_EUROPE_REGION = ("RU", "BY")
 
 # Lower-cased shortcut -> country codes.
 REGIONS: dict[str, tuple[str, ...]] = {
     "eu": EU,
     "european union": EU,
     "eea": (*EU, "IS", "LI", "NO"),
-    "europe": _on("EU"),
+    "europe": tuple(c for c in _on("EU") if c not in _OUTSIDE_EUROPE_REGION),
     "nordics": ("DK", "FI", "IS", "NO", "SE"),
     "scandinavia": ("DK", "NO", "SE"),
     "dach": ("AT", "CH", "DE"),
@@ -374,6 +382,15 @@ REGIONS: dict[str, tuple[str, ...]] = {
     "africa": _on("AF"),
     "oceania": _on("OC"),
 }
+
+
+# The filter rail's region chips, in order: (id, label, ``REGIONS`` key).
+RAIL_REGIONS = (
+    ("eu", "EU", "eu"),
+    ("europe", "Europe", "europe"),
+    ("north-america", "North America", "north america"),
+    ("asia-pacific", "Asia-Pacific", "apac"),
+)
 
 
 def expand_region(value: str) -> tuple[str, ...] | None:

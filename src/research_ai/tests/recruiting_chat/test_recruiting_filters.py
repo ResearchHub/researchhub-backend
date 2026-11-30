@@ -118,13 +118,16 @@ class ValidationTests(TestCase):
         # Arrange
         from research_ai.services.recruiting_chat.countries import COUNTRIES
 
+        # Act
+        europe = set(REGIONS["europe"])
+
         # Assert
         for name, codes in REGIONS.items():
             with self.subTest(region=name):
                 self.assertTrue(codes)
                 self.assertLessEqual(set(codes), set(COUNTRIES))
-        self.assertIn("GB", REGIONS["europe"])
-        self.assertNotIn("TR", REGIONS["europe"])
+        self.assertLessEqual({"GB", "XK"}, europe)
+        self.assertFalse({"RU", "BY", "TR"} & europe)
 
     def test_partial_validation_keeps_only_the_given_keys(self):
         # Act
@@ -394,3 +397,45 @@ class ShownSectorTests(TestCase):
             shown_sector(values, SearchFilters(sectors=("industry",))), "industry"
         )
         self.assertEqual(shown_sector(values, SearchFilters()), "academia")
+
+
+class FilterOptionsTests(TestCase):
+    def test_every_rail_region_is_what_the_agent_gets_for_it(self):
+        # Arrange
+        from research_ai.services.recruiting_chat.countries import (
+            COUNTRIES,
+            RAIL_REGIONS,
+            expand_region,
+        )
+        from research_ai.services.recruiting_chat.filter_options import (
+            filter_options,
+        )
+
+        # Act
+        regions = filter_options()["regions"]
+
+        # Assert
+        self.assertEqual(len(regions), len(RAIL_REGIONS))
+        for region, (_id, _label, key) in zip(regions, RAIL_REGIONS, strict=True):
+            with self.subTest(region=region["id"]):
+                self.assertEqual(tuple(region["countries"]), expand_region(key))
+                self.assertLessEqual(set(region["countries"]), set(COUNTRIES))
+        europe = set(regions[1]["countries"])
+        self.assertLessEqual({"GB", "XK"}, europe)
+        self.assertFalse({"RU", "BY", "TR"} & europe)
+
+    def test_countries_are_every_accepted_code_sorted_by_name(self):
+        # Arrange
+        from research_ai.services.recruiting_chat.countries import COUNTRIES
+        from research_ai.services.recruiting_chat.filter_options import (
+            filter_options,
+        )
+
+        # Act
+        countries = filter_options()["countries"]
+
+        # Assert
+        names = [country["name"] for country in countries]
+        self.assertEqual(names, sorted(names, key=str.casefold))
+        self.assertEqual({c["code"] for c in countries}, set(COUNTRIES))
+        self.assertIn({"code": "XK", "name": "Kosovo"}, countries)
