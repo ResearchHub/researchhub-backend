@@ -1828,6 +1828,26 @@ class NoteTests(APITestCase):
         self.assertEqual(cleared_settings["currency"], "USD")
         self.assertFalse(Grant.objects.filter(created_by=self.user).exists())
 
+    def test_saves_grant_settings_accepts_daf(self) -> None:
+        """The DAF toggle is saved on the draft and read back."""
+        # Arrange
+        note_id = self.client.post(
+            "/api/note/", {"document_type": GRANT, "title": "RFP draft"}
+        ).data["id"]
+
+        # Act
+        on_response = self.client.patch(
+            f"/api/note/{note_id}/",
+            {"grant_settings": {"accepts_daf": True}},
+            format="json",
+        )
+        read_response = self.client.get(f"/api/note/{note_id}/")
+
+        # Assert
+        self.assertEqual(on_response.status_code, 200)
+        self.assertTrue(on_response.data["grant_settings"]["accepts_daf"])
+        self.assertTrue(read_response.data["grant_settings"]["accepts_daf"])
+
     def test_saves_preregistration_settings_on_preregistration_note(self) -> None:
         """Fundraise and visibility values round-trip without a live fundraise."""
         # Arrange

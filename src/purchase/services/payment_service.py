@@ -8,6 +8,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from paper.related_models.paper_model import Paper
+from purchase.events import one_off_pass_paid
 from purchase.related_models.balance_model import Balance
 from purchase.related_models.constants.currency import RSC
 from purchase.related_models.funding_pool_model import FundingPool
@@ -186,6 +187,64 @@ class PaymentService:
 
         return payment
 
+    def record_invoice_payment(
+        self, invoice: stripe.Invoice, user_id: int, purpose: str
+    ) -> tuple[Payment, bool]:
+        """
+        Record the payment of a subscription's invoice.
+
+        Keyed by the invoice, so a repeated Stripe event is recorded once.
+
+        Returns:
+            Tuple of (Payment, whether it is new)
+        """
+        payment, created = self._get_or_create_payment(
+            external_payment_id=invoice["id"],
+            defaults={
+                "amount": invoice["amount_paid"],
+                "currency": invoice["currency"].upper(),
+                "payment_processor": PaymentProcessor.STRIPE,
+                "purpose": purpose,
+                "user_id": user_id,
+                "object_id": user_id,
+                "content_type": ContentType.objects.get(app_label="user", model="user"),
+            },
+        )
+        if not created:
+            logger.info("Duplicate payment of Stripe invoice %s", invoice["id"])
+        return payment, created
+
+    @transaction.atomic
+    def _record_one_off_pass(
+        self, checkout_session: stripe.checkout.Session, user_id: int
+    ) -> Payment:
+        """
+        Record a pass checkout from before passes were subscriptions, and tell it once.
+
+        ``one_off_pass_paid`` is sent inside this transaction, so a failing receiver
+        rolls the payment back for Stripe to retry.
+        """
+        external_payment_id = (
+            checkout_session["payment_intent"] or checkout_session["id"]
+        )
+        payment, created = self._get_or_create_payment(
+            external_payment_id=external_payment_id,
+            defaults={
+                "amount": checkout_session["amount_total"],
+                "currency": checkout_session["currency"].upper(),
+                "payment_processor": PaymentProcessor.STRIPE,
+                "purpose": PaymentPurpose.RECRUITING_PASS,
+                "user_id": user_id,
+                "object_id": user_id,
+                "content_type": ContentType.objects.get(app_label="user", model="user"),
+            },
+        )
+        if created:
+            one_off_pass_paid.send(sender=type(self), payment=payment)
+        else:
+            logger.info("Duplicate Stripe payment %s", external_payment_id)
+        return payment
+
     def insert_payment_from_checkout_session(
         self, checkout_session: stripe.checkout.Session
     ) -> Payment:
@@ -209,6 +268,9 @@ class PaymentService:
 
         if purpose == PaymentPurpose.RSC_PURCHASE:
             return self._process_rsc_purchase(checkout_session, int(user_id))
+
+        elif purpose == PaymentPurpose.RECRUITING_PASS:
+            return self._record_one_off_pass(checkout_session, int(user_id))
 
         elif purpose == PaymentPurpose.APC:
             # Handle APC
@@ -333,7 +395,7 @@ class PaymentService:
 
     def process_payment_intent_confirmation(
         self, payment_intent_id: str
-    ) -> tuple[Payment, Purchase | None]:
+    ) -> tuple[Payment | None, Purchase | None]:
         """
         Process a confirmed payment intent and create a Payment record for RSC purchase.
 
@@ -345,7 +407,8 @@ class PaymentService:
 
         Returns:
             Tuple of (Payment, Purchase or None). Purchase is returned if a
-            contribution was created, otherwise None.
+            contribution was created, otherwise None. Both are None for a payment
+            intent this service did not create.
         """
         # Import here to avoid circular imports
         from purchase.services.funding_pool_service import FundingPoolService
@@ -356,6 +419,16 @@ class PaymentService:
 
             if payment_intent.status != "succeeded":
                 raise ValueError(f"Payment intent {payment_intent_id} is not succeeded")
+
+            # Stripe also reports the PaymentIntents behind Checkout and behind
+            # subscription invoices. Those carry none of our metadata, and are
+            # fulfilled by their own events.
+            if not payment_intent.metadata.get("user_id"):
+                logger.info(
+                    "Payment intent %s is not one we created, skipping",
+                    payment_intent_id,
+                )
+                return None, None
 
             user_id = int(payment_intent.metadata.get("user_id"))
             purpose = payment_intent.metadata.get(

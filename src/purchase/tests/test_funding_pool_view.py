@@ -142,9 +142,7 @@ class FundingPoolViewTests(APITestCase):
 
         # Assert
         self.assertEqual(response.status_code, 200)
-        pool = response.data["note"]["post"]["unified_document"]["grant"][
-            "funding_pool"
-        ]
+        pool = response.data["grant"]["funding_pool"]
         self.assertEqual(pool["contributors"], {"total": 0, "top": []})
 
     def test_note_serializer_omits_pool_contributors_by_default(self):
@@ -237,7 +235,7 @@ class FundingPoolViewTests(APITestCase):
         # Assert
         self.assertEqual(response.status_code, 400)
 
-    def test_create_contribution_rejects_usd(self):
+    def test_create_contribution_rejects_usd_without_fund(self):
         # Arrange
         user = create_random_authenticated_user("pool_usd_view")
         self.client.force_authenticate(user)
@@ -250,7 +248,28 @@ class FundingPoolViewTests(APITestCase):
 
         # Assert
         self.assertEqual(response.status_code, 400)
-        self.assertIn("amount_currency", response.data)
+        self.assertEqual(
+            response.data["message"],
+            "origin_fund_id is required for USD contributions",
+        )
+
+    def test_create_contribution_rejects_usd_when_pool_does_not_accept_daf(self):
+        # Arrange
+        user = create_random_authenticated_user("pool_usd_view_off")
+        self.client.force_authenticate(user)
+
+        # Act
+        response = self.client.post(
+            f"/api/funding_pool/{self.pool.id}/create_contribution/",
+            {"amount": 100, "amount_currency": "USD", "origin_fund_id": "fund-1"},
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.data["message"],
+            "This funding pool does not accept donor-advised fund gifts",
+        )
 
     def test_distribute_as_grant_creator(self):
         # Arrange

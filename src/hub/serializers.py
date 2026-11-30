@@ -1,11 +1,21 @@
 import logging
 
 from rest_framework.serializers import (
+    ChoiceField,
+    EmailField,
+    IntegerField,
     ModelSerializer,
+    Serializer,
     SerializerMethodField,
+    ValidationError,
 )
 
 from researchhub.serializers import DynamicModelFieldSerializer
+from researchhub_access_group.constants import (
+    ASSISTANT_EDITOR,
+    ASSOCIATE_EDITOR,
+    SENIOR_EDITOR,
+)
 from researchhub_access_group.serializers import DynamicPermissionSerializer
 
 from .models import Hub
@@ -109,3 +119,19 @@ class DynamicHubSerializer(DynamicModelFieldSerializer):
             context=context,
             many=True,
         ).data
+
+
+class DeleteEditorSerializer(Serializer):
+    editor_email = EmailField()
+    selected_hub_id = IntegerField(min_value=1)
+
+
+class CreateEditorSerializer(DeleteEditorSerializer):
+    editor_type = ChoiceField(
+        choices=(ASSISTANT_EDITOR, ASSOCIATE_EDITOR, SENIOR_EDITOR)
+    )
+
+    def validate_selected_hub_id(self, value):
+        if not Hub.objects.filter(id=value, is_removed=False).exists():
+            raise ValidationError("Hub not found.")
+        return value

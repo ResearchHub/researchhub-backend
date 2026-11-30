@@ -4,9 +4,13 @@ from django.core.exceptions import ObjectDoesNotExist
 from rest_framework import serializers
 
 from ai_peer_review.serializers import ProposalKeyInsightSerializer
+from feed.services.proposal_ranking_service import ProposalRankingService
 from purchase.models import Grant
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
-from purchase.serializers.funding_pool_serializer import DynamicFundingPoolSerializer
+from purchase.serializers.funding_pool_serializer import (
+    FUNDING_POOL_AMOUNT_FIELDS,
+    DynamicFundingPoolSerializer,
+)
 from researchhub.serializers import DynamicModelFieldSerializer
 from user.serializers import DynamicAuthorSerializer, DynamicUserSerializer
 
@@ -20,6 +24,7 @@ class GrantSerializer(serializers.ModelSerializer):
             "updated_date",
             "start_date",
             "funding_mechanism",
+            "accepts_daf",
         ]
 
 
@@ -37,7 +42,7 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
     class Meta:
         model = Grant
         fields = "__all__"
-        read_only_fields = ("funding_mechanism",)
+        read_only_fields = ("funding_mechanism", "accepts_daf")
 
     def get_created_by(self, grant):
         context = self.context
@@ -65,15 +70,7 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
         context = self.context
         _context_fields = context.get(
             "pch_dgs_get_funding_pool",
-            {
-                "_include_fields": (
-                    "id",
-                    "amount_holding",
-                    "amount_distributed",
-                    "amount_raised",
-                    "status",
-                )
-            },
+            {"_include_fields": FUNDING_POOL_AMOUNT_FIELDS},
         )
         serializer = DynamicFundingPoolSerializer(
             pool, context=context, **_context_fields
@@ -152,8 +149,11 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
         )
 
         review_by_ud = {r.unified_document_id: r for r in grant.proposal_reviews.all()}
+        applications = ProposalRankingService().sort_grant_applications(
+            grant.applications.all()
+        )
         application_data = []
-        for application in grant.applications.all():
+        for application in applications:
             author_profile = getattr(application.applicant, "author_profile", None)
             if not author_profile:
                 continue

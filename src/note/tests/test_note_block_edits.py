@@ -1,7 +1,7 @@
 import re
 import unittest
 
-from research_ai.services.note_block_edits import (
+from note.services.note_block_edits import (
     BlockEdit,
     apply_block_edits,
     check_block_edits,

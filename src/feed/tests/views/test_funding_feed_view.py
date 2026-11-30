@@ -1565,20 +1565,80 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(high), result_ids.index(low))
 
-    def test_best_sorting_orders_closed_by_date(self):
-        """Test best sorting: closed items sorted by date descending"""
-        old = self._create_fundraise_post(
-            "Old",
-            1000,
-            Fundraise.COMPLETED,
-            timezone.now() - timezone.timedelta(days=5),
+    def test_best_sorting_sinks_old_money_and_spotlights_new(self):
+        """Test best sorting: old money loses weight, new posts get a spotlight"""
+        # Arrange: at 3 USD/RSC. Old: $3,000 raised in a fundraise that started
+        # 200 days ago and was extended (90-day money half-life): 2.2. Recent:
+        # $600 in a 30-day fundraise 10 days in (15-day half-life): 3.7. New:
+        # nothing raised, but the +8 launch spotlight.
+        now = timezone.now()
+        old_big = self._create_fundraise_post(
+            "Old big", 1000, Fundraise.OPEN, now - timezone.timedelta(days=200)
         )
-        new = self._create_fundraise_post("New", 100, Fundraise.COMPLETED)
+        Fundraise.objects.filter(unified_document__posts__id=old_big).update(
+            start_date=now - timezone.timedelta(days=200),
+            end_date=now + timezone.timedelta(days=20),
+        )
+        recent_small = self._create_fundraise_post(
+            "Recent small", 200, Fundraise.OPEN, now - timezone.timedelta(days=10)
+        )
+        Fundraise.objects.filter(unified_document__posts__id=recent_small).update(
+            start_date=now - timezone.timedelta(days=10),
+            end_date=now + timezone.timedelta(days=20),
+        )
+        new_unfunded = self._create_fundraise_post("New", 0, Fundraise.OPEN)
 
+        # Act
         response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
-        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
 
-        self.assertLess(result_ids.index(new), result_ids.index(old))
+        # Assert
+        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
+        self.assertLess(result_ids.index(new_unfunded), result_ids.index(recent_small))
+        self.assertLess(result_ids.index(recent_small), result_ids.index(old_big))
+
+    def test_best_sorting_puts_expired_open_fundraise_after_live_ones(self):
+        """Test best sorting: OPEN past its end date ranks with the closed ones"""
+        # Arrange
+        expired = self._create_fundraise_post("Expired", 1000, Fundraise.OPEN)
+        Fundraise.objects.filter(unified_document__posts__id=expired).update(
+            end_date=timezone.now() - timezone.timedelta(days=1)
+        )
+        live = self._create_fundraise_post("Live", 10, Fundraise.OPEN)
+
+        # Act
+        response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
+
+        # Assert
+        results = response.data["results"]
+        result_ids = [r["content_object"]["id"] for r in results]
+        self.assertLess(result_ids.index(live), result_ids.index(expired))
+
+    def test_best_sorting_orders_closed_by_end_date(self):
+        """Test best sorting: closed items sorted by when they ended, not amount"""
+        # Arrange
+        now = timezone.now()
+        older_large = self._create_fundraise_post(
+            "Older large", 1000, Fundraise.COMPLETED, now - timezone.timedelta(days=5)
+        )
+        recent_small = self._create_fundraise_post(
+            "Recent small", 100, Fundraise.COMPLETED, now - timezone.timedelta(days=10)
+        )
+        Fundraise.objects.filter(unified_document__posts__id=older_large).update(
+            end_date=now - timezone.timedelta(days=4),
+            updated_date=now - timezone.timedelta(days=3),
+        )
+        # Completed early yesterday; planned end date still in the future
+        Fundraise.objects.filter(unified_document__posts__id=recent_small).update(
+            end_date=now + timezone.timedelta(days=20),
+            updated_date=now - timezone.timedelta(days=1),
+        )
+
+        # Act
+        response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
+
+        # Assert
+        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
+        self.assertLess(result_ids.index(recent_small), result_ids.index(older_large))
 
     def test_best_sorting_orders_shows_closed_after_open(self):
         """Test best sorting: all open items appear before closed items"""
@@ -1590,9 +1650,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(open_item), result_ids.index(closed_item))
 
-    def test_best_sorting_ignores_historical_fundraises(self):
+    def test_best_sorting_counts_all_fundraises_raised(self):
         """
-        Test best sorting: only counts open fundraise amount, not historical closed
+        Test best sorting: amount raised includes closed fundraises on the same doc
         """
         # Post with $10k closed + $50 open
         doc = ResearchhubUnifiedDocument.objects.create(document_type=PREREGISTRATION)
@@ -1639,9 +1699,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
         response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
         result_ids = [r["content_object"]["id"] for r in response.data["results"]]
 
-        # $500 open should rank higher than $50 open (ignoring $10k closed)
+        # $10k closed + $50 open outranks $500 open: both are open, all RSC counts
         self.assertLess(
-            result_ids.index(post_current), result_ids.index(post_historical.id)
+            result_ids.index(post_historical.id), result_ids.index(post_current)
         )
 
     def test_upvotes_sorting_fallback_to_score_when_no_document_filter(self):
@@ -1719,8 +1779,8 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             "Post with score=50 should appear before post with score=10",
         )
 
-    def test_best_sorting_uses_amount_raised_when_grant_id_passed(self):
-        """Test that 'best' sorting uses amount raised when grant_id is passed."""
+    def test_best_sorting_with_grant_id_orders_by_amount_raised(self):
+        """Test that 'best' with grant_id ranks open proposals by amount raised."""
         # Arrange
         grant = Grant.objects.create(
             created_by=self.user,

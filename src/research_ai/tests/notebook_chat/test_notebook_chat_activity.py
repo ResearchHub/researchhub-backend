@@ -374,6 +374,32 @@ class NotebookChatActivityTests(TestCase):
             self.assertLessEqual(set(event), PUBLIC_EVENT_KEYS)
         self.assertNotIn("abstract the user", json.dumps(activity, default=str))
 
+    def test_people_search_reports_label_and_description(self):
+        # Arrange: people search is offered to staff only.
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        oa_client = Mock()
+        oa_client._get.return_value = {"results": []}
+        execution = self._run_turn(
+            [
+                tool_turn(
+                    "t1", "find_people", {"description": "spike sorting in primates"}
+                ),
+                text_turn("Done."),
+            ],
+            oa_client=oa_client,
+        )
+
+        # Act
+        activity = self._activity(execution)
+
+        # Assert
+        (event,) = _tool_calls(activity)
+        self.assertEqual(event["label"], "Searched for people")
+        self.assertEqual(event["status"], "succeeded")
+        self.assertEqual(event["detail"], "spike sorting in primates")
+        self.assertLessEqual(set(event), PUBLIC_EVENT_KEYS)
+
     def test_narration_interleaves_with_tool_calls_but_omits_the_answer(self):
         # Arrange: the fake turns narrate ("calling read_note") before acting,
         # then answer in plain text.

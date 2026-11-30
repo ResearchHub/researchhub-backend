@@ -19,6 +19,7 @@ from research_ai.models import (
     ExpertSearch,
     GeneratedEmail,
     ProposalDraft,
+    RecruiterProfile,
     SearchExpert,
 )
 from research_ai.services.agent import validate_model_ref
@@ -1155,6 +1156,14 @@ class ProposalDraftSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class TranscriptionCreateSerializer(serializers.Serializer):
+    """
+    A recording to transcribe; ``TranscriptionService`` checks what is in it.
+    """
+
+    audio = serializers.FileField(allow_empty_file=True)
+
+
 class CoverImageGenerationCreateSerializer(serializers.Serializer):
     """
     The text a proposal or RFP cover banner shows, taken from the publishing form.
@@ -1181,3 +1190,66 @@ class CoverImageGenerationCreateSerializer(serializers.Serializer):
     note_id = serializers.IntegerField(
         min_value=1, required=False, allow_null=True, default=None
     )
+
+
+class RecruiterOnboardingSerializer(serializers.ModelSerializer):
+    """The onboarding screen: company, what they hire for, terms acceptance.
+
+    Both text fields are trimmed, required and capped at the model's lengths.
+    """
+
+    accept_terms = serializers.BooleanField()
+
+    class Meta:
+        model = RecruiterProfile
+        fields = ["company", "hiring_focus", "accept_terms"]
+
+    def validate_accept_terms(self, value):
+        if value is not True:
+            raise serializers.ValidationError("You must accept the terms to continue.")
+        return value
+
+
+class RecruiterProfileSerializer(serializers.ModelSerializer):
+    onboarded_date = serializers.DateTimeField(source="created_date", read_only=True)
+
+    class Meta:
+        model = RecruiterProfile
+        fields = ["company", "hiring_focus", "onboarded_date"]
+        read_only_fields = fields
+
+
+class RecruitingSubscriptionSerializer(serializers.Serializer):
+    """A live ``Subscription``, as the account's plan shows it."""
+
+    status = serializers.CharField(read_only=True)
+    cancel_at_period_end = serializers.BooleanField(read_only=True)
+    current_period_end = serializers.DateTimeField(read_only=True, allow_null=True)
+
+
+class RecruitingPlanSerializer(serializers.Serializer):
+    """``RecruitingAccessService.plan``: the extended flag, the pass on offer,
+    and the free searches."""
+
+    extended = serializers.BooleanField(read_only=True)
+    pass_expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    pass_price_usd = serializers.IntegerField(read_only=True)
+    pass_interval = serializers.CharField(read_only=True)
+    subscription = RecruitingSubscriptionSerializer(read_only=True, allow_null=True)
+    free_searches = serializers.IntegerField(read_only=True)
+    free_searches_left = serializers.IntegerField(read_only=True, allow_null=True)
+    can_start_search = serializers.BooleanField(read_only=True)
+    free_visible_people = serializers.IntegerField(read_only=True)
+    free_followups = serializers.IntegerField(read_only=True)
+
+
+class RecruitingAccessSerializer(serializers.Serializer):
+    """A ``RecruitingAccess``: ``status``, the profile when ready, and ``plan``.
+
+    Serializes ``{"status", "profile", "plan"}``; ``plan`` is left out when
+    the instance has none.
+    """
+
+    status = serializers.CharField(read_only=True)
+    profile = RecruiterProfileSerializer(read_only=True, allow_null=True)
+    plan = RecruitingPlanSerializer(read_only=True, required=False)

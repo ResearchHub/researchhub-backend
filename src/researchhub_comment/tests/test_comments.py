@@ -424,6 +424,27 @@ class CommentViewTests(APITestCase):
         send_email.assert_called_once()
         self.assertNotIn("this is a test comment", send_email.call_args.args[2])
 
+    def test_list_counts_the_replies_hidden_below_the_fifth_level(self) -> None:
+        """A level-5 reply nests none of its replies and counts all of them."""
+        # Arrange
+        chain = [create_rh_comment(paper=self.paper, created_by=self.user_1)]
+        for _ in range(7):
+            chain.append(
+                create_rh_comment(
+                    paper=self.paper, created_by=self.user_1, parent=chain[-1]
+                )
+            )
+
+        # Act
+        res = self.client.get(f"/api/paper/{self.paper.id}/comments/")
+
+        # Assert
+        level_five_reply = res.data["results"][0]
+        for _ in range(5):
+            level_five_reply = level_five_reply["children"][0]
+        self.assertEqual(level_five_reply["children"], [])
+        self.assertEqual(level_five_reply["hidden_replies_count"], 2)
+
     def test_get_frontend_view_link_opens_the_tab_of_the_root_comment(self) -> None:
         """Replies under reviews open the reviews tab and others the conversation."""
         # Arrange

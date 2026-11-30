@@ -4,7 +4,8 @@ The assistant is the notebook chat without a note: the collection lives at
 ``assistant/chats/`` and every other route addresses one chat by id. Chats
 are private to their creator, so another user's chat id is a 404. Access is
 gated exactly as the notebook chat: authentication, a non-blocked Research AI
-tier.
+tier. The recruiting chat views reuse these with their own ``service_class``
+and permissions.
 """
 
 import logging
@@ -51,16 +52,17 @@ class AssistantChatListCreateView(APIView):
     """List the user's assistant chats, or start a new one."""
 
     permission_classes = ASSISTANT_CHAT_PERMISSIONS
+    service_class = AssistantChatService
 
     def get(self, request):
         return Response(
-            {"chats": AssistantChatService().list_conversations(request.user)}
+            {"chats": self.service_class().list_conversations(request.user)}
         )
 
     def post(self, request):
         serializer = NotebookChatCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        service = AssistantChatService()
+        service = self.service_class()
         conversation = service.create_conversation(
             request.user, title=serializer.validated_data["title"]
         )
@@ -73,9 +75,10 @@ class AssistantChatDetailView(APIView):
     """Read, rename or delete one chat; ``?activity=live`` is the polling form."""
 
     permission_classes = ASSISTANT_CHAT_PERMISSIONS
+    service_class = AssistantChatService
 
     def get(self, request, conversation_id):
-        service = AssistantChatService()
+        service = self.service_class()
         conversation = _get_conversation_or_404(service, request.user, conversation_id)
         scope = (
             ACTIVITY_LIVE
@@ -87,7 +90,7 @@ class AssistantChatDetailView(APIView):
     def patch(self, request, conversation_id):
         serializer = NotebookChatUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        service = AssistantChatService()
+        service = self.service_class()
         conversation = _get_conversation_or_404(service, request.user, conversation_id)
         service.rename_conversation(conversation, serializer.validated_data["title"])
         return Response(
@@ -96,7 +99,7 @@ class AssistantChatDetailView(APIView):
 
     def delete(self, request, conversation_id):
         """``?delete_notes=true`` also removes the notes the chat created."""
-        service = AssistantChatService()
+        service = self.service_class()
         conversation = _get_conversation_or_404(service, request.user, conversation_id)
         delete_notes = request.query_params.get("delete_notes", "").lower() in (
             "1",
@@ -116,11 +119,12 @@ class AssistantChatMessageView(APIView):
     """Send a message to one chat; the turn runs asynchronously."""
 
     permission_classes = ASSISTANT_CHAT_PERMISSIONS
+    service_class = AssistantChatService
 
     def post(self, request, conversation_id):
         serializer = NotebookChatMessageCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        service = AssistantChatService()
+        service = self.service_class()
         conversation = _get_conversation_or_404(service, request.user, conversation_id)
         try:
             execution = service.submit_message(
@@ -168,9 +172,10 @@ class AssistantChatCancelView(APIView):
     """Stop one chat's in-flight turn; idempotent like the notebook cancel."""
 
     permission_classes = ASSISTANT_CHAT_PERMISSIONS
+    service_class = AssistantChatService
 
     def post(self, request, conversation_id):
-        service = AssistantChatService()
+        service = self.service_class()
         conversation = _get_conversation_or_404(service, request.user, conversation_id)
         execution = service.cancel_active_turn(conversation)
         if execution is None:
