@@ -469,6 +469,7 @@ OAUTH2_PROVIDER = {
         "read": "Read your own and shared ResearchHub data",
         "draft": "Create private drafts in your ResearchHub workspace.",
     },
+    "DEFAULT_SCOPES": ["read"],
     "OAUTH2_GRANT_TYPES_SUPPORTED": [
         "authorization_code",
         "refresh_token",
