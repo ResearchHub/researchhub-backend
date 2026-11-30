@@ -1,11 +1,11 @@
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import patch
 
+from rest_framework.response import Response
 from rest_framework.test import APITestCase
 
 from organizations.models import NonprofitFundraiseLink, NonprofitOrg
-from purchase.models import DafGrant
-from purchase.services.daf_grant_service import DafGrantConflict, DafGrantService
+from purchase.models import DafGrant, Fundraise
 from purchase.services.fundraise_notification_service import (
     FundraiseNotificationService,
 )
@@ -30,37 +30,35 @@ class DafGrantTests(APITestCase):
         nonprofit = NonprofitOrg.objects.create(
             name="Nonprofit", endaoment_org_id="org-1"
         )
-        NonprofitFundraiseLink.objects.create(
+        self.nonprofit_link = NonprofitFundraiseLink.objects.create(
             fundraise=self.fundraise, nonprofit=nonprofit
         )
         self.donor = create_random_authenticated_user("daf_grant_donor")
-        self.notification_service = Mock(spec=FundraiseNotificationService)
-        self.service = DafGrantService(
-            fundraise_service=FundraiseService(
-                fundraise_notification_service=self.notification_service
-            )
+        self.moderator = create_random_authenticated_user(
+            "daf_grant_moderator", moderator=True
         )
 
-    def _start_grant(self) -> DafGrant:
-        """Start a $500 Fidelity grant from the donor."""
-        return self.service.start_grant(
-            self.donor, self.fundraise, 50000, DafGrant.Sponsor.FIDELITY_CHARITABLE
-        )
-
-    def test_create_opens_grant_with_reference_code(self):
-        """Posting a gift opens a started grant with its fee and reference code."""
-        # Arrange
+    def _post_grant(self) -> Response:
+        """Post a $500 Fidelity grant from the donor."""
         self.client.force_authenticate(self.donor)
-
-        # Act
-        response = self.client.post(
+        return self.client.post(
             "/api/daf_grant/",
             {
                 "fundraise": self.fundraise.id,
                 "amount_cents": 50000,
-                "sponsor": DafGrant.Sponsor.VANGUARD_CHARITABLE,
+                "sponsor": DafGrant.Sponsor.FIDELITY_CHARITABLE,
             },
         )
+
+    def _post_action(self, user, grant_id: int, action: str) -> Response:
+        """Post a grant action (``confirm``, ``cancel``, ``receive``) as ``user``."""
+        self.client.force_authenticate(user)
+        return self.client.post(f"/api/daf_grant/{grant_id}/{action}/")
+
+    def test_create_opens_grant_with_reference_code(self):
+        """Posting a gift opens a started grant with its fee and reference code."""
+        # Arrange / Act
+        response = self._post_grant()
 
         # Assert
         self.assertEqual(response.status_code, 201)
@@ -68,40 +66,68 @@ class DafGrantTests(APITestCase):
         self.assertEqual(response.data["fee_cents"], 4500)
         self.assertRegex(response.data["reference_code"], r"^RH-[A-Z2-9]{6}$")
 
-    def test_list_shows_moderators_only_their_own_grants(self):
-        """The donor list stays private even for moderators."""
+    def test_create_rejects_closed_fundraise(self):
+        """A fundraise that is not open cannot take a grant."""
         # Arrange
-        self._start_grant()
-        self.client.force_authenticate(
-            create_random_authenticated_user("daf_grant_moderator", moderator=True)
-        )
+        Fundraise.objects.filter(id=self.fundraise.id).update(status=Fundraise.CLOSED)
 
         # Act
-        response = self.client.get(f"/api/daf_grant/?fundraise={self.fundraise.id}")
+        response = self._post_grant()
 
         # Assert
-        self.assertEqual(response.data["results"], [])
+        self.assertEqual(response.status_code, 400)
 
-    def test_receive_grant_records_contribution(self):
-        """Receiving a grant records its contribution and notifies the authors."""
+    def test_create_rejects_fundraise_without_nonprofit(self):
+        """A fundraise with no nonprofit cannot take a grant."""
         # Arrange
-        grant = self.service.confirm_grant(self._start_grant())
+        self.nonprofit_link.delete()
+
+        # Act
+        response = self._post_grant()
+
+        # Assert
+        self.assertEqual(response.status_code, 400)
+
+    def test_pending_lists_grants_moderators_cannot_see_in_their_own_list(self):
+        """Moderators find grants in the pending list, not their own list."""
+        # Arrange
+        grant_id = self._post_grant().data["id"]
+        self.client.force_authenticate(self.moderator)
+
+        # Act
+        own_list = self.client.get(f"/api/daf_grant/?fundraise={self.fundraise.id}")
+        pending_list = self.client.get("/api/daf_grant/pending/")
+
+        # Assert
+        self.assertEqual(own_list.data["results"], [])
+        self.assertEqual([g["id"] for g in pending_list.data["results"]], [grant_id])
+
+    @patch.object(FundraiseNotificationService, "notify_contribution_authors")
+    def test_receive_records_contribution(self, notify_contribution_authors):
+        """Receiving a confirmed grant records its contribution and notifies."""
+        # Arrange
+        grant_id = self._post_grant().data["id"]
+        self._post_action(self.donor, grant_id, "confirm")
 
         # Act
         with self.captureOnCommitCallbacks(execute=True):
-            grant = self.service.receive_grant(grant)
+            response = self._post_action(self.moderator, grant_id, "receive")
 
         # Assert
-        self.assertEqual(grant.status, DafGrant.Status.RECEIVED)
+        grant = DafGrant.objects.get(id=grant_id)
+        self.assertEqual(response.data["status"], DafGrant.Status.RECEIVED)
         self.assertEqual(grant.contribution.amount_cents, 50000)
         self.assertEqual(grant.contribution.destination_org_id, "org-1")
-        self.notification_service.notify_contribution_authors.assert_called_once()
+        notify_contribution_authors.assert_called_once()
 
-    def test_receive_grant_rejects_cancelled_grant(self):
+    def test_receive_rejects_cancelled_grant(self):
         """A cancelled grant cannot be received."""
         # Arrange
-        grant = self.service.cancel_grant(self._start_grant())
+        grant_id = self._post_grant().data["id"]
+        self._post_action(self.donor, grant_id, "cancel")
 
-        # Act / Assert
-        with self.assertRaises(DafGrantConflict):
-            self.service.receive_grant(grant)
+        # Act
+        response = self._post_action(self.moderator, grant_id, "receive")
+
+        # Assert
+        self.assertEqual(response.status_code, 409)
