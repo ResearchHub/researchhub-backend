@@ -219,11 +219,12 @@ class RecruitingRefillJobService:
             for search in searches
         ]
         timeout = min(SEARCH_SECONDS, self._time_left(run))
-        found = [
-            outcome
-            for outcome in self._run_calls(calls, timeout)
-            if isinstance(outcome, _Found)
-        ]
+        found = []
+        for outcome in self._run_calls(calls, timeout):
+            if isinstance(outcome, _Found):
+                found.append(outcome)
+            else:
+                self._log_failure(run, "search", outcome)
         if not found:
             raise RefillFailedError("no search went through")
         for outcome in found:
@@ -270,7 +271,9 @@ class RecruitingRefillJobService:
         if not self._refill_lists.is_at_work(run.job.id):
             raise RefillJobOverError
         if not isinstance(outcome, list):
-            raise RefillFailedError("the model picked nobody") from outcome
+            if outcome is not None:
+                self._log_failure(run, "pick", outcome)
+            raise RefillFailedError("the pick did not go through")
         added = self._refill_lists.place(run.job, material, outcome)
         self._changed(run, added)
         run.added = len(added)
@@ -295,11 +298,7 @@ class RecruitingRefillJobService:
                     written = self._refill_lists.write_reasons(run.job, outcome)
                     self._changed(run, written)
                 else:
-                    logger.warning(
-                        "recruiting refill job %s: a reasons call failed (%s)",
-                        run.job.id,
-                        type(outcome).__name__,
-                    )
+                    self._log_failure(run, "reasons", outcome)
 
     # -- helpers -----------------------------------------------------------------
 
@@ -309,6 +308,16 @@ class RecruitingRefillJobService:
             raise RefillJobOverError
         if ids:
             self._events.publish(run.conversation.id, None, LIST_UPDATED)
+
+    @staticmethod
+    def _log_failure(run: _Run, phase: str, error: object) -> None:
+        # The type only: a message could quote the search or a person.
+        logger.warning(
+            "recruiting refill job %s: a %s call failed (%s)",
+            run.job.id,
+            phase,
+            type(error).__name__,
+        )
 
     @staticmethod
     def _time_left(run: _Run) -> float:

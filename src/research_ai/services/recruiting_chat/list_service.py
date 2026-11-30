@@ -1348,8 +1348,16 @@ class RecruitingListService:
 
     @staticmethod
     def locked_list(conversation: AgentConversation) -> RecruitingList:
-        RecruitingList.objects.get_or_create(conversation=conversation)
-        return RecruitingList.objects.select_for_update().get(conversation=conversation)
+        """The chat's list, locked; made first when there is none yet. Making
+        one locks the conversation, which the row points at, so that lock is
+        taken before anyone can wait for the row."""
+        lists = RecruitingList.objects.select_for_update()
+        recruiting_list = lists.filter(conversation=conversation).first()
+        if recruiting_list is None:
+            AgentConversation.objects.select_for_update().get(id=conversation.id)
+            RecruitingList.objects.get_or_create(conversation=conversation)
+            recruiting_list = lists.get(conversation=conversation)
+        return recruiting_list
 
     @staticmethod
     def removed_ids(recruiting_list: RecruitingList) -> set[str]:

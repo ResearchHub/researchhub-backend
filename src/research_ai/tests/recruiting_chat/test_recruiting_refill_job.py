@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from research_ai.models import (
     AgentConversationMessage,
+    AgentExecution,
     AgentMessageScreening,
     RecruitingCandidate,
     RecruitingList,
@@ -21,6 +22,9 @@ from research_ai.services.notebook_chat.people_search_tools import (
     PeopleSearchToolset,
 )
 from research_ai.services.recruiting_chat import refill_job
+from research_ai.services.recruiting_chat.access_service import (
+    RecruitingAccessService,
+)
 from research_ai.services.recruiting_chat.contact_lookup import FOUND, ContactResult
 from research_ai.services.recruiting_chat.list_service import (
     MAX_LIST_PEOPLE,
@@ -46,6 +50,7 @@ from research_ai.services.recruiting_chat.refill_service import (
     FAILED_LINE,
     SHORT_LINE,
     UPDATED_LINE,
+    RecruitingRefillService,
 )
 from research_ai.services.recruiting_chat.service import RecruitingChatService
 from research_ai.services.usage_budget import BudgetExceededError
@@ -1067,6 +1072,35 @@ class ClosingTests(GermanyTestCase):
         )
         self.assertNotIn("Placeholder", " ".join(logs.output))
 
+    def test_the_log_says_what_type_of_failure_each_phase_met(self):
+        # Arrange
+        def failing_reason(person):
+            raise KeyError("Person5 Placeholder")
+
+        runs = {
+            "search call failed (ValueError)": {
+                "run_calls": lambda calls, timeout: iter([ValueError("secret")])
+            },
+            "pick call failed (RuntimeError)": {
+                "model": FakeModel(error=RuntimeError("secret"))
+            },
+            "reasons call failed (KeyError)": {
+                "model": FakeModel("A5", reason=failing_reason)
+            },
+        }
+        for expected, kwargs in runs.items():
+            with self.subTest(failure=expected):
+                # Act
+                with self.assertLogs(refill_job.logger, "INFO") as logs:
+                    self.run_job((5, "DE"), **kwargs)
+
+                # Assert
+                output = " ".join(logs.output)
+                self.assertIn(expected, output)
+                self.assertNotIn("secret", output)
+                self.assertNotIn("Placeholder", output)
+                self.retry()
+
     def test_the_task_runs_the_job(self):
         # Act
         with patch("research_ai.tasks.RecruitingRefillJobService") as service:
@@ -1203,3 +1237,159 @@ class ConcurrentTests(TransactionTestCase):
         self.assertIsNone(placed)
         self.assertFalse(RecruitingListEntry.objects.filter(openalex_id="A2").exists())
         self.assertEqual(RecruitingRefillJob.objects.get().status, "cancelled")
+
+    def race(self, write, recruiter, *, list_locked=False):
+        """Run ``write`` (the list's lock and an insert under it) and
+        ``recruiter`` (the conversation's lock, then the list's) so that each
+        has its first lock before either goes on, if the order lets them; what
+        each returned or raised.
+
+        ``write`` is given what to call once it has inserted. It goes on when
+        the recruiter's request has the conversation, or with ``list_locked``
+        when that has the list's row too.
+        """
+        inserted, locked = threading.Event(), threading.Event()
+        mark_full_access = RecruitingAccessService.mark_full_access
+        outcomes = {}
+
+        def wait_for_the_recruiter():
+            inserted.set()
+            # Times out when the recruiter's request has to wait, as it should.
+            locked.wait(1)
+
+        def mark(*args, **kwargs):
+            # Called with the conversation locked, and the only thing before
+            # the list's lock that may wait for the list's row.
+            if not list_locked:
+                locked.set()
+            mark_full_access(*args, **kwargs)
+            locked.set()
+
+        def run(name, call):
+            try:
+                outcomes[name] = call()
+            except Exception as exc:  # noqa: BLE001
+                outcomes[name] = exc
+            finally:
+                connection.close()
+
+        def recruit():
+            inserted.wait(10)
+            return recruiter()
+
+        with (
+            patch.object(
+                RecruitingAccessService, "mark_full_access", staticmethod(mark)
+            ),
+            patch(TURN_DELAY),
+            patch(JOB_DELAY),
+        ):
+            threads = [
+                threading.Thread(
+                    target=run, args=("write", lambda: write(wait_for_the_recruiter))
+                ),
+                threading.Thread(target=run, args=("recruiter", recruit)),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(20)
+        return outcomes["write"], outcomes["recruiter"]
+
+    def record(self, inserted):
+        """The job keeps whom its searches found, up to just before commit."""
+        lists = RecruitingListService()
+        record = lists.record_candidates
+
+        def record_then_wait(conversation, people):
+            record(conversation, people)
+            inserted()
+
+        with patch.object(lists, "record_candidates", record_then_wait):
+            return RefillListService(list_service=lists).record_candidates(
+                self.job, [located(5)]
+            )
+
+    def test_keeping_candidates_never_deadlocks_with_a_message(self):
+        # Act
+        recorded, execution = self.race(
+            self.record,
+            lambda: RecruitingChatService().submit_message(self.conversation, "Wait"),
+        )
+
+        # Assert
+        self.assertEqual(recorded, ["A5"])
+        self.assertIsInstance(execution, AgentExecution)
+        self.assertEqual(RecruitingRefillJob.objects.get().status, "cancelled")
+
+    def test_keeping_candidates_never_deadlocks_with_apply(self):
+        # Act
+        recorded, result = self.race(
+            self.record,
+            lambda: RecruitingChatService().update_filters(
+                self.conversation, GERMANY.as_dict()
+            ),
+        )
+
+        # Assert
+        self.assertEqual(recorded, ["A5"])
+        self.assertIsInstance(result, dict)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.status, "cancelled")
+
+    def test_making_the_list_never_deadlocks_with_a_message(self):
+        # Arrange: an agent turn's worker makes the chat's list, and the
+        # recruiter writes.
+        self.conversation.recruiting_list.delete()
+        lists = RecruitingListService()
+
+        def save(inserted):
+            with transaction.atomic():
+                lists.save_searches(self.conversation, [SEARCH])
+                inserted()
+            return "saved"
+
+        # Act
+        saved, execution = self.race(
+            save,
+            lambda: RecruitingChatService().submit_message(self.conversation, "Wait"),
+        )
+
+        # Assert
+        self.assertEqual(saved, "saved")
+        self.assertIsInstance(execution, AgentExecution)
+
+    def test_an_email_lookup_never_deadlocks_with_apply_or_a_message(self):
+        # Arrange: a lookup locks the account, then the list.
+        requests = {
+            "apply": lambda: RecruitingChatService().update_filters(
+                self.conversation, GERMANY.as_dict()
+            ),
+            "message": lambda: RecruitingChatService().submit_message(
+                self.conversation, "Wait"
+            ),
+        }
+
+        def look_up(locked):
+            with transaction.atomic():
+                RecruitingRefillService.lock_account(self.conversation.user)
+                locked()
+                return RecruitingListService().begin_email_lookups(
+                    self.conversation, ["A1"]
+                )
+
+        for name, request in requests.items():
+            for mode in ("off", "extended"):
+                with (
+                    self.subTest(request=name, mode=mode),
+                    override_settings(RESEARCH_AI_RECRUITING_REFILL_JOB=mode),
+                ):
+                    AgentExecution.objects.all().delete()
+                    RecruitingList.objects.update(full_access_at=None)
+
+                    # Act
+                    looked_up, answer = self.race(look_up, request, list_locked=True)
+
+                    # Assert
+                    self.assertIsInstance(looked_up, tuple)
+                    self.assertNotIsInstance(answer, Exception)

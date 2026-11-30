@@ -233,6 +233,8 @@ class RecruitingChatService:
             locked = AgentConversation.objects.select_for_update().get(
                 id=conversation.id
             )
+            # Before anything touches the list, as email lookups lock them.
+            self.refills.lock_account(conversation.user)
             self.access.check_send(locked)
             execution = self.engine.submit_message(None, conversation, text, **options)
             self.refills.cancel(locked)
@@ -295,13 +297,12 @@ class RecruitingChatService:
             locked = self._locked_idle(conversation)
             filters = validate_filters(data)
             # Only extended accounts get here; their turn makes it full access.
-            jobs = self.refills.is_enabled(conversation.user)
-            if jobs:
-                self.refills.lock_account(conversation.user)
+            self.refills.lock_account(conversation.user)
             self.access.mark_full_access(conversation, create=True)
             old = self.lists.filters(conversation)
             owed = self.refills.begin_change(locked)
             change = self.lists.replace_filters(conversation, filters)
+            jobs = self.refills.is_enabled(conversation.user)
             if jobs and self.refills.is_possible(conversation):
                 self._write_filter_line(locked)
                 refill = self.refills.after_apply(locked, old, owed=owed)
@@ -332,8 +333,7 @@ class RecruitingChatService:
         self.refills.settle(conversation)
         with transaction.atomic():
             locked = self._locked_idle(conversation)
-            if self.refills.is_enabled(conversation.user):
-                self.refills.lock_account(conversation.user)
+            self.refills.lock_account(conversation.user)
             refill = self._retry(locked)
         return {"refill": refill, "list": self.lists.summary(conversation)}
 

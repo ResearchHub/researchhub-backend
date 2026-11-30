@@ -18,10 +18,13 @@ searches the agent saved (``is_possible``), a job does it instead
 - **Retrying.** A refill that was asked for and not done stays owed (see
   ``refill_state``), and ``retry`` starts it again. Nothing retries by itself.
 
-Locks, in order: the conversation, the user, the list. Whatever changes a job's
-status holds the list's lock, which the job's own writes take too
-(``refill_list``), so a job that was cancelled writes nothing more. Every
-change bumps the list's version and publishes ``LIST_UPDATED``.
+Locks, in order: the conversation, the user, the list; whoever takes several
+takes them in that order (an email lookup takes the last two, a job's writes
+the list's alone or the first and the last). Inserting a row that points at the
+conversation counts as taking its lock. Whatever changes a job's status holds
+the list's lock, which the job's own writes take too (``refill_list``), so a
+job that was cancelled writes nothing more. Every change bumps the list's
+version and publishes ``LIST_UPDATED``.
 """
 
 import logging
@@ -156,8 +159,9 @@ class RecruitingRefillService:
 
     @staticmethod
     def lock_account(user) -> None:
-        """Serialize the account's starts, so each counts the others. The
-        caller is in a transaction and holds no list's lock yet."""
+        """Serialize the account's starts, so each counts the others, and keep
+        the order of the locks. The caller is in a transaction and has changed
+        or locked no list yet."""
         get_user_model()._default_manager.select_for_update().get(pk=user.pk)
 
     def begin_change(self, conversation: AgentConversation) -> bool:

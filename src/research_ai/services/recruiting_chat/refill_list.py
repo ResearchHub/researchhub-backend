@@ -5,6 +5,11 @@ at work (``is_at_work``): a job that was cancelled, ran out of time, or whose
 filters are no longer in force writes nothing, however far it had got. A write
 then returns ``None``.
 
+The list's lock comes after the conversation's (see ``refill_service``). An
+insert of a row that points at the conversation locks it too, at the latest at
+commit, so the one write that makes such rows (``record_candidates``) takes the
+conversation's lock before the list's.
+
 The model's word counts for two things only, an order and a reason. ``place``
 checks every id against the people the job offered, the filters and the hand
 removals, and never drops or moves anyone who is on the list: a newcomer goes
@@ -18,6 +23,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from research_ai.models import (
+    AgentConversation,
     AgentConversationMessage,
     RecruitingCandidate,
     RecruitingList,
@@ -231,6 +237,10 @@ class RefillListService:
         """Keep the people the searches found; their ids, or ``None`` when the
         job is over."""
         with transaction.atomic():
+            # Candidate rows point at the conversation.
+            AgentConversation.objects.select_for_update().get(
+                id=job.recruiting_list.conversation_id
+            )
             recruiting_list = self._locked(job.id)
             if recruiting_list is None:
                 return None
