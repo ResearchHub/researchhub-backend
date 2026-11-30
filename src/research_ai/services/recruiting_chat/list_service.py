@@ -13,9 +13,20 @@ Who may be on it is the server's rule, not the model's:
   and the agent's attempts to add them back are refused with a note.
 - The search's filters (``filters``) hold for everyone: a person who fails
   them is not kept as a candidate and cannot be listed, and changing them
-  drops whoever now fails from the list (``replace_filters``,
-  ``apply_brief_filters``). Those rows are deleted, not removed by hand, so a
-  person can return when a filter is lifted.
+  hides whoever now fails (``replace_filters``, ``apply_brief_filters``).
+- A hidden person is off the list everywhere but in the agent's
+  ``passing_again``, and keeps their place, reason and email (an email lookup
+  in flight still stores its result). They come back when the recruiter's
+  filter change lets them pass, unless the recruiter typed a message since
+  they were hidden: then they may no longer fit, and they stay hidden until
+  something judges them. The agent brings anyone who passes back with
+  ``set_list``; nothing else deletes or restores them. At most
+  ``MAX_LIST_PEOPLE`` are shown: past that, a filter change leaves the lowest
+  in the saved order hidden.
+- Shown and hidden people share one saved order (``RecruitingListEntry.rank``,
+  which may have gaps); the rank shown is the position among the shown.
+  ``set_list`` never moves a hidden person: the people it lists take the
+  places the hidden ones do not hold.
 - The agent cannot revise a list it has not seen: after the recruiter changes
   the filters, ``set_list`` is refused until the turn has read the list
   (``RecruitingList.unread_change_version``), because it would drop or bring
@@ -33,16 +44,19 @@ including an email lookup starting or finishing (``begin_email_lookups``,
 
 import csv
 import io
+import itertools
 import json
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from django.db import transaction
+from django.db.models import Max, QuerySet
 from django.utils import timezone
 
 from research_ai.models import (
     AgentConversation,
+    AgentConversationMessage,
     RecruitingCandidate,
     RecruitingList,
     RecruitingListEntry,
@@ -73,6 +87,8 @@ _MAX_TITLE_CHARS = 200
 _MAX_READ_TITLE_CHARS = 120
 _MAX_REMOVED_LISTED = 200
 _SHORT_REASON_CHARS = 100
+# What a set_filters result tells of each person who passes again.
+_PASSING_AGAIN_KEYS = ("openalex_id", "name", "institution", "country", "reason")
 # Well under the 128 KiB tool result cap; past it, read_list sheds papers.
 _READ_BYTE_BUDGET = 96 * 1024
 _AUTHOR_ID = re.compile(r"^A\d+$")
@@ -83,9 +99,9 @@ UNREAD_CHANGE_ERROR = (
 CHANGE_NOTICE = (
     "[Server note, not from the recruiter: the recruiter has changed the filters "
     "beside the list, and the list has not been revised since. Filters now in "
-    "force: {filters}. People who fail them have been dropped, so the list is "
-    "not as you last saw it; call read_list before you revise it or answer "
-    "about it.]"
+    "force: {filters}. People who fail them have been taken off the list and "
+    "people who pass again may be back on it, so the list is not as you last "
+    "saw it; call read_list before you revise it or answer about it.]"
 )
 # A spreadsheet runs a cell starting with these as a formula.
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -192,27 +208,41 @@ def _size(result: dict) -> int:
     return len(json.dumps(result).encode("utf-8"))
 
 
-def _fit_read(result: dict) -> dict:
-    """Shrink a ``read_list`` result until it fits the byte budget.
+def _trim(result: dict, rows: list, least: int) -> bool:
+    """Cut the tail of ``rows``, a list in ``result``, down to ``least`` while
+    ``result`` is over the byte budget; whether anything was cut."""
+    before = len(rows)
+    while len(rows) > least and _size(result) > _READ_BYTE_BUDGET:
+        rows.pop()
+    return len(rows) < before
 
-    Papers go first, then reasons are shortened, then the tail of the list is
-    left out; each step that loses something says so in ``notes``.
+
+def fit_result(result: dict) -> dict:
+    """Shrink a tool result with ``people``, ``passing_again`` or both until
+    it fits the byte budget.
+
+    Papers go first, then reasons are shortened, then the tail of
+    ``passing_again`` and after it that of the list is left out; each step
+    that loses something says so in ``notes``.
     """
+    people = result.get("people", [])
+    again = result.get("passing_again", [])
     keep = KEY_PAPERS
     while keep > 0 and _size(result) > _READ_BYTE_BUDGET:
         keep -= 1
-        for person in result["people"]:
-            person["key_papers"] = person["key_papers"][:keep]
+        for person in (*people, *again):
+            if "key_papers" in person:
+                person["key_papers"] = person["key_papers"][:keep]
     notes = result.setdefault("notes", [])
     if _size(result) > _READ_BYTE_BUDGET:
-        for person in result["people"]:
+        for person in (*people, *again):
             person["reason"] = _line(person["reason"], _SHORT_REASON_CHARS)
         notes.append("Reasons are shortened here to fit; the list keeps them whole.")
-    shown = len(result["people"])
-    while shown > 1 and _size(result) > _READ_BYTE_BUDGET:
-        shown -= 1
-        result["people"] = result["people"][:shown]
-    if shown < result["count"]:
+    if _trim(result, again, 0):
+        notes.append("Not everyone in passing_again fits here; some are left out.")
+    _trim(result, people, 1)
+    shown = len(people)
+    if "people" in result and shown < result["count"]:
         notes.append(
             f"Only the first {shown} of {result['count']} people fit here; the "
             "rest are still on the list."
@@ -230,6 +260,41 @@ def _position(entry: RecruitingListEntry, filters: SearchFilters | None) -> dict
         institution=entry.institution,
         country=entry.country,
     )
+
+
+def _agent_person(entry: RecruitingListEntry, filters: SearchFilters | None) -> dict:
+    """One person as ``read_list`` gives them, listed or hidden."""
+    return {
+        "openalex_id": entry.openalex_id,
+        "name": entry.name,
+        **_position(entry, filters),
+        "reason": entry.reason,
+        "h_index": entry.h_index,
+        "works_count": entry.works_count,
+        "cited_by_count": entry.cited_by_count,
+        "experience_years": experience_years(entry.first_paper_year),
+        "key_papers": [
+            _line(work.get("title"), _MAX_READ_TITLE_CHARS)
+            for work in entry.works[:KEY_PAPERS]
+        ],
+    }
+
+
+def _record_fields(record: dict) -> dict:
+    """A row's fields from a candidate's record, but for the name."""
+    return {
+        "institution": record.get("institution") or "",
+        "country": record.get("country") or "",
+        "orcid": record.get("orcid") or "",
+        "h_index": record.get("h_index"),
+        "works_count": record.get("works_count"),
+        "cited_by_count": record.get("cited_by_count"),
+        "works": record.get("works") or [],
+        "current_institutions": record.get("current_institutions") or [],
+        "sector": record.get("sector") or "",
+        "first_paper_year": record.get("first_paper_year"),
+        "last_paper_year": record.get("last_paper_year"),
+    }
 
 
 def _plus_one(limit: int | None) -> int | None:
@@ -299,9 +364,10 @@ class RecruitingListService:
         """Make the list ``people``, best fit first; the tool result.
 
         Each item is ``{"openalex_id", "reason"}``. A person already on the
-        list keeps their reason when ``reason`` is left out; a newcomer needs
-        one, and must have been returned by ``find_people`` in this chat.
-        People on the list but not in ``people`` are dropped. What is refused
+        list, or hidden by a filter change, keeps their reason when ``reason``
+        is left out; a newcomer needs one, and must have been returned by
+        ``find_people`` in this chat. People on the list but not in ``people``
+        are dropped; hidden people left out stay as they are. What is refused
         is reported in ``notes``. When everything given is refused, the list
         is left as it was rather than emptied. Nobody who fails the search's
         filters can be listed.
@@ -324,53 +390,44 @@ class RecruitingListService:
             recruiting_list = self._locked_list(conversation)
             if self._unread(recruiting_list, read_version):
                 return {"error": UNREAD_CHANGE_ERROR}
-            current = {
-                entry.openalex_id: entry
-                for entry in recruiting_list.entries.order_by("rank", "id")
-            }
+            current, hidden = {}, {}
+            for entry in recruiting_list.entries.order_by("rank", "id"):
+                group = hidden if entry.is_hidden else current
+                group[entry.openalex_id] = entry
             removed = self._removed_ids(recruiting_list)
-            newcomers = [
+            unlisted = [
                 openalex_id
                 for openalex_id, _reason in requested
                 if openalex_id not in current and openalex_id not in removed
             ]
             candidates = dict(
                 RecruitingCandidate.objects.filter(
-                    conversation=conversation, openalex_id__in=newcomers
+                    conversation=conversation, openalex_id__in=unlisted
                 ).values_list("openalex_id", "record")
             )
             check = self._check(recruiting_list)
+            known = {**current, **hidden}
             accepted = []
             for openalex_id, reason in requested:
-                failed = self._failing(check, current, candidates, openalex_id)
-                if openalex_id in removed:
-                    notes.append(
-                        f"{openalex_id} was removed by the user and stays off the list."
-                    )
-                elif failed is not None:
-                    notes.append(
-                        f"{openalex_id} does not pass the search's filters "
-                        f"({KEY_NAMES[failed]}), so it was left off."
-                    )
-                elif openalex_id in current:
+                refusal = self._refuse(
+                    openalex_id,
+                    reason,
+                    failed=self._failing(check, known, candidates, openalex_id),
+                    removed=removed,
+                    known=known,
+                    candidates=candidates,
+                )
+                if refusal is None:
                     accepted.append((openalex_id, reason))
-                elif openalex_id not in candidates:
-                    notes.append(
-                        f"{openalex_id} was not returned by find_people in this "
-                        "chat, so it was left off; find them with find_people "
-                        "first."
-                    )
-                elif reason is None:
-                    notes.append(f"{openalex_id} needs a reason to be added.")
                 else:
-                    accepted.append((openalex_id, reason))
+                    notes.append(refusal)
             if people and not accepted:
                 notes.append("Nothing given could be listed; the list is unchanged.")
                 return self._change_result(
                     recruiting_list, list(current.values()), False, [], [], notes
                 )
             entries, added, dropped, changed = self._apply(
-                recruiting_list, current, accepted, candidates
+                recruiting_list, current, hidden, accepted, candidates
             )
             self._save_revised(recruiting_list, changed)
         return self._change_result(
@@ -398,15 +455,52 @@ class RecruitingListService:
         )
 
     @staticmethod
-    def _failing(check, current, candidates, openalex_id) -> str | None:
-        """The filter a person would fail on the list, or ``None``."""
+    def _refuse(openalex_id, reason, *, failed, removed, known, candidates):
+        """Why a person cannot be listed, as a note; ``None`` when they can."""
+        if openalex_id in removed:
+            return f"{openalex_id} was removed by the user and stays off the list."
+        if failed is not None:
+            return (
+                f"{openalex_id} does not pass the search's filters "
+                f"({KEY_NAMES[failed]}), so it was left off."
+            )
+        if openalex_id in known:
+            return None
+        if openalex_id not in candidates:
+            return (
+                f"{openalex_id} was not returned by find_people in this chat, so "
+                "it was left off; find them with find_people first."
+            )
+        if reason is None:
+            return f"{openalex_id} needs a reason to be added."
+        return None
+
+    @staticmethod
+    def _failing(check, known, candidates, openalex_id) -> str | None:
+        """The filter a person would fail on the list, or ``None``.
+
+        A hidden person whose row fails but whom a later search found to pass
+        gets that search's values.
+        """
         if check is None:
             return None
-        if openalex_id in current:
-            return check.failing_key(entry_values(current[openalex_id]))
-        if openalex_id in candidates:
-            return check.failing_key(candidates[openalex_id])
-        return None
+        entry = known.get(openalex_id)
+        record = candidates.get(openalex_id)
+        failed = None
+        if entry is not None:
+            failed = check.failing_key(entry_values(entry))
+            if failed is None or not entry.is_hidden:
+                return failed
+        if record is None:
+            return failed
+        failed = check.failing_key(record)
+        if entry is not None and failed is None:
+            fields = {"name": record.get("name") or entry.name}
+            fields.update(_record_fields(record))
+            for field, value in fields.items():
+                setattr(entry, field, value)
+            entry.save(update_fields=[*fields, "updated_date"])
+        return failed
 
     @staticmethod
     def _requested(people: list, notes: list[str]) -> list[tuple[str, str | None]]:
@@ -430,7 +524,7 @@ class RecruitingListService:
             requested.append((openalex_id, _reason(item.get("reason"))))
         return requested
 
-    def _apply(self, recruiting_list, current, accepted, candidates):
+    def _apply(self, recruiting_list, current, hidden, accepted, candidates):
         before = [(entry.openalex_id, entry.reason) for entry in current.values()]
         kept = {openalex_id for openalex_id, _reason in accepted}
         dropped = [openalex_id for openalex_id in current if openalex_id not in kept]
@@ -439,31 +533,43 @@ class RecruitingListService:
             RecruitingListEntry.all_objects.filter(
                 recruiting_list=recruiting_list, openalex_id__in=dropped
             ).delete()
-        now = timezone.now()
-        entries, updated, created, added = [], [], [], []
-        for rank, (openalex_id, reason) in enumerate(accepted, start=1):
-            entry = current.get(openalex_id)
+        entries, updated, created = [], [], []
+        known = {**current, **hidden}
+        # The people left hidden keep their places in the saved order.
+        taken = {e.rank for e in hidden.values() if e.openalex_id not in kept}
+        places = (rank for rank in itertools.count(1) if rank not in taken)
+        for rank, (openalex_id, reason) in zip(places, accepted, strict=False):
+            entry = known.get(openalex_id)
             if entry is None:
                 entry = self._new_entry(
                     recruiting_list, openalex_id, rank, reason, candidates[openalex_id]
                 )
                 created.append(entry)
-                added.append(openalex_id)
-            elif entry.rank != rank or (reason is not None and reason != entry.reason):
-                entry.rank = rank
-                if reason is not None:
-                    entry.reason = reason
-                entry.updated_date = now
+            elif self._place(entry, rank, reason):
                 updated.append(entry)
             entries.append(entry)
         if updated:
             RecruitingListEntry.objects.bulk_update(
-                updated, ["rank", "reason", "updated_date"]
+                updated, ["rank", "reason", "hidden_sequence", "updated_date"]
             )
         if created:
             RecruitingListEntry.objects.bulk_create(created)
+        added = [
+            entry.openalex_id for entry in entries if entry.openalex_id not in current
+        ]
         after = [(entry.openalex_id, entry.reason) for entry in entries]
         return entries, added, dropped, before != after
+
+    @staticmethod
+    def _place(entry: RecruitingListEntry, rank: int, reason: str | None) -> bool:
+        """Show ``entry`` at ``rank``, with ``reason`` if given; whether that
+        changes the row."""
+        placed = (rank, entry.reason if reason is None else reason, None)
+        if placed == (entry.rank, entry.reason, entry.hidden_sequence):
+            return False
+        entry.rank, entry.reason, entry.hidden_sequence = placed
+        entry.updated_date = timezone.now()
+        return True
 
     @staticmethod
     def _new_entry(recruiting_list, openalex_id, rank, reason, record):
@@ -473,17 +579,7 @@ class RecruitingListService:
             rank=rank,
             reason=reason,
             name=record.get("name") or openalex_id,
-            institution=record.get("institution") or "",
-            country=record.get("country") or "",
-            orcid=record.get("orcid") or "",
-            h_index=record.get("h_index"),
-            works_count=record.get("works_count"),
-            cited_by_count=record.get("cited_by_count"),
-            works=record.get("works") or [],
-            current_institutions=record.get("current_institutions") or [],
-            sector=record.get("sector") or "",
-            first_paper_year=record.get("first_paper_year"),
-            last_paper_year=record.get("last_paper_year"),
+            **_record_fields(record),
         )
 
     @staticmethod
@@ -536,15 +632,13 @@ class RecruitingListService:
             )
             if recruiting_list is None:
                 return None
-            entry = recruiting_list.entries.filter(openalex_id=openalex_id).first()
+            visible = {
+                entry.openalex_id: entry
+                for entry in self._shown(recruiting_list)[:limit]
+            }
+            entry = visible.get(openalex_id)
             if entry is None:
                 return None
-            if limit is not None:
-                visible = recruiting_list.entries.order_by("rank", "id").values_list(
-                    "openalex_id", flat=True
-                )[:limit]
-                if openalex_id not in set(visible):
-                    return None
             entry.rank = None
             entry.is_removed = True
             entry.is_public = False
@@ -558,10 +652,6 @@ class RecruitingListService:
                     "updated_date",
                 ]
             )
-            remaining = list(recruiting_list.entries.order_by("rank", "id"))
-            for rank, kept in enumerate(remaining, start=1):
-                kept.rank = rank
-            RecruitingListEntry.objects.bulk_update(remaining, ["rank"])
             recruiting_list.version += 1
             recruiting_list.save(update_fields=["version", "updated_date"])
         return self.summary(conversation)
@@ -601,8 +691,14 @@ class RecruitingListService:
         """Save the recruiter's ``filters`` in place of the search's old ones.
 
         Keys the agent set from the brief stay marked as such only while
-        their value is unchanged. Whoever now fails is dropped from the list.
-        A change is marked as one the agent has not seen.
+        their value is unchanged. Whoever now fails is hidden, and hidden
+        people who pass again are restored, each to their place, unless a
+        message was typed since they were hidden. A change is marked as one
+        the agent has not seen.
+
+        The result's ``hidden`` and ``restored`` are the ids taken off the
+        list and put back, and ``passing_again`` the people who pass and
+        stayed hidden.
         """
 
         def from_brief(old: SearchFilters, marked: list[str]) -> list[str]:
@@ -617,7 +713,9 @@ class RecruitingListService:
     ) -> dict:
         """Set the filter keys in ``values`` as the agent read them from the
         recruiter's messages, keeping the other keys; marks them from the
-        brief. Whoever now fails is dropped from the list.
+        brief. Whoever now fails is hidden. Nobody is restored: the result's
+        ``passing_again`` has the hidden people who pass, for the agent to
+        put back with ``set_list``.
         """
 
         def from_brief(old: SearchFilters, marked: list[str]) -> list[str]:
@@ -626,6 +724,19 @@ class RecruitingListService:
         return self._save_filters(
             conversation, lambda old: old.replace(**values), from_brief
         )
+
+    def record_filter_line(
+        self, conversation: AgentConversation, sequence: int
+    ) -> None:
+        """Note that the recruiter's message ``sequence`` is a line a filter
+        change wrote, not one they typed. The caller holds the conversation's
+        lock."""
+        recruiting_list = self._locked_list(conversation)
+        recruiting_list.filter_line_sequences = [
+            *recruiting_list.filter_line_sequences,
+            sequence,
+        ]
+        recruiting_list.save(update_fields=["filter_line_sequences"])
 
     def change_notice(self, conversation: AgentConversation) -> str | None:
         """What the agent must know before a turn: that the recruiter changed
@@ -648,11 +759,13 @@ class RecruitingListService:
             )
             recruiting_list.filters = new.as_dict()
             recruiting_list.filters_from_brief = marked
-            dropped = self._drop_failing(recruiting_list, FilterCheck(new))
-            # Bumped even when nobody dropped: the filters are part of what a
-            # client shows beside the list.
+            hidden, restored = self._hide_and_restore(
+                recruiting_list, FilterCheck(new), restore=outside_turn
+            )
+            # Bumped even when nobody came or went: the filters are part of
+            # what a client shows beside the list.
             recruiting_list.version += 1
-            if outside_turn and (new != old or dropped):
+            if outside_turn and (new != old or hidden or restored):
                 recruiting_list.unread_change_version = recruiting_list.version
             recruiting_list.save(
                 update_fields=[
@@ -663,30 +776,96 @@ class RecruitingListService:
                     "updated_date",
                 ]
             )
+            passing_again = self._passing_again(recruiting_list, new)
         return {
             "filters": new.as_dict(),
             "filters_from_brief": marked,
             "summary": describe(new),
-            "dropped": dropped,
+            "hidden": hidden,
+            "restored": restored,
+            "passing_again": [
+                {key: person[key] for key in _PASSING_AGAIN_KEYS}
+                for person in passing_again
+            ],
             "changed": new != old,
         }
 
-    @staticmethod
-    def _drop_failing(recruiting_list: RecruitingList, check: FilterCheck) -> list:
-        """Delete the rows that fail ``check`` and close up the ranks."""
+    def _hide_and_restore(
+        self, recruiting_list: RecruitingList, check: FilterCheck, *, restore: bool
+    ) -> tuple[list[str], list[str]]:
+        """Hide whoever is shown and fails ``check``; with ``restore``, also
+        bring back the hidden people who pass and need no recheck, as far as
+        the list has room. The ids hidden and restored.
+
+        Past ``MAX_LIST_PEOPLE`` the top of the saved order is shown, whether
+        or not it was shown before.
+        """
         entries = list(recruiting_list.entries.order_by("rank", "id"))
-        dropped = [e.openalex_id for e in entries if not check.passes(entry_values(e))]
-        if not dropped:
-            return []
-        # A real delete: not removed by hand, so they can come back.
-        RecruitingListEntry.all_objects.filter(
-            recruiting_list=recruiting_list, openalex_id__in=dropped
-        ).delete()
-        remaining = [e for e in entries if e.openalex_id not in dropped]
-        for rank, entry in enumerate(remaining, start=1):
-            entry.rank = rank
-        RecruitingListEntry.objects.bulk_update(remaining, ["rank"])
-        return dropped
+        typed = self._last_typed_sequence(recruiting_list) if restore else None
+        shown = {
+            entry.openalex_id
+            for entry in [
+                entry
+                for entry in entries
+                if check.passes(entry_values(entry))
+                and (
+                    not entry.is_hidden
+                    or (restore and not self._needs_recheck(entry, typed))
+                )
+            ][:MAX_LIST_PEOPLE]
+        }
+        sequence = (
+            AgentConversation.objects.filter(id=recruiting_list.conversation_id)
+            .values_list("next_chat_sequence", flat=True)
+            .get()
+        )
+        hidden, restored, now = [], [], timezone.now()
+        for entry in entries:
+            if entry.is_hidden == (entry.openalex_id not in shown):
+                continue
+            (restored if entry.is_hidden else hidden).append(entry)
+            entry.hidden_sequence = None if entry.is_hidden else sequence
+            entry.updated_date = now
+        RecruitingListEntry.objects.bulk_update(
+            [*hidden, *restored], ["hidden_sequence", "updated_date"]
+        )
+        return (
+            [entry.openalex_id for entry in hidden],
+            [entry.openalex_id for entry in restored],
+        )
+
+    @staticmethod
+    def _last_typed_sequence(recruiting_list: RecruitingList) -> int | None:
+        """The sequence of the last message the recruiter typed, if any."""
+        return (
+            AgentConversationMessage.objects.filter(
+                conversation_id=recruiting_list.conversation_id,
+                role=AgentConversationMessage.Role.USER,
+            )
+            .exclude(sequence__in=recruiting_list.filter_line_sequences)
+            .aggregate(last=Max("sequence"))["last"]
+        )
+
+    @staticmethod
+    def _needs_recheck(entry: RecruitingListEntry, typed: int | None) -> bool:
+        """Whether a hidden person may no longer fit: the recruiter typed a
+        message (the last at ``typed``) since they were hidden."""
+        return typed is not None and typed >= entry.hidden_sequence
+
+    @staticmethod
+    def _passing_again(
+        recruiting_list: RecruitingList, filters: SearchFilters
+    ) -> list[dict]:
+        """The hidden people who pass ``filters``, in the saved order, as the
+        agent reads them; at most ``MAX_LIST_PEOPLE``."""
+        check = FilterCheck(filters)
+        hidden = recruiting_list.entries.filter(hidden_sequence__isnull=False)
+        passing = [
+            entry
+            for entry in hidden.order_by("rank", "id")
+            if check.passes(entry_values(entry))
+        ]
+        return [_agent_person(entry, filters) for entry in passing[:MAX_LIST_PEOPLE]]
 
     # -- email lookups -------------------------------------------------------
 
@@ -722,7 +901,9 @@ class RecruitingListService:
             entries = (
                 {
                     entry.openalex_id: entry
-                    for entry in recruiting_list.entries.filter(openalex_id__in=wanted)
+                    for entry in self._shown(recruiting_list).filter(
+                        openalex_id__in=wanted
+                    )
                 }
                 if recruiting_list is not None
                 else {}
@@ -766,7 +947,8 @@ class RecruitingListService:
 
         A ``found`` result keeps its address and source; ``not_found`` clears
         them; ``none`` (refused before it ran) keeps an address found earlier.
-        People no longer on the list are skipped.
+        Hidden people's results are stored too, without a version bump: the
+        list shows nothing of them. People dropped or removed are skipped.
         """
         now = timezone.now()
         with transaction.atomic():
@@ -781,21 +963,7 @@ class RecruitingListService:
                 recruiting_list.entries.filter(openalex_id__in=list(results))
             )
             for entry in entries:
-                result = results[entry.openalex_id]
-                if result.status == RecruitingListEntry.EmailStatus.NONE:
-                    # Refused before it ran: an address found earlier stays.
-                    entry.email_status = (
-                        RecruitingListEntry.EmailStatus.FOUND
-                        if entry.email
-                        else RecruitingListEntry.EmailStatus.NONE
-                    )
-                else:
-                    found = result.status == RecruitingListEntry.EmailStatus.FOUND
-                    entry.email_status = result.status
-                    entry.email = result.email if found else ""
-                    entry.email_source_url = result.source_url if found else ""
-                entry.email_checked_at = now
-                entry.updated_date = now
+                self._store_result(entry, results[entry.openalex_id], now)
             if entries:
                 RecruitingListEntry.objects.bulk_update(
                     entries,
@@ -807,9 +975,29 @@ class RecruitingListService:
                         "updated_date",
                     ],
                 )
+            if any(not entry.is_hidden for entry in entries):
                 recruiting_list.version += 1
                 recruiting_list.save(update_fields=["version", "updated_date"])
         return entries
+
+    @staticmethod
+    def _store_result(
+        entry: RecruitingListEntry, result: ContactResult, now: datetime
+    ) -> None:
+        if result.status == RecruitingListEntry.EmailStatus.NONE:
+            # Refused before it ran: an address found earlier stays.
+            entry.email_status = (
+                RecruitingListEntry.EmailStatus.FOUND
+                if entry.email
+                else RecruitingListEntry.EmailStatus.NONE
+            )
+        else:
+            found = result.status == RecruitingListEntry.EmailStatus.FOUND
+            entry.email_status = result.status
+            entry.email = result.email if found else ""
+            entry.email_source_url = result.source_url if found else ""
+        entry.email_checked_at = now
+        entry.updated_date = now
 
     # -- reads ---------------------------------------------------------------
 
@@ -823,7 +1011,7 @@ class RecruitingListService:
         recruiting_list = self._list(conversation)
         if recruiting_list is None:
             return {"version": 0, "updated_date": None, "count": 0}
-        count = recruiting_list.entries.count()
+        count = self._shown(recruiting_list).count()
         return {
             "version": recruiting_list.version,
             "updated_date": recruiting_list.updated_date,
@@ -831,7 +1019,8 @@ class RecruitingListService:
         }
 
     def read(self, conversation: AgentConversation) -> dict:
-        """The list as the agent reads it, with the ids the user removed."""
+        """The list as the agent reads it, with the ids the user removed and
+        the hidden people who pass the filters again (``passing_again``)."""
         recruiting_list = self._list(conversation)
         filters = (
             SearchFilters.from_stored(recruiting_list.filters)
@@ -848,9 +1037,10 @@ class RecruitingListService:
                 "count": 0,
                 **filters_view,
                 "people": [],
+                "passing_again": [],
                 "removed_by_user": [],
             }
-        entries = list(recruiting_list.entries.order_by("rank", "id"))
+        entries = list(self._shown(recruiting_list))
         removed = list(
             RecruitingListEntry.all_objects.filter(
                 recruiting_list=recruiting_list, is_removed=True
@@ -864,24 +1054,14 @@ class RecruitingListService:
             **filters_view,
             "people": [
                 {
-                    "rank": entry.rank,
-                    "openalex_id": entry.openalex_id,
-                    "name": entry.name,
-                    **_position(entry, filters),
-                    "reason": entry.reason,
-                    "h_index": entry.h_index,
-                    "works_count": entry.works_count,
-                    "cited_by_count": entry.cited_by_count,
-                    "experience_years": experience_years(entry.first_paper_year),
+                    "rank": rank,
+                    **_agent_person(entry, filters),
                     "email": entry.email,
                     "email_status": entry.email_status,
-                    "key_papers": [
-                        _line(work.get("title"), _MAX_READ_TITLE_CHARS)
-                        for work in entry.works[:KEY_PAPERS]
-                    ],
                 }
-                for entry in entries
+                for rank, entry in enumerate(entries, start=1)
             ],
+            "passing_again": self._passing_again(recruiting_list, filters),
             "removed_by_user": [
                 {"openalex_id": openalex_id, "name": name}
                 for openalex_id, name in removed[:_MAX_REMOVED_LISTED]
@@ -892,7 +1072,7 @@ class RecruitingListService:
                 f"{len(removed) - _MAX_REMOVED_LISTED} more people removed by the "
                 "user are not listed; the server still refuses them."
             ]
-        return _fit_read(result)
+        return fit_result(result)
 
     def representation(
         self, conversation: AgentConversation, *, limit: int | None = None
@@ -910,20 +1090,19 @@ class RecruitingListService:
         }
         if recruiting_list is None:
             return {**summary, "more_people": False, "people": [], "removed": []}
-        entries = list(
-            recruiting_list.entries.order_by("rank", "id")[: _plus_one(limit)]
-        )
+        entries = list(self._shown(recruiting_list)[: _plus_one(limit)])
         more_people = limit is not None and len(entries) > limit
         entries = entries[:limit]
         removed = RecruitingListEntry.all_objects.filter(
             recruiting_list=recruiting_list, is_removed=True
         ).order_by("-is_removed_date", "-id")
+        filters = SearchFilters.from_stored(recruiting_list.filters)
         return {
             **summary,
             "more_people": more_people,
             "people": [
-                self.person(entry, SearchFilters.from_stored(recruiting_list.filters))
-                for entry in entries
+                self._person(entry, rank, filters)
+                for rank, entry in enumerate(entries, start=1)
             ],
             "removed": [
                 {
@@ -935,14 +1114,24 @@ class RecruitingListService:
             ],
         }
 
+    def person(self, conversation: AgentConversation, openalex_id: str) -> dict | None:
+        """One listed person as the API returns them; ``None`` if not shown."""
+        recruiting_list = self._list(conversation)
+        if recruiting_list is None:
+            return None
+        bare = author_id(openalex_id)
+        filters = SearchFilters.from_stored(recruiting_list.filters)
+        for rank, entry in enumerate(self._shown(recruiting_list), start=1):
+            if entry.openalex_id == bare:
+                return self._person(entry, rank, filters)
+        return None
+
     @staticmethod
-    def person(
-        entry: RecruitingListEntry, filters: SearchFilters | None = None
-    ) -> dict:
+    def _person(entry: RecruitingListEntry, rank: int, filters: SearchFilters) -> dict:
         """One person as the API returns them; ``filters`` pick the
         institution, country and sector shown (``shown_position``)."""
         return {
-            "rank": entry.rank,
+            "rank": rank,
             "openalex_id": entry.openalex_id,
             "name": entry.name,
             **_position(entry, filters),
@@ -980,16 +1169,14 @@ class RecruitingListService:
         writer.writerow(CSV_HEADER)
         recruiting_list = self._list(conversation)
         entries = (
-            recruiting_list.entries.order_by("rank", "id")[:limit]
-            if recruiting_list is not None
-            else []
+            self._shown(recruiting_list)[:limit] if recruiting_list is not None else []
         )
         filters = (
             SearchFilters.from_stored(recruiting_list.filters)
             if recruiting_list is not None
             else None
         )
-        for entry in entries:
+        for rank, entry in enumerate(entries, start=1):
             position = _position(entry, filters)
             papers = []
             for index in range(KEY_PAPERS):
@@ -999,7 +1186,7 @@ class RecruitingListService:
                 [
                     _csv_cell(value)
                     for value in (
-                        entry.rank,
+                        rank,
                         entry.name,
                         position["institution"],
                         position["country"],
@@ -1025,6 +1212,13 @@ class RecruitingListService:
     @staticmethod
     def _list(conversation: AgentConversation) -> RecruitingList | None:
         return RecruitingList.objects.filter(conversation=conversation).first()
+
+    @staticmethod
+    def _shown(recruiting_list: RecruitingList) -> QuerySet[RecruitingListEntry]:
+        """The people on the list, best fit first: neither removed nor hidden."""
+        return recruiting_list.entries.filter(hidden_sequence__isnull=True).order_by(
+            "rank", "id"
+        )
 
     @staticmethod
     def _check(recruiting_list: RecruitingList | None) -> FilterCheck | None:

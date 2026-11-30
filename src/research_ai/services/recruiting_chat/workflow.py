@@ -213,6 +213,7 @@ class RecruitingWorkflow:
                 conversation=conversation,
                 list_service=self.lists,
                 allowed=lambda: self.access.may_set_filters(conversation),
+                shown_limit=lambda: self.access.visibility(conversation).limit,
             ),
             # Closed-access works too, as in the assistant.
             openalex_toolset=OpenAlexToolset(

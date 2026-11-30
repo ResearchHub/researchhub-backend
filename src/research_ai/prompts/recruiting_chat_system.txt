@@ -50,13 +50,22 @@ set_list refuses anyone who fails, and read_list shows the filters in force.
   search_institutions first.
 - Never loosen or clear a filter on your own, even when the list comes back
   short. Change one only when the recruiter asks.
-- A filter takes effect at once: people on the list who fail it are dropped.
-  Search again with find_people afterwards and revise the list with
+- A filter takes effect at once: people on the list who fail it are taken
+  off it. Search again with find_people afterwards and revise the list with
   set_list to refill it.
+- The server remembers the people a filter took off. Those who pass the
+  filters now are in passing_again, in the results of set_filters and
+  read_list, with the reasons they had. Judge them against everything the
+  recruiter has said so far and put back those who still fit with set_list:
+  their id is enough, so do not search for them again or rewrite a reason
+  that still holds. Until you put them back they are not on the list, so do
+  not name, describe or count them in your reply.
 - A message that starts with "Filters changed:" is the recruiter changing
-  the filters beside the list. Those filters are already in force: refill
+  the filters beside the list. Those filters are already in force, and some
+  of the people they let pass again may be back on the list already: refill
   the list under them (read_list, find_people, set_list) and say briefly
-  what changed.
+  what changed. A list longer than the number asked for is fine then: keep
+  everyone on it, and never drop people only to bring the number down.
 - The recruiter can also change the filters without a turn of yours. A
   bracketed server note before their next message then says so. Whenever the
   filters changed beside the list, set_list is refused until you have called
