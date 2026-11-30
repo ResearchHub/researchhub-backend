@@ -1,35 +1,28 @@
 """Tools that read and fill a GRANT note's Details form (``GrantSettings``).
 
-Nothing here publishes: the live ``Grant`` is created when the user publishes.
+The reads and writes themselves are ``note.services.grant_details_service``'s;
+these tools add access checks. Nothing here publishes: the live ``Grant`` is
+created when the user publishes.
 """
 
 import logging
 from collections.abc import Callable
 
-from note.models import GrantSettings, Note
-from note.serializers.note_serializer import GrantSettingsSerializer
-from note.services.note_draft_service import DraftDetailsError, update_grant_settings
-from purchase.models import Grant
-from purchase.related_models.constants.currency import USD
+from note.models import Note
+from note.services.grant_details_service import (
+    MAX_DESCRIPTION_CHARS,
+    VISIBILITY_CHOICES,
+    DraftDetailsError,
+    read_grant_details,
+    update_grant_details,
+)
 from research_ai.services.agent import Tool, Toolset
-from research_ai.services.note_tools import notify_note_updated
 from researchhub_document.related_models.constants.document_type import GRANT
 
 logger = logging.getLogger(__name__)
 
 READ_RFP_DETAILS = "read_rfp_details"
 UPDATE_RFP_DETAILS = "update_rfp_details"
-_MAX_DESCRIPTION_CHARS = 4000
-_VISIBILITY_CHOICES = tuple(value for value, _ in Grant.APPLICATION_VISIBILITY_CHOICES)
-# Tool argument -> the field the note API's serializer validates it as.
-_DETAIL_FIELDS = {
-    "amount": "amount",
-    "organization": "organization",
-    "description": "description",
-    "contact_user_ids": "contact_ids",
-    "application_visibility": "application_visibility",
-}
-_DETAIL_ARGS = {field: arg for arg, field in _DETAIL_FIELDS.items()}
 _NOTE_ID_SCHEMA = {
     "type": "integer",
     "description": "Id of the RFP (GRANT) note.",
@@ -102,7 +95,7 @@ class RFPDetailsToolset:
                         },
                         "description": {
                             "type": ["string", "null"],
-                            "maxLength": _MAX_DESCRIPTION_CHARS,
+                            "maxLength": MAX_DESCRIPTION_CHARS,
                             "description": (
                                 "Short summary of what the RFP funds, a few "
                                 "sentences; the full call belongs in the note "
@@ -123,7 +116,7 @@ class RFPDetailsToolset:
                         },
                         "application_visibility": {
                             "type": ["string", "null"],
-                            "enum": [*_VISIBILITY_CHOICES, None],
+                            "enum": [*VISIBILITY_CHOICES, None],
                             "description": (
                                 "PRIVATE: applicants' proposals must be "
                                 "private. PUBLIC: they must be public. "
@@ -148,7 +141,7 @@ class RFPDetailsToolset:
             note, error = self._rfp_note(note_id)
             if error is not None:
                 return error
-            return self._details(note)
+            return read_grant_details(note, self._user)
         except Exception:  # noqa: BLE001 - tool failures are model-readable
             logger.exception("RFP details read failed for note %s", note_id)
             return {"error": "RFP details are temporarily unavailable"}
@@ -162,23 +155,11 @@ class RFPDetailsToolset:
             note, error = self._editable_rfp_note(note_id)
             if error is not None:
                 return error
-            payload, error = _details_payload(args)
-            if error is not None:
-                return error
-            serializer = GrantSettingsSerializer(data=payload, partial=True)
-            if not serializer.is_valid():
-                return {"error": _validation_message(serializer.errors)}
-            values = serializer.validated_data
-            # The draft form stores any amount; publishing needs a positive one.
-            if "amount" in values and values["amount"] <= 0:
-                return {"error": "amount must be greater than 0"}
-
             try:
-                update_grant_settings(note=note, values=values)
+                details = update_grant_details(note, self._user, args)
             except DraftDetailsError as exc:
                 return {"error": str(exc)}
-            notify_note_updated(note)
-            return {**self._details(note), "saved": True}
+            return {**details, "saved": True}
         except Exception:  # noqa: BLE001 - tool failures are model-readable
             logger.exception("RFP details write failed for note %s", note_id)
             return {"error": "updating RFP details is temporarily unavailable"}
@@ -211,118 +192,3 @@ class RFPDetailsToolset:
         ):
             return None, {"error": f"no edit permission on note {note.id}"}
         return note, None
-
-    def _details(self, note: Note) -> dict:
-        """The RFP's terms, plus the id that names the user as a contact."""
-        post = getattr(note, "post", None)
-        if post is not None:
-            # Publishing does not sync the draft form, so it is stale from here on.
-            settings = post.unified_document.grants.first()
-        else:
-            settings = getattr(note, "grant_settings", None)
-        # An unsaved row stands in for terms nobody has filled in.
-        settings = settings or GrantSettings()
-        contacts = settings.contacts.all() if settings.pk else []
-        details = {
-            "note_id": note.id,
-            "published": post is not None,
-            "amount": None if settings.amount is None else str(settings.amount),
-            "currency": settings.currency or USD,
-            "organization": settings.organization or "",
-            "description": settings.description[:_MAX_DESCRIPTION_CHARS],
-            "application_visibility": settings.application_visibility or None,
-            "contacts": [_user_ref(contact) for contact in contacts],
-            "current_user": _user_ref(self._user),
-        }
-        if len(settings.description) > _MAX_DESCRIPTION_CHARS:
-            details["description_is_truncated"] = True
-        return details
-
-
-def _user_ref(user) -> dict:
-    name = f"{user.first_name or ''} {user.last_name or ''}".strip()
-    return {"user_id": user.id, "name": name}
-
-
-def _details_payload(args: dict) -> tuple[dict | None, dict | None]:
-    """The note API payload for the Details fields ``args`` supplies.
-
-    Null means "not supplied": models pad optional arguments with nulls.
-    """
-    payload = {
-        field: args[arg]
-        for arg, field in _DETAIL_FIELDS.items()
-        if args.get(arg) is not None
-    }
-    if not payload:
-        return None, {
-            "error": (
-                "pass at least one Details field to update: "
-                + ", ".join(_DETAIL_FIELDS)
-            )
-        }
-
-    if "amount" in payload:
-        payload["currency"] = USD
-
-    description = payload.get("description")
-    if isinstance(description, str) and len(description) > _MAX_DESCRIPTION_CHARS:
-        return None, {
-            "error": (
-                f"description must be at most {_MAX_DESCRIPTION_CHARS} "
-                "characters; put the full call in the note body"
-            )
-        }
-
-    if "application_visibility" in payload:
-        visibility = payload["application_visibility"]
-        if isinstance(visibility, str):
-            visibility = visibility.strip().upper()
-        # The field itself accepts a blank, which would unset the choice.
-        if visibility not in _VISIBILITY_CHOICES:
-            return None, {
-                "error": (
-                    "application_visibility must be one of "
-                    + ", ".join(_VISIBILITY_CHOICES)
-                )
-            }
-        payload["application_visibility"] = visibility
-
-    if "contact_ids" in payload:
-        contact_ids, error = _parse_user_ids(payload["contact_ids"])
-        if error is not None:
-            return None, error
-        payload["contact_ids"] = contact_ids
-    return payload, None
-
-
-def _parse_user_ids(raw_ids) -> tuple[list[int] | None, dict | None]:
-    """Whole-number user ids in the order given, without repeats.
-
-    A pk lookup would coerce 1.9 to 1, so only integers and digit strings pass.
-    """
-    error = {"error": "contact_user_ids must be a list of ResearchHub user ids"}
-    if not isinstance(raw_ids, list):
-        return None, error
-    user_ids = []
-    for raw_id in raw_ids:
-        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-            user_ids.append(raw_id)
-        elif (
-            isinstance(raw_id, str)
-            and raw_id.strip().isascii()
-            and raw_id.strip().isdigit()
-        ):
-            user_ids.append(int(raw_id.strip()))
-        else:
-            return None, error
-    return list(dict.fromkeys(user_ids)), None
-
-
-def _validation_message(errors: dict) -> str:
-    """Serializer errors as one line, named by tool argument."""
-    return "; ".join(
-        f"{_DETAIL_ARGS.get(field, field)}: "
-        + " ".join(str(message) for message in messages)
-        for field, messages in errors.items()
-    )

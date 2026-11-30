@@ -3,11 +3,11 @@ from decimal import Decimal
 from django.test import TestCase
 
 from note.models import GrantSettings
-from note.services.note_draft_service import (
+from note.services.grant_details_service import (
     NOT_RFP_NOTE,
     NOTE_PUBLISHED,
     DraftDetailsError,
-    update_grant_settings,
+    update_grant_details,
 )
 from note.tests.helpers import create_note
 from purchase.models import Grant
@@ -19,7 +19,7 @@ from researchhub_document.related_models.constants.document_type import (
 from user.tests.helpers import create_random_authenticated_user
 
 
-class UpdateGrantSettingsTests(TestCase):
+class UpdateGrantDetailsTests(TestCase):
     def setUp(self):
         self.user = create_random_authenticated_user("draft_details_user")
         self.note, _ = create_note(self.user, organization=None)
@@ -28,33 +28,25 @@ class UpdateGrantSettingsTests(TestCase):
 
     def test_writes_the_supplied_fields_and_keeps_the_rest(self):
         # Arrange
-        update_grant_settings(
-            note=self.note,
-            values={"amount": Decimal(50000), "contacts": [self.user]},
+        update_grant_details(
+            self.note,
+            self.user,
+            {"amount": 50000, "contact_user_ids": [self.user.id]},
         )
 
         # Act
-        settings = update_grant_settings(
-            note=self.note, values={"organization": "Research Foundation"}
+        details = update_grant_details(
+            self.note, self.user, {"organization": "Research Foundation"}
         )
 
         # Assert
-        settings.refresh_from_db()
+        settings = GrantSettings.objects.get(note=self.note)
         self.assertEqual(settings.amount, Decimal("50000.00"))
         self.assertEqual(settings.organization, "Research Foundation")
         self.assertEqual(list(settings.contacts.all()), [self.user])
-        self.assertEqual(self.note.grant_settings, settings)
         self.assertEqual(settings.funding_mechanism, Grant.FUNDING)
-
-    def test_leaves_the_caller_values_intact(self):
-        # Arrange
-        values = {"amount": Decimal(50000), "contacts": [self.user]}
-
-        # Act
-        update_grant_settings(note=self.note, values=values)
-
-        # Assert
-        self.assertEqual(values, {"amount": Decimal(50000), "contacts": [self.user]})
+        self.assertEqual(details["amount"], "50000.00")
+        self.assertEqual(details["organization"], "Research Foundation")
 
     def test_refuses_a_note_that_is_not_an_rfp(self):
         # Arrange
@@ -63,7 +55,7 @@ class UpdateGrantSettingsTests(TestCase):
 
         # Act
         with self.assertRaises(DraftDetailsError) as raised:
-            update_grant_settings(note=self.note, values={"organization": "Org"})
+            update_grant_details(self.note, self.user, {"organization": "Org"})
 
         # Assert
         self.assertEqual(str(raised.exception), NOT_RFP_NOTE)
@@ -77,7 +69,7 @@ class UpdateGrantSettingsTests(TestCase):
 
         # Act
         with self.assertRaises(DraftDetailsError) as raised:
-            update_grant_settings(note=self.note, values={"organization": "Org"})
+            update_grant_details(self.note, self.user, {"organization": "Org"})
 
         # Assert
         self.assertEqual(str(raised.exception), NOTE_PUBLISHED)
@@ -92,7 +84,7 @@ class UpdateGrantSettingsTests(TestCase):
 
         # Act
         with self.assertRaises(DraftDetailsError) as raised:
-            update_grant_settings(note=self.note, values={"organization": "Org"})
+            update_grant_details(self.note, self.user, {"organization": "Org"})
 
         # Assert
         self.assertEqual(str(raised.exception), NOTE_PUBLISHED)
