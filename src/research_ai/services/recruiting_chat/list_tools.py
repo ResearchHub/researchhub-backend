@@ -76,6 +76,8 @@ class RecruitingListToolset:
         self._conversation = conversation
         self._lists = RecruitingListService() if list_service is None else list_service
         self._shown_limit = shown_limit
+        # The version last read; a toolset lives for one turn.
+        self._read_version: int | None = None
 
     def build_tools(self) -> list[Tool]:
         return [
@@ -93,7 +95,9 @@ class RecruitingListToolset:
                     "find_people's records. People the user removed stay "
                     "removed. Aim for about "
                     f"{DEFAULT_LIST_PEOPLE} people unless the user asks "
-                    f"otherwise; at most {MAX_LIST_PEOPLE}. Returns the new "
+                    f"otherwise; at most {MAX_LIST_PEOPLE}. Refused until you "
+                    "call read_list if the recruiter has changed the filters "
+                    "since you last revised the list. Returns the new "
                     "order and notes on anyone left off."
                 ),
                 input_schema=_SET_LIST_SCHEMA,
@@ -133,7 +137,11 @@ class RecruitingListToolset:
     def _set_list(self, args: dict) -> dict:
         try:
             return self._shown(
-                self._lists.set_list(self._conversation, (args or {}).get("people"))
+                self._lists.set_list(
+                    self._conversation,
+                    (args or {}).get("people"),
+                    read_version=self._read_version,
+                )
             )
         except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception("set_list failed (conversation=%s)", self._conversation.id)
@@ -141,7 +149,9 @@ class RecruitingListToolset:
 
     def _read_list(self, args: dict) -> dict:
         try:
-            return self._shown(self._lists.read(self._conversation))
+            result = self._lists.read(self._conversation)
+            self._read_version = result["version"]
+            return self._shown(result)
         except Exception:  # noqa: BLE001  # handlers report, never raise
             logger.exception(
                 "read_list failed (conversation=%s)", self._conversation.id

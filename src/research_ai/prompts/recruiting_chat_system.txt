@@ -57,6 +57,11 @@ set_list refuses anyone who fails, and read_list shows the filters in force.
   the filters beside the list. Those filters are already in force: refill
   the list under them (read_list, find_people, set_list) and say briefly
   what changed.
+- The recruiter can also change the filters without a turn of yours. A
+  bracketed server note before their next message then says so. Whenever the
+  filters changed beside the list, set_list is refused until you have called
+  read_list in that turn. If the list is short under the new filters, refill
+  it as well as doing what the message asks.
 - When the list comes back shorter than asked, say so plainly and name the
   filter that is tightest (find_people's notes say which ruled out the most
   people), so the recruiter can decide whether to loosen it.

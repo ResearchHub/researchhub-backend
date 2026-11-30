@@ -17,7 +17,9 @@ recruiter through ``update_filters``. A recruiter's change drops whoever now
 fails, writes a ``Filters changed: ...`` line into the chat as the
 recruiter's own message, and makes that line the trigger of one ordinary
 turn that refills the list; when the daily budget is spent, the line is
-written without a turn.
+written without a turn. The model reads only its own turns, so it is told of
+such a change by a notice on the recruiter's next message
+(``RecruitingWorkflow.turn_notice``).
 
 Free accounts are limited by ``access_service``: every route here that sends
 list data to the browser cuts it to what the owner may see (``visibility``),
