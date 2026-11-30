@@ -32,7 +32,8 @@ _SET_LIST_SCHEMA = {
             "maxItems": MAX_LIST_PEOPLE,
             "description": (
                 "The whole list, best fit first. Anyone on the list now but "
-                "missing here is dropped."
+                "missing here is dropped; people in passing_again missing here "
+                "just stay off it."
             ),
             "items": {
                 "type": "object",
@@ -47,8 +48,9 @@ _SET_LIST_SCHEMA = {
                         "description": (
                             "One line on why they fit the brief, at most "
                             f"{MAX_REASON_CHARS} characters. Required for a "
-                            "person not yet on the list; leave it out to keep "
-                            "the reason a listed person already has."
+                            "new person; leave it out to keep the reason a "
+                            "person on the list or in passing_again already "
+                            "has."
                         ),
                     },
                 },
@@ -58,6 +60,20 @@ _SET_LIST_SCHEMA = {
     },
     "required": ["people"],
 }
+
+
+def free_account_note(limit: int) -> str:
+    """What the agent must keep from a recruiter who sees the top ``limit``."""
+    shown = (
+        "The recruiter's free account shows only the people ranked 1 "
+        f"to {limit} on this list. Never name, describe or count anyone "
+        "ranked below that, and never say how many people are on the "
+        "list."
+        if limit
+        else "The recruiter's free account shows nobody on this list. "
+        "Never name, describe or count anyone on it."
+    )
+    return f"{shown} The same goes for anyone in passing_again."
 
 
 class RecruitingListToolset:
@@ -90,7 +106,8 @@ class RecruitingListToolset:
                     "people by sending the list as it should be, and give a "
                     "reason only for people new to the list or whose reason "
                     "changes. Only people find_people returned in this chat "
-                    "(in any turn) or already on the list can be listed; "
+                    "(in any turn), already on the list, or in passing_again "
+                    "can be listed; "
                     "name, institution, metrics and papers are filled in from "
                     "find_people's records. People the user removed stay "
                     "removed. Aim for about "
@@ -110,8 +127,11 @@ class RecruitingListToolset:
                     "OpenAlex id, name, institution, country, reason, metrics, "
                     "key paper titles, and email with its lookup status "
                     "(none, searching, found, not_found), plus the people the "
-                    "user removed "
-                    "by hand, who cannot be listed again. Read it before "
+                    "user removed by hand, who cannot be listed again, and "
+                    "passing_again: people a filter change took off the list "
+                    "who pass the filters now, with the reasons they had; "
+                    "set_list puts them back by id, no reason needed. Read it "
+                    "before "
                     "revising the list in a new turn; the user may have "
                     "removed people since."
                 ),
@@ -123,15 +143,7 @@ class RecruitingListToolset:
     def _shown(self, result: dict) -> dict:
         limit = self._shown_limit() if self._shown_limit is not None else None
         if limit is not None and "error" not in result:
-            result.setdefault("notes", []).append(
-                "The recruiter's free account shows only the people ranked 1 "
-                f"to {limit} on this list. Never name, describe or count anyone "
-                "ranked below that, and never say how many people are on the "
-                "list."
-                if limit
-                else "The recruiter's free account shows nobody on this list. "
-                "Never name, describe or count anyone on it."
-            )
+            result.setdefault("notes", []).append(free_account_note(limit))
         return result
 
     def _set_list(self, args: dict) -> dict:

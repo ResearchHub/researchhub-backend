@@ -21,7 +21,10 @@ from research_ai.tests.recruiting_chat.test_recruiting_chat_views import (
     CHATS_URL,
     MODEL_SETTINGS,
 )
-from research_ai.tests.recruiting_chat.test_recruiting_list_filters import located
+from research_ai.tests.recruiting_chat.test_recruiting_list_filters import (
+    listed,
+    located,
+)
 
 INSTITUTIONS_URL = "/api/research_ai/recruiting/institutions/"
 ADMISSION = "research_ai.services.notebook_chat.service.atomic_turn_admission"
@@ -83,7 +86,7 @@ class RecruitingFiltersViewTests(APITestCase):
         self.assertEqual(response.data["list"]["count"], 2)
         self.assertEqual(response.data["list"]["version"], version + 1)
         self.assertEqual(
-            list(RecruitingListEntry.objects.values_list("openalex_id", flat=True)),
+            listed(self.conversation),
             ["A1", "A3"],
         )
         message = AgentConversationMessage.objects.get(conversation=self.conversation)
