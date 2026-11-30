@@ -86,9 +86,13 @@ class NoteBlockService:
         as ``blocks`` None.
 
         Raises ``VersionRequiredError`` or ``VersionNotFoundError`` for the
-        version, and ``ValueError`` when the content can't be read or ``start``
-        is past the end.
+        version, and ``ValueError`` when the content can't be read or the
+        window is out of range.
         """
+        if start < 0:
+            raise ValueError("start_block must be at least 0")
+        if not 1 <= limit <= MAX_BLOCKS_PER_READ:
+            raise ValueError(f"max_blocks must be between 1 and {MAX_BLOCKS_PER_READ}")
         version = self._version(note, version_id, start=start)
         doc = parse_note_json(version.json) if version else None
         if doc is None:
