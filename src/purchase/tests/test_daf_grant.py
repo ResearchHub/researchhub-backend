@@ -5,11 +5,14 @@ from rest_framework.response import Response
 from rest_framework.test import APITestCase
 
 from organizations.models import NonprofitFundraiseLink, NonprofitOrg
+from purchase.endaoment import EndaomentClient
+from purchase.endaoment.service import EndaomentService
 from purchase.models import DafGrant, Fundraise
 from purchase.services.fundraise_notification_service import (
     FundraiseNotificationService,
 )
 from purchase.services.fundraise_service import FundraiseService
+from purchase.tasks import receive_completed_daf_grants
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import (
     PREREGISTRATION,
@@ -38,6 +41,16 @@ class DafGrantTests(APITestCase):
         self.moderator = create_random_authenticated_user(
             "daf_grant_moderator", moderator=True
         )
+        self.endaoment_request = self._patch(
+            EndaomentClient, "_do_request", return_value={"id": "pledge-1"}
+        )
+        self._patch(EndaomentService, "get_valid_access_token", return_value="token")
+
+    def _patch(self, target: type, attribute: str, **kwargs):
+        """Patch ``target.attribute`` for the rest of the test."""
+        patcher = patch.object(target, attribute, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
 
     def _post_grant(self) -> Response:
         """Post a $500 Fidelity grant from the donor."""
@@ -56,8 +69,8 @@ class DafGrantTests(APITestCase):
         self.client.force_authenticate(user)
         return self.client.post(f"/api/daf_grant/{grant_id}/{action}/")
 
-    def test_create_opens_grant_with_reference_code(self):
-        """Posting a gift opens a started grant with its fee and reference code."""
+    def test_create_opens_grant_and_pledges_it(self):
+        """Posting a gift opens a started grant and pledges its total at Endaoment."""
         # Arrange / Act
         response = self._post_grant()
 
@@ -66,6 +79,12 @@ class DafGrantTests(APITestCase):
         self.assertEqual(response.data["status"], DafGrant.Status.STARTED)
         self.assertEqual(response.data["fee_cents"], 4500)
         self.assertRegex(response.data["reference_code"], r"^RH-[A-Z2-9]{6}$")
+        self.assertTrue(
+            response.data["grant_purpose"].endswith(response.data["reference_code"])
+        )
+        pledge = self.endaoment_request.call_args.kwargs["json"]
+        self.assertEqual(pledge["pledgedAmountMicroDollars"], "545000000")
+        self.assertEqual(pledge["donorIdentity"]["email"], self.donor.email)
 
     def test_create_reuses_unsent_grant(self):
         """Posting the same gift again returns the donor's unsent grant."""
@@ -149,6 +168,28 @@ class DafGrantTests(APITestCase):
             f"daf:FIDELITY_CHARITABLE:{grant.reference_code}",
         )
         notify_contribution_authors.assert_called_once()
+
+    @patch.object(FundraiseNotificationService, "notify_contribution_authors")
+    def test_receive_completed_grants_receives_pledged_grant(self, _):
+        """A grant whose pledge Endaoment completed is received on the next poll."""
+        # Arrange
+        grant_id = self._post_grant().data["id"]
+        self.endaoment_request.return_value = {
+            "items": [
+                {
+                    "type": "cash_donation_pledge",
+                    "outcome": "Success",
+                    "pledgeId": "pledge-1",
+                }
+            ]
+        }
+
+        # Act
+        receive_completed_daf_grants()
+
+        # Assert
+        grant = DafGrant.objects.get(id=grant_id)
+        self.assertEqual(grant.status, DafGrant.Status.RECEIVED)
 
     def test_receive_rejects_cancelled_grant(self):
         """A cancelled grant cannot be received."""

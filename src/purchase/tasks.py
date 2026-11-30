@@ -8,6 +8,7 @@ from notification.models import Notification
 from notification.services import NotificationService
 from purchase.circle.service import CircleWalletService
 from purchase.models import Fundraise
+from purchase.services.daf_grant_service import DafGrantService
 from purchase.services.funding_credits_reminder_service import (
     FundingCreditsReminderService,
 )
@@ -194,6 +195,12 @@ def sweep_deposit_to_multisig(self, circle_wallet_id, amount, network, sweep_ref
 def cancel_user_subscriptions(user_id: int) -> None:
     """End a deleted account's subscriptions."""
     SubscriptionService().cancel_for_user(user_id)
+
+
+@app.task(queue=QUEUE_PURCHASES)
+def receive_completed_daf_grants() -> None:
+    """Receive DAF grants whose Endaoment pledges have completed."""
+    DafGrantService().receive_completed_grants()
 
 
 @app.task(queue=QUEUE_PURCHASES)

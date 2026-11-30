@@ -8,6 +8,8 @@ from purchase.related_models.constants import (
 
 
 class DafGrantSerializer(serializers.ModelSerializer):
+    grant_purpose = serializers.CharField(read_only=True)
+
     class Meta:
         model = DafGrant
         fields = [
@@ -17,6 +19,7 @@ class DafGrantSerializer(serializers.ModelSerializer):
             "fee_cents",
             "sponsor",
             "reference_code",
+            "grant_purpose",
             "status",
             "created_date",
         ]

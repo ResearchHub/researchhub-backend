@@ -259,6 +259,44 @@ class EndaomentClient:
             },
         )
 
+    def create_daf_migration_pledge(
+        self,
+        access_token: str,
+        receiving_fund_id: str,
+        amount_in_cents: int,
+        idempotency_key: str,
+        donor_identity: dict[str, str],
+    ) -> dict:
+        """
+        Pledge a grant coming to a fund from a DAF held outside Endaoment.
+
+        See: https://docs.endaoment.org/developers/api/donations/create-daf-migration-pledge
+        """
+        return self._do_request(
+            "POST",
+            "/v1/donation-pledges/daf-migration",
+            access_token,
+            json={
+                "pledgedAmountMicroDollars": str(self.cents_to_micros(amount_in_cents)),
+                "receivingFundId": receiving_fund_id,
+                "idempotencyKey": idempotency_key,
+                "donorIdentity": donor_identity,
+            },
+        )
+
+    def get_fund_activity(self, access_token: str, fund_id: str) -> list[dict]:
+        """
+        Fetch a fund's 100 most recent activities, newest first.
+
+        See: https://docs.endaoment.org/developers/api/activity/list-fund-activity
+        """
+        return self._do_request(
+            "GET",
+            f"/v1/activity/fund/{fund_id}",
+            access_token,
+            params={"count": 100, "offset": 0},
+        )["items"]
+
     @staticmethod
     def is_valid_redirect_url(url: str | None) -> bool:
         """

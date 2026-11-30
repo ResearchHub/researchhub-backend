@@ -5,8 +5,10 @@ from django.utils.crypto import get_random_string
 from rest_framework import status
 from rest_framework.exceptions import APIException, ValidationError
 
+from purchase.endaoment.service import EndaomentService
 from purchase.models import DafGrant, Fundraise, UsdFundraiseContribution
 from purchase.related_models.constants import USD_FUNDRAISE_FEE_PERCENT
+from purchase.related_models.daf_grant_model import get_receiving_fund_id
 from purchase.services.fundraise_service import FundraiseService
 from user.models import User
 from user.related_models.follow_model import Follow
@@ -23,15 +25,21 @@ class DafGrantConflict(APIException):
 class DafGrantService:
     """Records grants donors recommend from DAFs held outside Endaoment."""
 
-    def __init__(self, fundraise_service: FundraiseService | None = None) -> None:
-        """Configure the service that records received grants."""
+    def __init__(
+        self,
+        fundraise_service: FundraiseService | None = None,
+        endaoment_service: EndaomentService | None = None,
+    ) -> None:
+        """Configure the services that pledge and record grants."""
         self.fundraise_service = fundraise_service or FundraiseService()
+        self.endaoment_service = endaoment_service or EndaomentService()
 
     def start_grant(
         self, user: User, fundraise: Fundraise, amount_cents: int, sponsor: str
     ) -> DafGrant:
         """
-        Open a pending grant for the donor to quote, reusing their unsent one.
+        Open a grant for the donor to quote, reusing their unsent one, and
+        pledge it at Endaoment so the grant is received once it lands.
 
         Raises:
             ValidationError: If the fundraise cannot take the gift.
@@ -46,18 +54,34 @@ class DafGrantService:
         if not nonprofit_org or not nonprofit_org.endaoment_org_id:
             raise ValidationError("Fundraise nonprofit org is not configured")
 
-        grant, _ = DafGrant.objects.get_or_create(
+        unsent_grant = DafGrant.objects.filter(
             user=user,
             fundraise=fundraise,
             amount_cents=amount_cents,
             sponsor=sponsor,
             status=DafGrant.Status.STARTED,
-            defaults={
-                "fee_cents": amount_cents * USD_FUNDRAISE_FEE_PERCENT // 100,
-                "reference_code": f"RH-{get_random_string(6, REFERENCE_CODE_ALPHABET)}",
-            },
+        ).first()
+        if unsent_grant:
+            return unsent_grant
+
+        fee_cents = amount_cents * USD_FUNDRAISE_FEE_PERCENT // 100
+        reference_code = f"RH-{get_random_string(6, REFERENCE_CODE_ALPHABET)}"
+        pledge = self.endaoment_service.pledge_daf_grant(
+            User.objects.get_foundation_account(),
+            receiving_fund_id=get_receiving_fund_id(),
+            amount_cents=amount_cents + fee_cents,
+            idempotency_key=reference_code,
+            donor=user,
         )
-        return grant
+        return DafGrant.objects.create(
+            user=user,
+            fundraise=fundraise,
+            amount_cents=amount_cents,
+            fee_cents=fee_cents,
+            sponsor=sponsor,
+            reference_code=reference_code,
+            pledge_id=pledge["id"],
+        )
 
     def confirm_grant(self, grant: DafGrant) -> DafGrant:
         """Mark that the donor recommended the grant and follow the proposal."""
@@ -96,6 +120,22 @@ class DafGrantService:
             self.fundraise_service.announce_usd_contribution(grant.contribution)
 
         return grant
+
+    def receive_completed_grants(self) -> None:
+        """Receive every open grant whose Endaoment pledge has completed."""
+        activities = self.endaoment_service.get_fund_activity(
+            User.objects.get_foundation_account(), get_receiving_fund_id()
+        )
+        completed_pledge_ids = [
+            activity["pledgeId"]
+            for activity in activities
+            if activity["type"] == "cash_donation_pledge"
+            and activity["outcome"] == "Success"
+        ]
+        for grant in DafGrant.objects.filter(
+            pledge_id__in=completed_pledge_ids, status__in=DafGrant.OPEN_STATUSES
+        ):
+            self.receive_grant(grant)
 
     def _update_status(
         self,

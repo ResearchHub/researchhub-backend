@@ -76,6 +76,14 @@ app.conf.beat_schedule = {
             "queue": QUEUE_PURCHASES,
         },
     },
+    "purchase_receive-completed-daf-grants": {
+        "task": "purchase.tasks.receive_completed_daf_grants",
+        "schedule": crontab(minute=25),  # Hourly
+        "options": {
+            "priority": 3,
+            "queue": QUEUE_PURCHASES,
+        },
+    },
     "purchase_stop-unwanted-renewals": {
         "task": "purchase.tasks.stop_unwanted_renewals",
         "schedule": crontab(minute=10),  # Hourly, to act before a renewal

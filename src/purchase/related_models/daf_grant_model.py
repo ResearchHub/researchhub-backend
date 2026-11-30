@@ -1,6 +1,12 @@
+from django.conf import settings
 from django.db import models
 
 from utils.models import DefaultModel
+
+
+def get_receiving_fund_id() -> str:
+    """Return the ID of the ResearchHub Charitable Fund that receives DAF grants."""
+    return settings.ENDAOMENT_RH_FUND_IDS[settings.BASE_MAINNET_CHAIN_ID]
 
 
 class DafGrant(DefaultModel):
@@ -8,8 +14,8 @@ class DafGrant(DefaultModel):
     A grant a donor recommends from a DAF held outside Endaoment.
 
     The donor's sponsor pays Endaoment, which credits the ResearchHub
-    Charitable Fund. The grant stays pending until staff see the money land
-    and mark it received, which records the ``contribution``.
+    Charitable Fund and completes the grant's Endaoment pledge. The grant
+    stays pending until then, and receiving it records the ``contribution``.
     """
 
     class Sponsor(models.TextChoices):
@@ -53,6 +59,10 @@ class DafGrant(DefaultModel):
         default=Status.STARTED,
         max_length=16,
     )
+    pledge_id = models.CharField(
+        max_length=64,
+        db_comment="Endaoment DAF migration pledge completed when the grant lands",
+    )
     contribution = models.OneToOneField(
         "purchase.UsdFundraiseContribution",
         on_delete=models.PROTECT,
@@ -64,3 +74,11 @@ class DafGrant(DefaultModel):
 
     class Meta:
         ordering = ["-created_date"]
+
+    @property
+    def grant_purpose(self) -> str:
+        """The purpose line Endaoment needs to route the grant to our fund."""
+        return (
+            "For further credit to ResearchHub Charitable Fund "
+            f"(ID: {get_receiving_fund_id()}) {self.reference_code}"
+        )
