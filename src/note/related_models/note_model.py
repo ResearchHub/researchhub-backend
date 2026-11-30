@@ -200,10 +200,12 @@ class NoteContent(models.Model):
     CREATED_VIA_EDITOR = "editor"
     CREATED_VIA_AGENT = "agent"
     CREATED_VIA_SYSTEM = "system"
+    CREATED_VIA_MCP = "mcp"
     CREATED_VIA_CHOICES = [
         (CREATED_VIA_EDITOR, CREATED_VIA_EDITOR),
         (CREATED_VIA_AGENT, CREATED_VIA_AGENT),
         (CREATED_VIA_SYSTEM, CREATED_VIA_SYSTEM),
+        (CREATED_VIA_MCP, CREATED_VIA_MCP),
     ]
 
     created_date = models.DateTimeField(auto_now_add=True)
