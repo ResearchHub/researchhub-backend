@@ -4,9 +4,13 @@ from django.contrib.contenttypes.models import ContentType
 from django.test import override_settings
 from django.utils import timezone
 from oauth2_provider.models import get_access_token_model, get_application_model
-from rest_framework.test import APITestCase
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.test import APIRequestFactory, APITestCase
+from rest_framework.views import APIView
 
 from feed.models import FeedEntry
+from oauth.authentication import DelegatedTokenAuthentication
 from oauth.models import DelegatedAccessToken
 from purchase.models import Grant, RscExchangeRate
 from purchase.related_models.grant_application_model import GrantApplication
@@ -26,6 +30,18 @@ Application = get_application_model()
 
 API_RESOURCE = "https://api.example.com"
 MCP_RESOURCE = "https://mcp.example.com/v1/mcp"
+
+
+class UnscopedView(APIView):
+    authentication_classes = [DelegatedTokenAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response()
+
+
+class ReadAndDraftView(UnscopedView):
+    authentication_classes = [DelegatedTokenAuthentication.with_scopes("read", "draft")]
 
 
 @override_settings(
@@ -62,27 +78,33 @@ class DelegatedTokenAuthenticationTests(APITestCase):
         user=None,
         application=None,
         expires_in=timedelta(hours=1),
+        scope="read",
     ):
         return AccessToken.objects.create(
             user=user or self.user,
             application=application or self.application,
             token=token,
             expires=timezone.now() + expires_in,
-            scope="read",
+            scope=scope,
             resource=resource,
         )
 
-    def _create_api_token(self, token, user=None, expires_in=timedelta(minutes=5)):
+    def _create_api_token(
+        self, token, user=None, expires_in=timedelta(minutes=5), scope="read"
+    ):
         """
         Creates an API token as the token exchange does, with its MCP token.
         """
-        mcp_token = self._create_token(f"mcp-{token}", [MCP_RESOURCE], user=user)
+        mcp_token = self._create_token(
+            f"mcp-{token}", [MCP_RESOURCE], user=user, scope=scope
+        )
         api_token = self._create_token(
             token,
             [API_RESOURCE],
             user=user,
             application=self.mcp_client,
             expires_in=expires_in,
+            scope=scope,
         )
         DelegatedAccessToken.objects.create(
             access_token=api_token, source_token=mcp_token
@@ -139,6 +161,42 @@ class DelegatedTokenAuthenticationTests(APITestCase):
 
         # Assert
         self.assertEqual(response.status_code, 401)
+
+    def test_reading_requires_the_read_scope(self):
+        # Arrange
+        self._create_api_token("draft-api-token", scope="draft")
+
+        for url in (self.url, self.user_activity_url):
+            with self.subTest(url=url):
+                # Act
+                response = self._get("draft-api-token", url=url)
+
+                # Assert
+                self.assertEqual(response.status_code, 403)
+
+    def test_views_that_name_no_scopes_reject_api_tokens(self):
+        # Act
+        response = self._get_view(UnscopedView, "api-token")
+
+        # Assert
+        self.assertEqual(response.status_code, 403)
+
+    def test_api_token_needs_every_scope_the_view_names(self):
+        # Arrange
+        self._create_api_token("read-draft-api-token", scope="read draft")
+
+        # Act
+        read_only = self._get_view(ReadAndDraftView, "api-token")
+        read_and_draft = self._get_view(ReadAndDraftView, "read-draft-api-token")
+
+        # Assert
+        self.assertEqual(read_only.status_code, 403)
+        self.assertEqual(read_and_draft.status_code, 200)
+
+    @staticmethod
+    def _get_view(view, token):
+        request = APIRequestFactory().get("/", HTTP_AUTHORIZATION=f"Bearer {token}")
+        return view.as_view()(request)
 
     def test_api_token_ignores_the_moderator_user_id(self):
         # Act
