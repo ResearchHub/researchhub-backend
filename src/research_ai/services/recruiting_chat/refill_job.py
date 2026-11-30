@@ -199,10 +199,12 @@ class RecruitingRefillJobService:
             found = self._search(run)
         with _timed(run, "pick"):
             material = self._pick(run, found)
+        # Decided now: whom the recruiter removes by hand later fitted too.
+        short = len(material.listed) + run.added < material.wanted
         with _timed(run, "reasons"):
             self._write_reasons(run, material)
         tightest = tightest_rules(run.shortfall, run.check) if run.check else None
-        if not self._refills.finish(run.job.id, tightest=tightest):
+        if not self._refills.finish(run.job.id, short=short, tightest=tightest):
             raise RefillJobOverError
 
     # -- searching ---------------------------------------------------------------

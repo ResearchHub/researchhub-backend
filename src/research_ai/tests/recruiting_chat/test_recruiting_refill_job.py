@@ -866,7 +866,9 @@ class StaleTests(GermanyTestCase):
                     lists.place(self.job_row, material, [Pick("A5", 0)]),
                     lists.write_reasons(self.job_row, {"A2": "Fits."}),
                 ]
-                finished = self.service.refills.finish(self.job_row.id, tightest=None)
+                finished = self.service.refills.finish(
+                    self.job_row.id, short=False, tightest=None
+                )
 
                 # Assert
                 self.assertEqual(results, [None] * 4)
@@ -1014,6 +1016,40 @@ class ClosingTests(GermanyTestCase):
 
         # Assert
         self.assertEqual(self.lines(), ["Fewer people fit than you asked for."])
+
+    def test_a_hand_removal_mid_pick_does_not_make_the_list_short(self):
+        # Arrange: enough people fit; the recruiter removes one meanwhile.
+        def remove():
+            self.lists.remove_person(self.conversation, "A4")
+
+        # Act
+        self.run_job(
+            (5, "DE"),
+            (6, "DE"),
+            (7, "US"),
+            model=FakeModel("A5", "A6", on_pick=remove),
+        )
+
+        # Assert
+        self.assertEqual(len(self.listed()), 3)
+        self.assertEqual(self.lines(), [UPDATED_LINE])
+
+    def test_a_hand_removal_before_the_reasons_does_not_make_it_short(self):
+        # Arrange: enough people were put on the list.
+        def remove():
+            self.lists.remove_person(self.conversation, "A6")
+
+        # Act
+        self.run_job(
+            (5, "DE"),
+            (6, "DE"),
+            (7, "US"),
+            model=FakeModel("A5", "A6", on_reasons=remove),
+        )
+
+        # Assert
+        self.assertEqual(len(self.listed()), 3)
+        self.assertEqual(self.lines(), [UPDATED_LINE])
 
     def test_the_line_is_an_ordinary_message_with_no_execution(self):
         # Act

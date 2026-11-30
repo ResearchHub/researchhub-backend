@@ -275,14 +275,14 @@ class RecruitingRefillService:
         if job is not None and job.status == _Status.RUNNING:
             self._end(recruiting_list, job, _Status.CANCELLED)
 
-    def finish(self, job_id: int, *, tightest: str | None) -> bool:
+    def finish(self, job_id: int, *, short: bool, tightest: str | None) -> bool:
         """End a job that is done, with its closing line in the chat; whether
-        it was still at work. Nobody's reason is waited for any longer."""
+        it was still at work. Nobody's reason is waited for any longer.
+        ``short`` says fewer people fit than are wanted."""
         with transaction.atomic():
             conversation, recruiting_list, job = self._locked_job(job_id)
             if not refill_state.is_at_work(recruiting_list, job):
                 return False
-            short = not self.lists.has_enough(recruiting_list)
             recruiting_list.refill_owed_attempt = None
             fields = self.lists.mark_refilled(recruiting_list)
             self._end(
