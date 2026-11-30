@@ -110,11 +110,9 @@ class FundOrderingFilter(OrderingFilter):
         elif ordering == "best":
             return self._apply_best_sorting(queryset, model_config)
         elif ordering == "upvotes":
-            return self._apply_upvotes_sorting(queryset)
+            return self._apply_upvotes_sorting(queryset, model_config)
         elif ordering == "most_applicants":
-            return self._apply_most_applicants_sorting(
-                queryset, model_config["model_class"]
-            )
+            return self._apply_most_applicants_sorting(queryset, model_config)
         elif ordering == "amount_raised":
             return self._apply_amount_raised_sorting(queryset, model_config)
         else:
@@ -222,26 +220,41 @@ class FundOrderingFilter(OrderingFilter):
         """Rank proposals with ProposalRankingService (see its module docstring)."""
         return ProposalRankingService().order_posts(queryset)
 
-    def _apply_upvotes_sorting(self, queryset: QuerySet) -> QuerySet:
+    def _apply_upvotes_sorting(
+        self,
+        queryset: QuerySet,
+        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+    ) -> QuerySet:
         """Use document_filter upvotes if available, otherwise fallback to post score"""
-        return queryset.annotate(
+        queryset = queryset.annotate(
             upvotes=Coalesce(
                 F("unified_document__document_filter__upvoted_all"), F("score"), 0
             )
-        ).order_by("-upvotes", "-created_date")
+        )
+        if model_config["model_class"] == Grant:
+            return self._annotate_open_first(queryset, model_config).order_by(
+                "sort_option", "-upvotes", "-created_date"
+            )
+        return queryset.order_by("-upvotes", "-created_date")
 
     def _apply_most_applicants_sorting(
-        self, queryset: QuerySet, model_class: type[Grant] | type[Fundraise]
+        self,
+        queryset: QuerySet,
+        model_config: dict[str, type[Grant] | type[Fundraise] | str],
     ) -> QuerySet:
-        if model_class == Grant:
+        if model_config["model_class"] == Grant:
             application_lookup = "unified_document__grants__applications"
-            return queryset.annotate(
-                application_count=Count(
-                    application_lookup,
-                    distinct=True,
-                    filter=Q(**approved_proposal_filters(application_lookup)),
+            return (
+                self._annotate_open_first(queryset, model_config)
+                .annotate(
+                    application_count=Count(
+                        application_lookup,
+                        distinct=True,
+                        filter=Q(**approved_proposal_filters(application_lookup)),
+                    )
                 )
-            ).order_by("-application_count", "-created_date")
+                .order_by("sort_option", "-application_count", "-created_date")
+            )
         else:
             return queryset.annotate(
                 contributor_count=Count(

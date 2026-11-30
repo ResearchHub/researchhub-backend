@@ -18,6 +18,7 @@ from purchase.related_models.usd_fundraise_contribution_model import (
     UsdFundraiseContribution,
 )
 from researchhub_document.helpers import create_post
+from researchhub_document.models import DocumentFilter
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
@@ -354,6 +355,63 @@ class GrantFeedViewTests(APITestCase):
 
         # Assert
         self.assertEqual(titles[:2], ["No Pool", "Pooled"])
+
+    def _titles_for(self, ordering):
+        response = self.client.get(
+            "/api/grant_feed/", {"ordering": ordering, "page_size": 100}
+        )
+        self.assertEqual(response.status_code, 200)
+        return [r["content_object"]["title"] for r in response.data["results"]]
+
+    def test_upvotes_ranks_open_grants_before_more_upvoted_closed_ones(self):
+        # Arrange
+        expired_post, _ = self._create_grant_post(
+            "Expired Open",
+            "1000.00",
+            end_date=datetime.now(UTC) - timedelta(days=1),
+        )
+        for post, upvotes in (
+            (self.closed_post, 100),
+            (expired_post, 50),
+            (self.completed_post, 10),
+        ):
+            post.unified_document.document_filter = DocumentFilter.objects.create(
+                upvoted_all=upvotes
+            )
+            post.unified_document.save(update_fields=["document_filter"])
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._titles_for("upvotes")
+
+        # Assert
+        self.assertEqual(
+            titles,
+            ["Open Grant", "Expired Open", "Closed Grant", "Completed Grant"],
+        )
+
+    def test_most_applicants_ranks_open_grants_before_busier_closed_ones(self):
+        # Arrange
+        applicant = create_random_authenticated_user("open_first_applicant")
+        for i in range(2):
+            proposal = create_post(
+                created_by=applicant,
+                document_type=PREREGISTRATION,
+                title=f"Proposal {i}",
+            )
+            GrantApplication.objects.create(
+                grant=self.closed_grant,
+                preregistration_post=proposal,
+                applicant=applicant,
+            )
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._titles_for("most_applicants")
+
+        # Assert
+        self.assertEqual(titles[0], "Open Grant")
+        self.assertLess(titles.index("Closed Grant"), titles.index("Completed Grant"))
 
     def test_amount_raised_adds_no_per_row_queries(self):
         # Arrange
@@ -818,7 +876,9 @@ class GrantFeedViewTests(APITestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test newest sorting (default - no ordering param)
         request = factory.get("/")
@@ -846,7 +906,9 @@ class GrantFeedViewTests(APITestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
     def test_ordering_validation_integration(self):
         """Test ordering validation through the actual grant feed API endpoint."""
@@ -1076,8 +1138,12 @@ class GrantFeedViewTests(APITestCase):
         GrantApplication.objects.create(
             grant=self.closed_grant, preregistration_post=visible, applicant=applicant
         )
+        # Unapproved proposals go on the other closed-group grant, so the
+        # comparison isn't decided by open-first.
         GrantApplication.objects.create(
-            grant=self.open_grant, preregistration_post=removed, applicant=applicant
+            grant=self.completed_grant,
+            preregistration_post=removed,
+            applicant=applicant,
         )
         GrantApplication.objects.create(
             grant=self.completed_grant,
@@ -1093,9 +1159,8 @@ class GrantFeedViewTests(APITestCase):
         # Act
         response = self.client.get("/api/grant_feed/?ordering=-most_applicants")
 
-        # Assert - closed_grant (1 visible) ranks above the unapproved-only grants
+        # Assert - closed_grant (1 visible) ranks above the unapproved-only grant
         titles = [r["content_object"]["title"] for r in response.data["results"]]
-        self.assertLess(titles.index("Closed Grant"), titles.index("Open Grant"))
         self.assertLess(titles.index("Closed Grant"), titles.index("Completed Grant"))
 
     def test_invalidate_if_grant_linked(self):
