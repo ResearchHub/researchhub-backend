@@ -172,7 +172,7 @@ class PersonValuesTests(TestCase):
         self.assertEqual(first_paper_year([2000, 2010, 2011]), 2010)
         # Nine years apart is still one career.
         self.assertEqual(first_paper_year([2001, 2010, 2011]), 2001)
-        self.assertEqual(first_paper_year([]), None)
+        self.assertIsNone(first_paper_year([]))
 
     def test_two_stray_early_years_before_a_gap_are_skipped(self):
         # Act / Assert

@@ -1,6 +1,10 @@
+from datetime import timedelta
+
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
+from purchase.related_models.subscription_model import Subscription
 from research_ai.models.agent import AgentConversation
 from utils.models import DefaultModel, SoftDeletableModel
 
@@ -173,7 +177,7 @@ class RecruiterProfile(DefaultModel):
     """The recruiter mark: the account completed recruiting onboarding.
 
     One per user, created by the onboarding screen and needed (with being
-    allowed to onboard) to use ResearchHub Recruiting. It has no other
+    allowed to onboard) to use Scientist Finder. It has no other
     effect on the account.
     """
 
@@ -196,20 +200,45 @@ class RecruiterProfile(DefaultModel):
         db_table = "research_ai_recruiter_profile"
 
 
+# How long a subscriber keeps access past a period while its renewal is still
+# being paid: Stripe charges about an hour late, and retries a failed card.
+RENEWAL_GRACE = timedelta(days=3)
+
+
 class RecruitingPassQuerySet(models.QuerySet):
     def active(self, at=None):
-        """Passes covering ``at`` (now by default)."""
+        """Passes that give access at ``at`` (now by default).
+
+        A pass covers its dates, unless its subscription ended earlier. One
+        whose subscription is due to renew also covers ``RENEWAL_GRACE`` more.
+        """
         at = at or timezone.now()
-        return self.filter(starts_at__lte=at, expires_at__gt=at)
+        not_ended = (
+            Q(subscription__isnull=True)
+            | Q(subscription__ended_at__isnull=True)
+            | Q(subscription__ended_at__gt=at)
+        )
+        renewing = Q(
+            expires_at__gt=at - RENEWAL_GRACE,
+            subscription__status__in=(
+                Subscription.Status.ACTIVE,
+                Subscription.Status.PAST_DUE,
+            ),
+            subscription__cancel_at_period_end=False,
+        )
+        return self.filter(not_ended, starts_at__lte=at).filter(
+            Q(expires_at__gt=at) | renewing
+        )
 
 
 class RecruitingPass(DefaultModel):
-    """A stretch of time a ResearchHub Recruiting pass covers.
+    """A stretch of time a Scientist Finder pass covers.
 
-    While a row covers the present the account is on the ``invited`` Research
-    AI tier (``resolve_ai_tier``); nothing is cleaned up when it lapses. A
-    purchase adds a row starting where the account's cover ends, so buying
-    again extends it; staff grant one by adding a row by hand.
+    While a row gives access (``active``) the account is on the ``invited``
+    Research AI tier (``resolve_ai_tier``); nothing is cleaned up when it
+    lapses. A subscription adds a row per paid invoice, with the dates the
+    invoice paid for; staff grant one by adding a row by hand, which starts
+    where the account's cover ends.
     """
 
     class Source(models.TextChoices):
@@ -234,6 +263,14 @@ class RecruitingPass(DefaultModel):
         blank=True,
         related_name="recruiting_pass",
         db_comment="The Stripe payment that bought it; one pass per payment.",
+    )
+    subscription = models.ForeignKey(
+        "purchase.Subscription",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="recruiting_passes",
+        db_comment="The subscription it is a period of; null when granted by hand.",
     )
 
     objects = RecruitingPassQuerySet.as_manager()

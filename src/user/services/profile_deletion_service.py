@@ -1,6 +1,7 @@
 from django.core.cache import cache
 from django.db import transaction
 
+from purchase.tasks import cancel_user_subscriptions
 from user.models import Author, User
 
 
@@ -37,6 +38,11 @@ class ProfileDeletionService:
         user.delete()
         user.is_active = False
         user.save(update_fields=["is_active"])
+        # Once committed: a rolled back deletion must not cancel anything, and
+        # a failure to queue it must not undo one (an hourly task catches it).
+        transaction.on_commit(
+            lambda: cancel_user_subscriptions.delay(user.pk), robust=True
+        )
 
     def _invalidate_author_caches(self, author_id: int) -> None:
         self.cache.delete_many(

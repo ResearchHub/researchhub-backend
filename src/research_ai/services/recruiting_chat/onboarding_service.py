@@ -1,4 +1,4 @@
-"""Recruiter onboarding: who may use ResearchHub Recruiting.
+"""Recruiter onboarding: who may use Scientist Finder.
 
 Recruiters are ordinary ResearchHub accounts. Each passes once through the
 onboarding screen (company, what they hire for, acceptance of the terms),
@@ -37,14 +37,12 @@ UNAVAILABLE = "unavailable"
 ONBOARDING_REQUIRED_CODE = "recruiting_onboarding_required"
 UNAVAILABLE_CODE = "recruiting_unavailable"
 
-ONBOARDING_REQUIRED_DETAIL = (
-    "Complete recruiter onboarding to use ResearchHub Recruiting."
-)
-UNAVAILABLE_DETAIL = "ResearchHub Recruiting is not available for this account."
+ONBOARDING_REQUIRED_DETAIL = "Complete recruiter onboarding to use Scientist Finder."
+UNAVAILABLE_DETAIL = "Scientist Finder is not available for this account."
 
 
 class RecruitingUnavailableError(PermissionError):
-    """The user may not onboard to ResearchHub Recruiting."""
+    """The user may not onboard to Scientist Finder."""
 
     code = UNAVAILABLE_CODE
 
@@ -54,7 +52,7 @@ class RecruitingUnavailableError(PermissionError):
 
 @dataclass(frozen=True)
 class RecruitingAccess:
-    """Where a user stands with ResearchHub Recruiting.
+    """Where a user stands with Scientist Finder.
 
     ``profile`` is set only when ``status`` is ``READY``.
     """

@@ -151,18 +151,7 @@ class NotebookStreamBuffer:
             return
         item["text"] += fragment
 
-        pending = self.pending.get(item_id)
-        if pending is None:
-            pending = {
-                "id": item_id,
-                "type": item_type,
-                "delta": "",
-                "at": item["at"],
-            }
-            if item_type == ITEM_TOOL_DRAFT:
-                pending["tool"] = item["tool"]
-                pending["label"] = item["label"]
-            self.pending[item_id] = pending
+        pending = self._pending_for(item_id, item_type, item)
         pending["delta"] += fragment
         self.pending_chars += len(fragment)
 
@@ -176,6 +165,22 @@ class NotebookStreamBuffer:
             or self.pending_chars >= STREAM_FLUSH_CHARS
         ):
             self.flush(now=now)
+
+    def _pending_for(self, item_id: str, item_type: str, item: dict) -> dict:
+        """The unflushed delta for ``item``, opened on its first fragment."""
+        pending = self.pending.get(item_id)
+        if pending is None:
+            pending = {
+                "id": item_id,
+                "type": item_type,
+                "delta": "",
+                "at": item["at"],
+            }
+            if item_type == ITEM_TOOL_DRAFT:
+                pending["tool"] = item["tool"]
+                pending["label"] = item["label"]
+            self.pending[item_id] = pending
+        return pending
 
     def _new_item(self, item_id: str, item_type: str, event) -> dict:
         item = {

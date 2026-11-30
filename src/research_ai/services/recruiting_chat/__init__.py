@@ -1,4 +1,4 @@
-"""ResearchHub Recruiting: a chat that builds one ranked list of researchers.
+"""Scientist Finder: a chat that builds one ranked list of researchers.
 
 ``service.RecruitingChatService`` is the chat API's entry point,
 ``workflow.RecruitingWorkflow`` the turn setup the chat engine runs it with,

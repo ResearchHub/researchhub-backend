@@ -639,7 +639,7 @@ RESEARCH_AI_GENERATOR_PROVIDER = os.environ.get(
     "RESEARCH_AI_GENERATOR_PROVIDER", "claude_platform"
 )
 
-# Who may onboard to ResearchHub Recruiting. Off (default): only the
+# Who may onboard to Scientist Finder. Off (default): only the
 # privileged Research AI tier (staff, moderators, hub editors), so the flow can
 # be exercised before launch. On: any authenticated user whose tier is not
 # blocked.

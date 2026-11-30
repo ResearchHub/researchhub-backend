@@ -57,7 +57,7 @@ class RecruitingChatViewTests(APITestCase):
         )
         onboard_recruiter(self.owner)
         onboard_recruiter(self.other)
-        # Default Research AI tier: may not onboard while Recruiting is closed.
+        # Default Research AI tier: may not onboard while Scientist Finder is closed.
         self.regular_user = user_model.objects.create_user(
             username="regular@researchhub_test.com",
             password="password",
@@ -138,7 +138,7 @@ class RecruitingChatViewTests(APITestCase):
                 self.assertTrue(body["detail"])
 
     def test_users_who_may_not_onboard_are_refused_everywhere(self):
-        # Arrange: a default-tier user while Recruiting is closed.
+        # Arrange: a default-tier user while Scientist Finder is closed.
         self.client.force_authenticate(self.owner)
         chat_id = self._create_chat_id()
 
@@ -183,7 +183,7 @@ class RecruitingChatViewTests(APITestCase):
         )
 
     def test_a_profile_alone_is_not_enough_while_recruiting_is_closed(self):
-        # Arrange: onboarded while open, then Recruiting closed again.
+        # Arrange: onboarded while open, then Scientist Finder closed again.
         self.client.force_authenticate(self.owner)
         chat_id = self._create_chat_id()
         onboard_recruiter(self.regular_user)

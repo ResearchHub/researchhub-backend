@@ -491,7 +491,7 @@ class RecruitingChatServiceTests(TestCase):
 
         # Assert
         self.assertIn("find_emails", prompt)
-        self.assertIn("comes with the ResearchHub Recruiting pass", prompt)
+        self.assertIn("comes with the Scientist Finder pass", prompt)
         self.assertIn("25 people per call", prompt)
         self.assertNotIn("not available yet", prompt)
 

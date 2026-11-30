@@ -1,4 +1,4 @@
-"""API for ResearchHub Recruiting chats.
+"""API for Scientist Finder chats.
 
 The chat routes mirror the assistant's under ``recruiting/chats/`` and reuse
 its views with the recruiting service; the list routes add reading the list,
@@ -9,7 +9,8 @@ applies to each message as for the assistant, and to each email lookup, which
 also needs an extended account (``RecruitingPassPermission``). ``access/`` and
 ``onboarding/`` report and complete the one-time recruiter onboarding; both
 report the account's ``plan``.
-``pass/checkout/`` starts buying a ResearchHub Recruiting pass.
+``pass/checkout/`` starts subscribing to the Scientist Finder pass, and
+``pass/portal/`` opens the billing page where it is managed and cancelled.
 ``chats/<id>/filters/`` replaces a search's filters (extended accounts only;
 the agent may set them for anyone), and ``institutions/?q=`` finds
 institutions for the institution filters.
@@ -49,9 +50,14 @@ from research_ai.services.recruiting_chat.onboarding_service import (
     RecruitingUnavailableError,
 )
 from research_ai.services.recruiting_chat.pass_service import (
+    ALREADY_SUBSCRIBED_DETAIL,
     CHECKOUT_FAILED_DETAIL,
+    NO_BILLING_DETAIL,
     PASS_REQUIRED_CODE,
+    PORTAL_FAILED_DETAIL,
+    RecruitingAlreadySubscribedError,
     RecruitingCheckoutError,
+    RecruitingNoBillingError,
     RecruitingPassService,
 )
 from research_ai.services.recruiting_chat.service import RecruitingChatService
@@ -70,9 +76,7 @@ from research_ai.views.assistant_chat_views import (
 RECRUITING_CHAT_PERMISSIONS = [IsAuthenticated, RecruitingChatPermission]
 # The code the email lookup refuses with too, so a client handles one code.
 FILTERS_PASS_REQUIRED_CODE = PASS_REQUIRED_CODE
-FILTERS_PASS_REQUIRED_DETAIL = (
-    "Changing filters comes with the ResearchHub Recruiting pass."
-)
+FILTERS_PASS_REQUIRED_DETAIL = "Changing filters comes with the Scientist Finder pass."
 TURN_RUNNING_CODE = "turn_running"
 
 
@@ -124,7 +128,7 @@ class RecruitingOnboardingView(APIView):
 
 
 class RecruitingPassCheckoutView(APIView):
-    """Start a Stripe Checkout for one pass; the body may name ``return_path``."""
+    """Start a Stripe Checkout to subscribe; the body may name ``return_path``."""
 
     permission_classes = RECRUITING_CHAT_PERMISSIONS
     service_class = RecruitingPassService
@@ -135,12 +139,46 @@ class RecruitingPassCheckoutView(APIView):
             url = self.service_class().create_checkout(
                 request.user, data.get("return_path")
             )
+        except RecruitingAlreadySubscribedError as error:
+            return Response(
+                {"detail": ALREADY_SUBSCRIBED_DETAIL, "code": error.code},
+                status=status.HTTP_409_CONFLICT,
+            )
         except RecruitingCheckoutError as error:
             return Response(
                 {"detail": CHECKOUT_FAILED_DETAIL, "code": error.code},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
         return Response({"checkout_url": url})
+
+
+class RecruitingPassPortalView(APIView):
+    """Open Stripe's billing portal; the body may name ``return_path``.
+
+    Open to any signed-in account: someone who lost access to the tool must
+    still be able to cancel.
+    """
+
+    permission_classes = [IsAuthenticated]
+    service_class = RecruitingPassService
+
+    def post(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            url = self.service_class().create_portal(
+                request.user, data.get("return_path")
+            )
+        except RecruitingNoBillingError as error:
+            return Response(
+                {"detail": NO_BILLING_DETAIL, "code": error.code},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except RecruitingCheckoutError as error:
+            return Response(
+                {"detail": PORTAL_FAILED_DETAIL, "code": error.code},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({"portal_url": url})
 
 
 class RecruitingChatListCreateView(AssistantChatListCreateView):

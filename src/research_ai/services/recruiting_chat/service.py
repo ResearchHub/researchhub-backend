@@ -1,4 +1,4 @@
-"""ResearchHub Recruiting chats, workflow ``recruiting_chat``.
+"""Scientist Finder chats, workflow ``recruiting_chat``.
 
 A user keeps any number of recruiting chats; each is one search, an
 ``AgentConversation`` scoped to its owner and resolved by id, with one ranked
@@ -72,21 +72,27 @@ def _redact(data: dict) -> None:
     """
     for execution in data.get("executions") or []:
         if "activity" in execution:
-            kept = []
-            for item in execution["activity"]:
-                if item.get("type") == "thinking":
-                    continue
-                if item.get("type") == "tool_call":
-                    item.pop("sources", None)
-                    if item.get("tool") not in _SAFE_DETAIL_TOOLS:
-                        item.pop("detail", None)
-                kept.append(item)
-            execution["activity"] = kept
+            execution["activity"] = _redacted_activity(execution["activity"])
         stream = execution.get("stream")
         if isinstance(stream, dict) and isinstance(stream.get("items"), list):
             stream["items"] = [
                 item for item in stream["items"] if item.get("type") != "thinking"
             ]
+
+
+def _redacted_activity(activity: list[dict]) -> list[dict]:
+    """``activity`` without reasoning, and tool calls without sources or any
+    detail but the recruiter's own kind of text."""
+    kept = []
+    for item in activity:
+        if item.get("type") == "thinking":
+            continue
+        if item.get("type") == "tool_call":
+            item.pop("sources", None)
+            if item.get("tool") not in _SAFE_DETAIL_TOOLS:
+                item.pop("detail", None)
+        kept.append(item)
+    return kept
 
 
 class RecruitingChatService:
