@@ -467,7 +467,7 @@ OAUTH2_PROVIDER = {
     "OIDC_ISS_ENDPOINT": OAUTH_ISSUER,
     "SCOPES": {
         "read": "Read your own and shared ResearchHub data",
-        "draft": "Create private drafts in your ResearchHub workspace.",
+        "draft": "Create, read and edit your drafts in your ResearchHub workspace.",
     },
     "DEFAULT_SCOPES": ["read"],
     "OAUTH2_GRANT_TYPES_SUPPORTED": [
