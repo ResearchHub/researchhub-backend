@@ -265,7 +265,7 @@ class EndaomentClient:
         receiving_fund_id: str,
         amount_in_cents: int,
         idempotency_key: str,
-        donor_identity: dict[str, str],
+        donor_identity: dict,
     ) -> dict:
         """
         Pledge a grant coming to a fund from a DAF held outside Endaoment.
@@ -282,6 +282,15 @@ class EndaomentClient:
                 "idempotencyKey": idempotency_key,
                 "donorIdentity": donor_identity,
             },
+        )
+
+    def cancel_donation_pledge(self, access_token: str, pledge_id: str) -> dict:
+        """
+        Cancel a pledge Endaoment has not completed. Not in the public docs yet;
+        Endaoment confirmed it takes the fund owner's token.
+        """
+        return self._do_request(
+            "POST", f"/v1/donation-pledges/{pledge_id}/cancel", access_token
         )
 
     def get_fund_activity(self, access_token: str, fund_id: str) -> list[dict]:

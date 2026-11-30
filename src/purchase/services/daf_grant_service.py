@@ -38,8 +38,7 @@ class DafGrantService:
         self, user: User, fundraise: Fundraise, amount_cents: int, sponsor: str
     ) -> DafGrant:
         """
-        Open a grant for the donor to quote, reusing their unsent one, and
-        pledge it at Endaoment so the grant is received once it lands.
+        Open a pending grant for the donor to quote, reusing their unsent one.
 
         Raises:
             ValidationError: If the fundraise cannot take the gift.
@@ -54,40 +53,42 @@ class DafGrantService:
         if not nonprofit_org or not nonprofit_org.endaoment_org_id:
             raise ValidationError("Fundraise nonprofit org is not configured")
 
-        unsent_grant = DafGrant.objects.filter(
+        grant, _ = DafGrant.objects.get_or_create(
             user=user,
             fundraise=fundraise,
             amount_cents=amount_cents,
             sponsor=sponsor,
             status=DafGrant.Status.STARTED,
-        ).first()
-        if unsent_grant:
-            return unsent_grant
+            defaults={
+                "fee_cents": amount_cents * USD_FUNDRAISE_FEE_PERCENT // 100,
+                "reference_code": f"RH-{get_random_string(6, REFERENCE_CODE_ALPHABET)}",
+            },
+        )
+        return grant
 
-        fee_cents = amount_cents * USD_FUNDRAISE_FEE_PERCENT // 100
-        reference_code = f"RH-{get_random_string(6, REFERENCE_CODE_ALPHABET)}"
-        pledge = self.endaoment_service.pledge_daf_grant(
-            User.objects.get_foundation_account(),
-            receiving_fund_id=get_receiving_fund_id(),
-            amount_cents=amount_cents + fee_cents,
-            idempotency_key=reference_code,
-            donor=user,
-        )
-        return DafGrant.objects.create(
-            user=user,
-            fundraise=fundraise,
-            amount_cents=amount_cents,
-            fee_cents=fee_cents,
-            sponsor=sponsor,
-            reference_code=reference_code,
-            pledge_id=pledge["id"],
-        )
+    def confirm_grant(self, grant: DafGrant, donor: dict[str, str]) -> DafGrant:
+        """
+        Mark that the donor recommended the grant, pledge it at Endaoment so it
+        is received once it lands, and follow the proposal.
+        """
+        with transaction.atomic():
+            grant = self._update_status(
+                grant, (DafGrant.Status.STARTED,), DafGrant.Status.RECOMMENDED
+            )
+            grant.pledge_id = self.endaoment_service.pledge_daf_grant(
+                User.objects.get_foundation_account(),
+                receiving_fund_id=get_receiving_fund_id(),
+                amount_cents=grant.amount_cents + grant.fee_cents,
+                idempotency_key=grant.reference_code,
+                donor_identity={
+                    "firstName": donor["first_name"],
+                    "lastName": donor["last_name"],
+                    "email": grant.user.email,
+                    "address": {"line1": donor["address_line1"], "city": donor["city"]},
+                },
+            )["id"]
+            grant.save(update_fields=["pledge_id", "updated_date"])
 
-    def confirm_grant(self, grant: DafGrant) -> DafGrant:
-        """Mark that the donor recommended the grant and follow the proposal."""
-        grant = self._update_status(
-            grant, (DafGrant.Status.STARTED,), DafGrant.Status.RECOMMENDED
-        )
         document = grant.fundraise.unified_document.get_document()
         Follow.objects.get_or_create(
             user_id=grant.user_id,
@@ -97,10 +98,16 @@ class DafGrantService:
         return grant
 
     def cancel_grant(self, grant: DafGrant) -> DafGrant:
-        """Withdraw a grant the donor did not send."""
-        return self._update_status(
-            grant, DafGrant.OPEN_STATUSES, DafGrant.Status.CANCELLED
-        )
+        """Withdraw a grant the donor did not send, cancelling its pledge."""
+        with transaction.atomic():
+            grant = self._update_status(
+                grant, DafGrant.OPEN_STATUSES, DafGrant.Status.CANCELLED
+            )
+            if grant.pledge_id:
+                self.endaoment_service.cancel_pledge(
+                    User.objects.get_foundation_account(), grant.pledge_id
+                )
+        return grant
 
     def receive_grant(self, grant: DafGrant) -> DafGrant:
         """Record the contribution once Endaoment has received the grant."""

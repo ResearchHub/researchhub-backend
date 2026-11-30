@@ -8,6 +8,7 @@ from rest_framework.response import Response
 
 from purchase.models import DafGrant
 from purchase.serializers.daf_grant_serializer import (
+    DafGrantDonorSerializer,
     DafGrantSerializer,
     ModeratorDafGrantSerializer,
 )
@@ -51,7 +52,11 @@ class DafGrantViewSet(
     @action(detail=True, methods=["post"])
     def confirm(self, request: Request, pk: str | None = None) -> Response:
         """Mark that the donor recommended the grant at their sponsor."""
-        grant = self.daf_grant_service.confirm_grant(self.get_object())
+        donor = DafGrantDonorSerializer(data=request.data)
+        donor.is_valid(raise_exception=True)
+        grant = self.daf_grant_service.confirm_grant(
+            self.get_object(), donor.validated_data
+        )
         return Response(self.get_serializer(grant).data)
 
     @action(detail=True, methods=["post"])

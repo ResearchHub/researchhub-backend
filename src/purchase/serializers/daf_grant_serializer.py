@@ -32,6 +32,15 @@ class DafGrantSerializer(serializers.ModelSerializer):
         }
 
 
+class DafGrantDonorSerializer(serializers.Serializer):
+    """The donor's name on their DAF account and address, for the pledge."""
+
+    first_name = serializers.CharField(max_length=150)
+    last_name = serializers.CharField(max_length=150)
+    address_line1 = serializers.CharField(max_length=255)
+    city = serializers.CharField(max_length=150)
+
+
 class ModeratorDafGrantSerializer(DafGrantSerializer):
     donor_name = serializers.CharField(source="user.full_name", read_only=True)
     donor_email = serializers.EmailField(source="user.email", read_only=True)

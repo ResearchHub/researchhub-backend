@@ -61,7 +61,8 @@ class DafGrant(DefaultModel):
     )
     pledge_id = models.CharField(
         max_length=64,
-        db_comment="Endaoment DAF migration pledge completed when the grant lands",
+        blank=True,
+        db_comment="Endaoment pledge made on confirm, completed when the grant lands",
     )
     contribution = models.OneToOneField(
         "purchase.UsdFundraiseContribution",

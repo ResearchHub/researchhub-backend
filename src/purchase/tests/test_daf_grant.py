@@ -65,12 +65,25 @@ class DafGrantTests(APITestCase):
         )
 
     def _post_action(self, user, grant_id: int, action: str) -> Response:
-        """Post a grant action (``confirm``, ``cancel``, ``receive``) as ``user``."""
+        """Post a grant action (``cancel``, ``receive``) as ``user``."""
         self.client.force_authenticate(user)
         return self.client.post(f"/api/daf_grant/{grant_id}/{action}/")
 
-    def test_create_opens_grant_and_pledges_it(self):
-        """Posting a gift opens a started grant and pledges its total at Endaoment."""
+    def _confirm_grant(self, grant_id: int) -> Response:
+        """Confirm the grant with the donor's name and address."""
+        self.client.force_authenticate(self.donor)
+        return self.client.post(
+            f"/api/daf_grant/{grant_id}/confirm/",
+            {
+                "first_name": "Ada",
+                "last_name": "Lovelace",
+                "address_line1": "1 Main St",
+                "city": "Boston",
+            },
+        )
+
+    def test_create_opens_grant_with_reference_code(self):
+        """Posting a gift opens a started grant with its fee and purpose line."""
         # Arrange / Act
         response = self._post_grant()
 
@@ -82,9 +95,6 @@ class DafGrantTests(APITestCase):
         self.assertTrue(
             response.data["grant_purpose"].endswith(response.data["reference_code"])
         )
-        pledge = self.endaoment_request.call_args.kwargs["json"]
-        self.assertEqual(pledge["pledgedAmountMicroDollars"], "545000000")
-        self.assertEqual(pledge["donorIdentity"]["email"], self.donor.email)
 
     def test_create_reuses_unsent_grant(self):
         """Posting the same gift again returns the donor's unsent grant."""
@@ -97,16 +107,20 @@ class DafGrantTests(APITestCase):
         # Assert
         self.assertEqual(response.data["id"], first_grant_id)
 
-    def test_confirm_follows_proposal(self):
-        """Confirming a grant makes the donor follow the proposal."""
+    def test_confirm_pledges_grant_and_follows_proposal(self):
+        """Confirming pledges the grant total at Endaoment and follows the proposal."""
         # Arrange
         grant_id = self._post_grant().data["id"]
 
         # Act
-        response = self._post_action(self.donor, grant_id, "confirm")
+        response = self._confirm_grant(grant_id)
 
         # Assert
         self.assertEqual(response.data["status"], DafGrant.Status.RECOMMENDED)
+        self.assertEqual(DafGrant.objects.get(id=grant_id).pledge_id, "pledge-1")
+        pledge = self.endaoment_request.call_args.kwargs["json"]
+        self.assertEqual(pledge["pledgedAmountMicroDollars"], "545000000")
+        self.assertEqual(pledge["donorIdentity"]["address"]["city"], "Boston")
         self.assertTrue(Follow.objects.filter(user=self.donor).exists())
 
     def test_create_rejects_closed_fundraise(self):
@@ -152,7 +166,7 @@ class DafGrantTests(APITestCase):
         """Receiving a confirmed grant records its contribution and notifies."""
         # Arrange
         grant_id = self._post_grant().data["id"]
-        self._post_action(self.donor, grant_id, "confirm")
+        self._confirm_grant(grant_id)
 
         # Act
         with self.captureOnCommitCallbacks(execute=True):
@@ -174,6 +188,7 @@ class DafGrantTests(APITestCase):
         """A grant whose pledge Endaoment completed is received on the next poll."""
         # Arrange
         grant_id = self._post_grant().data["id"]
+        self._confirm_grant(grant_id)
         self.endaoment_request.return_value = {
             "items": [
                 {
@@ -192,9 +207,10 @@ class DafGrantTests(APITestCase):
         self.assertEqual(grant.status, DafGrant.Status.RECEIVED)
 
     def test_receive_rejects_cancelled_grant(self):
-        """A cancelled grant cannot be received."""
+        """A grant cancelled after its pledge cannot be received."""
         # Arrange
         grant_id = self._post_grant().data["id"]
+        self._confirm_grant(grant_id)
         self._post_action(self.donor, grant_id, "cancel")
 
         # Act

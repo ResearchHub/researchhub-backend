@@ -228,35 +228,41 @@ class EndaomentService:
         receiving_fund_id: str,
         amount_cents: int,
         idempotency_key: str,
-        donor,
+        donor_identity: dict,
     ) -> dict:
         """
         Pledge a donor's grant from a DAF outside Endaoment to a fund, so
         Endaoment can complete the pledge when the grant lands.
         """
-        access_token = self.get_valid_access_token(user)
-        if not access_token:
-            raise EndaomentAccount.DoesNotExist("User has no Endaoment connection")
-
         return self.client.create_daf_migration_pledge(
-            access_token=access_token,
+            access_token=self._require_access_token(user),
             receiving_fund_id=receiving_fund_id,
             amount_in_cents=amount_cents,
             idempotency_key=idempotency_key,
-            donor_identity={
-                "firstName": donor.first_name,
-                "lastName": donor.last_name,
-                "email": donor.email,
-            },
+            donor_identity=donor_identity,
+        )
+
+    def cancel_pledge(self, user, pledge_id: str) -> dict:
+        """Cancel a pledge whose grant will not arrive."""
+        return self.client.cancel_donation_pledge(
+            self._require_access_token(user), pledge_id
         )
 
     def get_fund_activity(self, user, fund_id: str) -> list[dict]:
         """Get a fund's most recent activities, read as ``user``."""
+        return self.client.get_fund_activity(self._require_access_token(user), fund_id)
+
+    def _require_access_token(self, user) -> str:
+        """
+        Get a valid access token for the user.
+
+        Raises:
+            EndaomentAccount.DoesNotExist: If the user has no Endaoment connection.
+        """
         access_token = self.get_valid_access_token(user)
         if not access_token:
             raise EndaomentAccount.DoesNotExist("User has no Endaoment connection")
-
-        return self.client.get_fund_activity(access_token, fund_id)
+        return access_token
 
     def _get_researchhub_fund_id(self, chain_id: int) -> str:
         """
