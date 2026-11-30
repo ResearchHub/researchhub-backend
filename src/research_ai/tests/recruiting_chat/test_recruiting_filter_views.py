@@ -446,7 +446,7 @@ class RecruitingFilterOptionsViewTests(APITestCase):
         )
         onboard_recruiter(self.recruiter)
 
-    def test_returns_countries_and_the_four_rail_regions(self):
+    def test_returns_countries_chips_and_named_regions(self):
         # Arrange
         self.client.force_authenticate(self.recruiter)
 
@@ -455,10 +455,19 @@ class RecruitingFilterOptionsViewTests(APITestCase):
 
         # Assert
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(set(response.data), {"countries", "regions"})
+        self.assertEqual(set(response.data), {"countries", "regions", "named_regions"})
         self.assertIn({"code": "DE", "name": "Germany"}, response.data["countries"])
         self.assertEqual(
             [(r["id"], r["label"]) for r in response.data["regions"]],
+            [
+                ("us", "US"),
+                ("uk", "UK"),
+                ("ca", "Canada"),
+                ("eu", "EU"),
+            ],
+        )
+        self.assertEqual(
+            [(r["id"], r["label"]) for r in response.data["named_regions"]],
             [
                 ("eu", "EU"),
                 ("europe", "Europe"),
@@ -466,7 +475,7 @@ class RecruitingFilterOptionsViewTests(APITestCase):
                 ("asia-pacific", "Asia-Pacific"),
             ],
         )
-        for region in response.data["regions"]:
+        for region in response.data["regions"] + response.data["named_regions"]:
             self.assertEqual(set(region), {"id", "label", "countries"})
 
     def test_needs_the_same_access_as_the_institution_search(self):

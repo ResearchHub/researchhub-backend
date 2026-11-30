@@ -379,7 +379,7 @@ class RecruitingInstitutionSearchView(APIView):
 
 
 class RecruitingFilterOptionsView(APIView):
-    """The location filter's countries and the rail's region chips."""
+    """The location filter's countries, the rail's chips and named regions."""
 
     permission_classes = RECRUITING_CHAT_PERMISSIONS
 
