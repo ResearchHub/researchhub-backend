@@ -38,6 +38,10 @@ from research_ai.services.social_share_service import (
     GENERATION_TIME_LIMIT_SECONDS,
     SocialShareService,
 )
+from research_ai.services.transcription_service import (
+    TIME_LIMIT_SECONDS as TRANSCRIPTION_TIME_LIMIT_SECONDS,
+)
+from research_ai.services.transcription_service import TranscriptionService
 from research_ai.services.usage_budget import ReservationHeartbeat
 from research_ai.services.usage_budget.reservation import reservation_deadline
 from researchhub.celery import QUEUE_AGENTS, app
@@ -680,6 +684,16 @@ def send_queued_emails_task(
 def generate_share_post_task(post_id: int, lock_key: str, token: str):
     """Write and cache the share post the API queued for ``post_id``."""
     SocialShareService().generate_and_cache(post_id, lock_key, token)
+
+
+@app.task(
+    queue=QUEUE_AGENTS,
+    soft_time_limit=TRANSCRIPTION_TIME_LIMIT_SECONDS,
+    time_limit=TRANSCRIPTION_TIME_LIMIT_SECONDS + 10,
+)
+def transcribe_recording_task(user_id: int, transcription_id: str):
+    """Transcribe the recording the API queued."""
+    TranscriptionService().run(user_id, transcription_id)
 
 
 @app.task(bind=True, max_retries=3, default_retry_delay=60)

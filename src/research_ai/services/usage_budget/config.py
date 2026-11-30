@@ -14,8 +14,9 @@ BUDGETS_ENFORCED = True
 # counts as a turn.
 COVER_IMAGE_FEATURE = "cover_image_generation"
 RECRUITING_CONTACT_LOOKUP_FEATURE = "recruiting_contact_lookup"
+TRANSCRIPTION_FEATURE = "transcription"
 DOLLAR_ONLY_FEATURES = frozenset(
-    {COVER_IMAGE_FEATURE, RECRUITING_CONTACT_LOOKUP_FEATURE}
+    {COVER_IMAGE_FEATURE, RECRUITING_CONTACT_LOOKUP_FEATURE, TRANSCRIPTION_FEATURE}
 )
 # Tiers on the extended budget, which also unlock paid recruiting features.
 EXTENDED_TIERS = frozenset({"invited", "privileged"})
