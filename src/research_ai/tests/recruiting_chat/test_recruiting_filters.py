@@ -506,13 +506,8 @@ class ShownSectorTests(TestCase):
 
 
 class FilterOptionsTests(TestCase):
-    def test_every_rail_region_is_what_the_agent_gets_for_it(self):
+    def test_the_chips_are_places_not_continents(self):
         # Arrange
-        from research_ai.services.recruiting_chat.countries import (
-            COUNTRIES,
-            RAIL_REGIONS,
-            expand_region,
-        )
         from research_ai.services.recruiting_chat.filter_options import (
             filter_options,
         )
@@ -521,8 +516,28 @@ class FilterOptionsTests(TestCase):
         regions = filter_options()["regions"]
 
         # Assert
-        self.assertEqual(len(regions), len(RAIL_REGIONS))
-        for region, (_id, _label, key) in zip(regions, RAIL_REGIONS, strict=True):
+        self.assertEqual(
+            [(r["id"], r["countries"]) for r in regions],
+            [("us", ["US"]), ("uk", ["GB"]), ("ca", ["CA"]), ("eu", list(EU))],
+        )
+
+    def test_every_named_region_is_what_the_agent_gets_for_it(self):
+        # Arrange
+        from research_ai.services.recruiting_chat.countries import (
+            COUNTRIES,
+            NAMED_REGIONS,
+            expand_region,
+        )
+        from research_ai.services.recruiting_chat.filter_options import (
+            filter_options,
+        )
+
+        # Act
+        regions = filter_options()["named_regions"]
+
+        # Assert
+        self.assertEqual(len(regions), len(NAMED_REGIONS))
+        for region, (_id, _label, key) in zip(regions, NAMED_REGIONS, strict=True):
             with self.subTest(region=region["id"]):
                 self.assertEqual(tuple(region["countries"]), expand_region(key))
                 self.assertLessEqual(set(region["countries"]), set(COUNTRIES))
