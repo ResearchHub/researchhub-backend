@@ -126,7 +126,7 @@ class ValidationTests(TestCase):
             with self.subTest(region=name):
                 self.assertTrue(codes)
                 self.assertLessEqual(set(codes), set(COUNTRIES))
-        self.assertTrue({"GB", "XK"} <= europe)
+        self.assertLessEqual({"GB", "XK"}, europe)
         self.assertFalse({"RU", "BY", "TR"} & europe)
 
     def test_partial_validation_keeps_only_the_given_keys(self):
@@ -421,7 +421,7 @@ class FilterOptionsTests(TestCase):
                 self.assertEqual(tuple(region["countries"]), expand_region(key))
                 self.assertLessEqual(set(region["countries"]), set(COUNTRIES))
         europe = set(regions[1]["countries"])
-        self.assertTrue({"GB", "XK"} <= europe)
+        self.assertLessEqual({"GB", "XK"}, europe)
         self.assertFalse({"RU", "BY", "TR"} & europe)
 
     def test_countries_are_every_accepted_code_sorted_by_name(self):
