@@ -47,7 +47,9 @@ class DafGrantDonorSerializer(serializers.ModelSerializer):
     class Meta:
         model = DafGrant
         fields = ["first_name", "last_name", "address_line1", "city"]
-        extra_kwargs = dict.fromkeys(fields, {"required": True, "allow_blank": False})
+        extra_kwargs = {
+            field: {"required": True, "allow_blank": False} for field in fields
+        }
 
 
 class ModeratorDafGrantSerializer(DafGrantSerializer):
