@@ -449,7 +449,7 @@ class RecruitingPassApiTests(APITestCase):
         with self._with_stripe(fake):
             self.client.force_authenticate(self.recruiter)
             self.client.post(CHECKOUT_URL)
-            self.recruiter.is_staff = False
+            self.recruiter.probable_spammer = True
             self.recruiter.save()
 
             # Act
@@ -505,10 +505,10 @@ class RecruitingPassApiTests(APITestCase):
         invited = _user("invited")
         grant_invited_tier(invited)
         cases = (
-            (default, "unavailable", False, None),
-            (lapsed, "unavailable", False, None),
-            (with_pass, "unavailable", True, _iso(active.expires_at)),
-            (invited, "unavailable", True, None),
+            (default, "needs_onboarding", False, None),
+            (lapsed, "needs_onboarding", False, None),
+            (with_pass, "needs_onboarding", True, _iso(active.expires_at)),
+            (invited, "needs_onboarding", True, None),
             (self.recruiter, "ready", True, None),
         )
         for user, access_status, extended, expires in cases:

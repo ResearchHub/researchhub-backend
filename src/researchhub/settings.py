@@ -643,14 +643,6 @@ RESEARCH_AI_GENERATOR_PROVIDER = os.environ.get(
     "RESEARCH_AI_GENERATOR_PROVIDER", "claude_platform"
 )
 
-# Who may onboard to Scientist Finder. Off (default): only the
-# privileged Research AI tier (staff, moderators, hub editors), so the flow can
-# be exercised before launch. On: any authenticated user whose tier is not
-# blocked.
-RESEARCH_AI_RECRUITING_OPEN = (
-    os.environ.get("RESEARCH_AI_RECRUITING_OPEN", "false").lower() == "true"
-)
-
 # For whom a background job, instead of an agent turn, refills a Scientist
 # Finder list after a filter change. "off" (default): nobody, and any other
 # value means off too. "privileged": the privileged Research AI tier only.

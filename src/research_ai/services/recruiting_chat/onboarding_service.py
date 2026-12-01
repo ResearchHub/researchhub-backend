@@ -4,9 +4,7 @@ Recruiters are ordinary ResearchHub accounts. Each passes once through the
 onboarding screen (company, what they hire for, acceptance of the terms),
 which creates the account's ``RecruiterProfile``, the recruiter mark.
 
-- **May onboard**: any account whose Research AI tier is not ``blocked`` when
-  ``RESEARCH_AI_RECRUITING_OPEN`` is on; only the ``privileged`` tier while it
-  is off (the default, until the launch pieces ship).
+- **May onboard**: any account whose Research AI tier is not ``blocked``.
 - **Access to the tool** = may onboard AND has onboarded. ``access`` reports
   it as one of ``READY``, ``NEEDS_ONBOARDING`` or ``UNAVAILABLE``;
   ``RecruitingChatPermission`` is the one caller that turns it into a
@@ -21,7 +19,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from django.conf import settings
 from django.utils import timezone
 
 from research_ai.models import RecruiterProfile
@@ -80,33 +77,21 @@ class RecruiterOnboardingService:
     """Decide recruiting access and record onboarding.
 
     ``tier_resolver`` maps a user to their Research AI tier policy;
-    ``recruiting_open`` overrides ``RESEARCH_AI_RECRUITING_OPEN`` (read on
-    each call when left ``None``); ``clock`` stamps the terms acceptance.
+    ``clock`` stamps the terms acceptance.
     """
 
     def __init__(
         self,
         *,
         tier_resolver: Callable = resolve_ai_tier,
-        recruiting_open: bool | None = None,
         clock: Callable[[], datetime] = timezone.now,
     ):
         self._resolve_tier = tier_resolver
-        self._recruiting_open = recruiting_open
         self._now = clock
-
-    def is_open(self) -> bool:
-        """Whether onboarding is open beyond the privileged tier."""
-        if self._recruiting_open is not None:
-            return self._recruiting_open
-        return bool(getattr(settings, "RESEARCH_AI_RECRUITING_OPEN", False))
 
     def may_onboard(self, user) -> bool:
         """Whether ``user`` may onboard (and, once onboarded, use the tool)."""
-        tier = self._resolve_tier(user).name
-        if tier == "blocked":
-            return False
-        return tier == "privileged" or self.is_open()
+        return self._resolve_tier(user).name != "blocked"
 
     def get_profile(self, user) -> RecruiterProfile | None:
         if not getattr(user, "pk", None):
