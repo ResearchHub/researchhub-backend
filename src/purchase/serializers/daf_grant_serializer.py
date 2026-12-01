@@ -53,6 +53,7 @@ class DafGrantDonorSerializer(serializers.ModelSerializer):
 
 
 class ModeratorDafGrantSerializer(DafGrantSerializer):
+    account_name = serializers.CharField(source="user.full_name", read_only=True)
     donor_email = serializers.EmailField(source="user.email", read_only=True)
     title = serializers.CharField(
         source="unified_document.get_display_title", read_only=True
@@ -65,6 +66,7 @@ class ModeratorDafGrantSerializer(DafGrantSerializer):
         fields = DafGrantSerializer.Meta.fields + [
             "first_name",
             "last_name",
+            "account_name",
             "donor_email",
             "title",
             "post_id",

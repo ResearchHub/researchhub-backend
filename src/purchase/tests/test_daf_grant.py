@@ -145,6 +145,7 @@ class DafGrantTests(APITestCase):
         [pending_grant] = pending_list.data["results"]
         self.assertEqual(pending_grant["id"], grant_id)
         self.assertEqual(pending_grant["donor_email"], self.donor.email)
+        self.assertEqual(pending_grant["account_name"], self.donor.full_name())
         self.assertEqual(
             pending_grant["post_id"], self.fundraise.unified_document.get_document().id
         )
