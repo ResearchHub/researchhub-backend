@@ -38,10 +38,15 @@ class DraftDetailsError(Exception):
     """A Details write that is invalid or that the note's state doesn't allow."""
 
 
+class DetailsPublishedError(DraftDetailsError):
+    """The RFP is published, so its Details can no longer change."""
+
+
 def read_grant_details(note: Note, user) -> dict:
     """
     Returns the RFP's terms, plus `current_user`, which names ``user`` as a
-    contact. Once the RFP is published, they are the live terms.
+    contact, and `missing`, what publishing still needs. Once the RFP is
+    published, they are the live terms and nothing is missing.
     """
     post = getattr(note, "post", None)
     if post is not None:
@@ -62,6 +67,7 @@ def read_grant_details(note: Note, user) -> dict:
         "application_visibility": settings.application_visibility or None,
         "contacts": [_user_ref(contact) for contact in contacts],
         "current_user": _user_ref(user),
+        "missing": [] if post is not None else _missing(note, settings, contacts),
     }
     if len(settings.description) > MAX_DESCRIPTION_CHARS:
         details["description_is_truncated"] = True
@@ -72,8 +78,8 @@ def update_grant_details(note: Note, user, args: dict) -> dict:
     """
     Saves the Details fields that ``args`` supplies, tells an open notebook,
     and returns the Details as ``read_grant_details`` does.
-    Raises ``DraftDetailsError`` for invalid values, a published note, or a
-    note that isn't an RFP.
+    Raises ``DraftDetailsError`` for invalid values or a note that isn't an
+    RFP, and its subclass ``DetailsPublishedError`` for a published one.
     """
     serializer = GrantSettingsSerializer(data=_details_payload(args), partial=True)
     if not serializer.is_valid():
@@ -87,13 +93,31 @@ def update_grant_details(note: Note, user, args: dict) -> dict:
         # Publishing inserts a post that references this row, so it waits here.
         locked = Note.objects.select_for_update().get(id=note.id)
         if hasattr(locked, "post"):
-            raise DraftDetailsError(NOTE_PUBLISHED)
+            raise DetailsPublishedError(NOTE_PUBLISHED)
         if locked.document_type != GRANT:
             raise DraftDetailsError(NOT_RFP_NOTE)
         save_grant_settings(note, values)
         note.save(update_fields=["updated_date"])
     notify_note_updated(note)
     return read_grant_details(note, user)
+
+
+def _missing(note: Note, settings: GrantSettings, contacts) -> list[str]:
+    """What the publishing form requires and the draft lacks, by argument name.
+
+    ``cover_image`` isn't a Details argument: the cover is set in the editor
+    or by the notebook chat's cover tool.
+    """
+    missing = []
+    if settings.amount is None or settings.amount <= 0:
+        missing.append("amount")
+    if not settings.description.strip():
+        missing.append("description")
+    if not contacts:
+        missing.append("contact_user_ids")
+    if not note.preview_img:
+        missing.append("cover_image")
+    return missing
 
 
 def _user_ref(user) -> dict:

@@ -801,7 +801,7 @@ class InvisibleTests(HiddenPeopleTestCase):
         enqueue.assert_called_once_with(self.entry("A2").id)
 
 
-@override_settings(**MODEL_SETTINGS, RESEARCH_AI_RECRUITING_OPEN=True)
+@override_settings(**MODEL_SETTINGS)
 class FreeAccountTests(APITestCase):
     """A free account: A1 to A3 hidden in the first turn, A4 to A9 shown."""
 

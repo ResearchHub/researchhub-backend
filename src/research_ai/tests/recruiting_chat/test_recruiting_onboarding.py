@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from rest_framework.test import APITestCase
 
 from research_ai.models import RecruiterProfile
@@ -53,20 +53,14 @@ class RecruitingAccessViewTests(APITestCase):
     def setUp(self):
         self.users = _create_users()
 
-    # (open, user, onboarded) -> expected status
+    # (user, onboarded) -> expected status
     MATRIX = [
-        (False, "privileged", False, NEEDS_ONBOARDING),
-        (False, "privileged", True, READY),
-        (False, "ordinary", False, UNAVAILABLE),
-        (False, "ordinary", True, UNAVAILABLE),
-        (False, "blocked", False, UNAVAILABLE),
-        (False, "blocked", True, UNAVAILABLE),
-        (True, "privileged", False, NEEDS_ONBOARDING),
-        (True, "privileged", True, READY),
-        (True, "ordinary", False, NEEDS_ONBOARDING),
-        (True, "ordinary", True, READY),
-        (True, "blocked", False, UNAVAILABLE),
-        (True, "blocked", True, UNAVAILABLE),
+        ("privileged", False, NEEDS_ONBOARDING),
+        ("privileged", True, READY),
+        ("ordinary", False, NEEDS_ONBOARDING),
+        ("ordinary", True, READY),
+        ("blocked", False, UNAVAILABLE),
+        ("blocked", True, UNAVAILABLE),
     ]
 
     def test_requires_authentication(self):
@@ -76,9 +70,9 @@ class RecruitingAccessViewTests(APITestCase):
         # Assert
         self.assertEqual(response.status_code, 401)
 
-    def test_status_for_each_tier_with_recruiting_closed_and_open(self):
-        for is_open, kind, onboarded, expected in self.MATRIX:
-            with self.subTest(open=is_open, user=kind, onboarded=onboarded):
+    def test_status_for_each_tier(self):
+        for kind, onboarded, expected in self.MATRIX:
+            with self.subTest(user=kind, onboarded=onboarded):
                 # Arrange
                 user = self.users[kind]
                 RecruiterProfile.objects.filter(user=user).delete()
@@ -87,8 +81,7 @@ class RecruitingAccessViewTests(APITestCase):
                 self.client.force_authenticate(user)
 
                 # Act
-                with override_settings(RESEARCH_AI_RECRUITING_OPEN=is_open):
-                    response = self.client.get(ACCESS_URL)
+                response = self.client.get(ACCESS_URL)
 
                 # Assert
                 self.assertEqual(response.status_code, 200)
@@ -248,27 +241,21 @@ class RecruitingOnboardingViewTests(APITestCase):
         self.assertEqual(response.status_code, 201)
 
     def test_users_who_may_not_onboard_are_refused(self):
-        refused = ((False, "ordinary"), (False, "blocked"), (True, "blocked"))
-        for is_open, kind in refused:
-            with self.subTest(open=is_open, user=kind):
-                # Arrange
-                self.client.force_authenticate(self.users[kind])
+        # Arrange
+        self.client.force_authenticate(self.users["blocked"])
 
-                # Act
-                with override_settings(RESEARCH_AI_RECRUITING_OPEN=is_open):
-                    response = self.client.post(
-                        ONBOARDING_URL, VALID_BODY, format="json"
-                    )
+        # Act
+        response = self.client.post(ONBOARDING_URL, VALID_BODY, format="json")
 
-                # Assert
-                self.assertEqual(response.status_code, 403)
-                self.assertEqual(response.json()["code"], "recruiting_unavailable")
-                self.assertTrue(response.json()["detail"])
+        # Assert
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "recruiting_unavailable")
+        self.assertTrue(response.json()["detail"])
         self.assertFalse(RecruiterProfile.objects.exists())
 
     def test_refusal_comes_before_validation(self):
         # Arrange
-        self.client.force_authenticate(self.users["ordinary"])
+        self.client.force_authenticate(self.users["blocked"])
 
         # Act
         response = self.client.post(ONBOARDING_URL, {}, format="json")
@@ -276,8 +263,7 @@ class RecruitingOnboardingViewTests(APITestCase):
         # Assert
         self.assertEqual(response.status_code, 403)
 
-    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
-    def test_with_recruiting_open_an_ordinary_user_may_onboard(self):
+    def test_an_ordinary_user_may_onboard(self):
         # Arrange
         self.client.force_authenticate(self.users["ordinary"])
 
@@ -299,45 +285,26 @@ class RecruiterOnboardingServiceTests(TestCase):
             email="user@researchhub_test.com",
         )
 
-    def _service(self, tier="default", *, recruiting_open=False):
+    def _service(self, tier="default"):
         return RecruiterOnboardingService(
             tier_resolver=lambda _user: SimpleNamespace(name=tier),
-            recruiting_open=recruiting_open,
             clock=lambda: self.NOW,
         )
 
-    def test_may_onboard_by_tier_and_setting(self):
+    def test_may_onboard_by_tier(self):
         cases = [
-            ("privileged", False, True),
-            ("invited", False, False),
-            ("default", False, False),
-            ("blocked", False, False),
-            ("privileged", True, True),
-            ("invited", True, True),
-            ("default", True, True),
-            ("blocked", True, False),
+            ("privileged", True),
+            ("invited", True),
+            ("default", True),
+            ("blocked", False),
         ]
-        for tier, is_open, expected in cases:
-            with self.subTest(tier=tier, open=is_open):
+        for tier, expected in cases:
+            with self.subTest(tier=tier):
                 # Act
-                allowed = self._service(tier, recruiting_open=is_open).may_onboard(
-                    self.user
-                )
+                allowed = self._service(tier).may_onboard(self.user)
 
                 # Assert
                 self.assertEqual(allowed, expected)
-
-    def test_reads_the_setting_when_not_injected(self):
-        # Arrange
-        service = RecruiterOnboardingService(
-            tier_resolver=lambda _user: SimpleNamespace(name="default")
-        )
-
-        # Act / Assert
-        with override_settings(RESEARCH_AI_RECRUITING_OPEN=False):
-            self.assertFalse(service.may_onboard(self.user))
-        with override_settings(RESEARCH_AI_RECRUITING_OPEN=True):
-            self.assertTrue(service.may_onboard(self.user))
 
     def test_onboard_trims_and_stamps_the_terms(self):
         # Act
@@ -357,7 +324,7 @@ class RecruiterOnboardingServiceTests(TestCase):
     def test_onboard_refuses_users_who_may_not(self):
         # Act / Assert
         with self.assertRaises(RecruitingUnavailableError):
-            self._service("default").onboard(
+            self._service("blocked").onboard(
                 self.user, company="Company Placeholder", hiring_focus="Chemists"
             )
         self.assertFalse(RecruiterProfile.objects.exists())

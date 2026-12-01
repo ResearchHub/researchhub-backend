@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Any
 
 from django.db.models import (
@@ -7,6 +8,7 @@ from django.db.models import (
     DateTimeField,
     DecimalField,
     Exists,
+    ExpressionWrapper,
     F,
     FloatField,
     IntegerField,
@@ -18,16 +20,23 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 from rest_framework.filters import OrderingFilter
 from rest_framework.request import Request
 
 from feed.services.proposal_ranking_service import ProposalRankingService
+from purchase.related_models.funding_pool_model import FundingPool
 from purchase.related_models.fundraise_model import Fundraise
-from purchase.related_models.grant_application_model import approved_proposal_filters
+from purchase.related_models.grant_application_model import GrantApplication
 from purchase.related_models.grant_model import Grant
+from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
+from purchase.related_models.usd_fundraise_contribution_model import (
+    UsdFundraiseContribution,
+)
 from review.models import Review
+
+USD_TOTAL_FIELD = DecimalField(max_digits=30, decimal_places=10)
 
 
 class FundOrderingFilter(OrderingFilter):
@@ -101,15 +110,11 @@ class FundOrderingFilter(OrderingFilter):
         elif ordering == "best":
             return self._apply_best_sorting(queryset, model_config)
         elif ordering == "upvotes":
-            return self._apply_upvotes_sorting(queryset)
+            return self._apply_upvotes_sorting(queryset, model_config)
         elif ordering == "most_applicants":
-            return self._apply_most_applicants_sorting(
-                queryset, model_config["model_class"]
-            )
+            return self._apply_most_applicants_sorting(queryset, model_config)
         elif ordering == "amount_raised":
-            return self._apply_amount_raised_sorting(
-                queryset, model_config["model_class"]
-            )
+            return self._apply_amount_raised_sorting(queryset, model_config)
         else:
             # For any other ordering field, fall back to DRF's standard ordering
             return super().filter_queryset(request, queryset, view)
@@ -147,6 +152,17 @@ class FundOrderingFilter(OrderingFilter):
         queryset: QuerySet,
         model_config: dict[str, type[Grant] | type[Fundraise] | str],
     ) -> QuerySet:
+        return self._annotate_open_first(queryset, model_config).order_by(
+            "sort_option", "-created_date"
+        )
+
+    def _annotate_open_first(
+        self,
+        queryset: QuerySet,
+        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+    ) -> QuerySet:
+        """Annotate ``sort_option``: 0 = open and not past ``end_date``,
+        1 = open but past ``end_date``, 2 = closed or completed."""
         model_class = model_config["model_class"]
         open_status = model_config["open_status"]
         closed_statuses = [
@@ -179,7 +195,7 @@ class FundOrderingFilter(OrderingFilter):
             .order_by("-end_date")[:1]
         )
 
-        queryset = queryset.annotate(
+        return queryset.annotate(
             has_open=has_open_item,
             earliest_open_end_date=Subquery(
                 earliest_open_end_date, output_field=DateTimeField()
@@ -196,8 +212,6 @@ class FundOrderingFilter(OrderingFilter):
             ),
         )
 
-        return queryset.order_by("sort_option", "-created_date")
-
     def _apply_best_sorting(
         self,
         queryset: QuerySet,
@@ -206,26 +220,49 @@ class FundOrderingFilter(OrderingFilter):
         """Rank proposals with ProposalRankingService (see its module docstring)."""
         return ProposalRankingService().order_posts(queryset)
 
-    def _apply_upvotes_sorting(self, queryset: QuerySet) -> QuerySet:
+    def _apply_upvotes_sorting(
+        self,
+        queryset: QuerySet,
+        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+    ) -> QuerySet:
         """Use document_filter upvotes if available, otherwise fallback to post score"""
-        return queryset.annotate(
+        queryset = queryset.annotate(
             upvotes=Coalesce(
                 F("unified_document__document_filter__upvoted_all"), F("score"), 0
             )
-        ).order_by("-upvotes", "-created_date")
+        )
+        if model_config["model_class"] == Grant:
+            return self._annotate_open_first(queryset, model_config).order_by(
+                "sort_option", "-upvotes", "-created_date"
+            )
+        return queryset.order_by("-upvotes", "-created_date")
 
     def _apply_most_applicants_sorting(
-        self, queryset: QuerySet, model_class: type[Grant] | type[Fundraise]
+        self,
+        queryset: QuerySet,
+        model_config: dict[str, type[Grant] | type[Fundraise] | str],
     ) -> QuerySet:
-        if model_class == Grant:
-            application_lookup = "unified_document__grants__applications"
-            return queryset.annotate(
-                application_count=Count(
-                    application_lookup,
-                    distinct=True,
-                    filter=Q(**approved_proposal_filters(application_lookup)),
+        if model_config["model_class"] == Grant:
+            # A correlated subquery keeps GROUP BY off the outer query, so the
+            # open-first subqueries run once per post, not once per application.
+            application_count = (
+                GrantApplication.objects.with_approved_proposal()
+                .filter(grant__unified_document_id=OuterRef("unified_document_id"))
+                .order_by()
+                .values("grant__unified_document_id")
+                .annotate(total=Count("id"))
+                .values("total")
+            )
+            return (
+                self._annotate_open_first(queryset, model_config)
+                .annotate(
+                    application_count=Coalesce(
+                        Subquery(application_count, output_field=IntegerField()),
+                        0,
+                    )
                 )
-            ).order_by("-application_count", "-created_date")
+                .order_by("sort_option", "-application_count", "-created_date")
+            )
         else:
             return queryset.annotate(
                 contributor_count=Count(
@@ -234,19 +271,17 @@ class FundOrderingFilter(OrderingFilter):
             ).order_by("-contributor_count", "-created_date")
 
     def _apply_amount_raised_sorting(
-        self, queryset: QuerySet, model_class: type[Grant] | type[Fundraise]
+        self,
+        queryset: QuerySet,
+        model_config: dict[str, type[Grant] | type[Fundraise] | str],
     ) -> QuerySet:
+        model_class = model_config["model_class"]
         if model_class == Grant:
-            return queryset.annotate(
-                amount_value=Coalesce(
-                    Sum(
-                        F("unified_document__grants__amount"),
-                        output_field=DecimalField(max_digits=19, decimal_places=2),
-                    ),
-                    0,
-                    output_field=DecimalField(max_digits=19, decimal_places=2),
-                )
-            ).order_by("-amount_value", "-created_date")
+            return (
+                self._annotate_open_first(queryset, model_config)
+                .annotate(amount_value=self._grant_usd_total())
+                .order_by("sort_option", "-amount_value", "-created_date")
+            )
         else:
             return queryset.annotate(
                 amount_raised=Coalesce(
@@ -259,6 +294,56 @@ class FundOrderingFilter(OrderingFilter):
                     output_field=DecimalField(max_digits=19, decimal_places=10),
                 )
             ).order_by("-amount_raised", "-created_date")
+
+    @staticmethod
+    def _grant_usd_total() -> ExpressionWrapper:
+        """USD total a grant card shows: grant amount + pool RSC (at the feed
+        rate) + non-refunded DAF cents given to the pool."""
+        try:
+            rsc_to_usd = Decimal(str(RscExchangeRate.get_latest()))
+        except AttributeError:
+            # No exchange rate recorded: the RSC part counts as 0.
+            rsc_to_usd = Decimal(0)
+
+        document_id = OuterRef("unified_document_id")
+        grant_usd = (
+            Grant.objects.filter(unified_document_id=document_id)
+            .order_by()
+            .values("unified_document_id")
+            .annotate(total=Sum("amount"))
+            .values("total")
+        )
+        pool_rsc = (
+            FundingPool.objects.filter(grant__unified_document_id=document_id)
+            .order_by()
+            .values("grant__unified_document_id")
+            .annotate(total=Sum(F("amount_holding") + F("amount_distributed")))
+            .values("total")
+        )
+        daf_cents = (
+            UsdFundraiseContribution.objects.filter(
+                funding_pool__grant__unified_document_id=document_id,
+                is_refunded=False,
+            )
+            .order_by()
+            .values("funding_pool__grant__unified_document_id")
+            .annotate(total=Sum("amount_cents"))
+            .values("total")
+        )
+
+        def part(subquery):
+            return Coalesce(
+                Subquery(subquery, output_field=USD_TOTAL_FIELD),
+                Value(Decimal(0)),
+                output_field=USD_TOTAL_FIELD,
+            )
+
+        rate = Value(rsc_to_usd, output_field=USD_TOTAL_FIELD)
+        daf_usd = Cast(part(daf_cents), USD_TOTAL_FIELD) / Value(Decimal(100))
+        return ExpressionWrapper(
+            part(grant_usd) + part(pool_rsc) * rate + daf_usd,
+            output_field=USD_TOTAL_FIELD,
+        )
 
 
 class JournalFeedOrderingFilter(FundOrderingFilter):

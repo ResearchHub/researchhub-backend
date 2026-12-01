@@ -137,6 +137,8 @@ router.register(r"note", note_views.NoteViewSet, basename="notes")
 
 router.register(r"note_content", note_views.NoteContentViewSet, basename="note_content")
 
+router.register(r"note_draft", note_views.NoteDraftViewSet, basename="note_draft")
+
 router.register(
     r"note_template", note_views.NoteTemplateViewSet, basename="note_template"
 )

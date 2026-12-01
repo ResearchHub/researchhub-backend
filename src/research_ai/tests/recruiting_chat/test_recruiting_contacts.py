@@ -6,7 +6,7 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -544,7 +544,6 @@ class RecruitingWorkflowEmailToolTests(TestCase):
                 self.assertIn("read_list", names)
 
 
-@override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
 class RecruitingEmailViewTests(APITestCase):
     def setUp(self):
         self.owner = _user("owner", is_staff=True)

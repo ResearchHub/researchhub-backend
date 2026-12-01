@@ -98,7 +98,7 @@ def _full_access(conversation):
     )
 
 
-@override_settings(**MODEL_SETTINGS, RESEARCH_AI_RECRUITING_OPEN=True)
+@override_settings(**MODEL_SETTINGS)
 class FreeLimitsApiTests(APITestCase):
     def setUp(self):
         self.free = _user("free")
@@ -263,7 +263,7 @@ class FreeLimitsApiTests(APITestCase):
         )
 
 
-@override_settings(**MODEL_SETTINGS, RESEARCH_AI_RECRUITING_OPEN=True)
+@override_settings(**MODEL_SETTINGS)
 class HiddenPeopleTests(APITestCase):
     """No route shows a free account a hidden person or how many there are."""
 

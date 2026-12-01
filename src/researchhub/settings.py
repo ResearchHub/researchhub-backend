@@ -467,7 +467,7 @@ OAUTH2_PROVIDER = {
     "OIDC_ISS_ENDPOINT": OAUTH_ISSUER,
     "SCOPES": {
         "read": "Read your own and shared ResearchHub data",
-        "draft": "Create private drafts in your ResearchHub workspace.",
+        "draft": "Create, read and edit your drafts in your ResearchHub workspace.",
     },
     "DEFAULT_SCOPES": ["read"],
     "OAUTH2_GRANT_TYPES_SUPPORTED": [
@@ -641,14 +641,6 @@ EXA_API_KEY = os.environ.get("EXA_API_KEY", getattr(keys, "EXA_API_KEY", ""))
 # names its own model and inference knobs as module constants.
 RESEARCH_AI_GENERATOR_PROVIDER = os.environ.get(
     "RESEARCH_AI_GENERATOR_PROVIDER", "claude_platform"
-)
-
-# Who may onboard to Scientist Finder. Off (default): only the
-# privileged Research AI tier (staff, moderators, hub editors), so the flow can
-# be exercised before launch. On: any authenticated user whose tier is not
-# blocked.
-RESEARCH_AI_RECRUITING_OPEN = (
-    os.environ.get("RESEARCH_AI_RECRUITING_OPEN", "false").lower() == "true"
 )
 
 # For whom a background job, instead of an agent turn, refills a Scientist

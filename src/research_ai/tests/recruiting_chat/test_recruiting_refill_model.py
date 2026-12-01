@@ -478,7 +478,6 @@ class RefillViewTests(APITestCase):
         listed = self.client.get(f"{self.url}list/")
         self.assertEqual(listed.data["refill"], {"status": "failed", "can_retry": True})
 
-    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
     def test_retry_without_the_pass_is_403(self):
         # Arrange
         free = self.sign_in("free")
