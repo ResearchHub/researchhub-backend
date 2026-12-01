@@ -27,6 +27,29 @@ class DafGrant(DefaultModel):
             "NATIONAL_PHILANTHROPIC_TRUST",
             "National Philanthropic Trust",
         )
+        GOLDMAN_SACHS = "GOLDMAN_SACHS", "Goldman Sachs Philanthropy Fund"
+        SILICON_VALLEY_CF = "SILICON_VALLEY_CF", "Silicon Valley Community Foundation"
+        MORGAN_STANLEY_GIFT = "MORGAN_STANLEY_GIFT", "Morgan Stanley GIFT"
+        AMERICAN_ENDOWMENT_FOUNDATION = (
+            "AMERICAN_ENDOWMENT_FOUNDATION",
+            "American Endowment Foundation",
+        )
+        REN = "REN", "Ren"
+        NATIONAL_CHRISTIAN_FOUNDATION = (
+            "NATIONAL_CHRISTIAN_FOUNDATION",
+            "National Christian Foundation",
+        )
+        BANK_OF_AMERICA = "BANK_OF_AMERICA", "Bank of America Charitable Gift Fund"
+        JEWISH_COMMUNAL_FUND = "JEWISH_COMMUNAL_FUND", "Jewish Communal Fund"
+        RAYMOND_JAMES_CHARITABLE = (
+            "RAYMOND_JAMES_CHARITABLE",
+            "Raymond James Charitable",
+        )
+        US_CHARITABLE_GIFT_TRUST = (
+            "US_CHARITABLE_GIFT_TRUST",
+            "U.S. Charitable Gift Trust",
+        )
+        DAFFY = "DAFFY", "Daffy"
         OTHER = "OTHER", "Other"
 
     class Status(models.TextChoices):
