@@ -100,6 +100,16 @@ class DafGrant(DefaultModel):
                 ),
                 name="daf_grant_fundraise_xor_funding_pool",
             ),
+            models.UniqueConstraint(
+                fields=["user", "fundraise", "amount_cents", "sponsor"],
+                condition=models.Q(status="STARTED"),
+                name="daf_grant_one_started_per_fundraise_gift",
+            ),
+            models.UniqueConstraint(
+                fields=["user", "funding_pool", "amount_cents", "sponsor"],
+                condition=models.Q(status="STARTED"),
+                name="daf_grant_one_started_per_funding_pool_gift",
+            ),
         ]
 
     @property

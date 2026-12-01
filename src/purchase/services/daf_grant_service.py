@@ -130,17 +130,20 @@ class DafGrantService:
             grant.contribution = contribution
             grant.save(update_fields=["contribution", "updated_date"])
 
-            track_revenue_event.apply_async(
-                (
-                    grant.user_id,
-                    "FUNDRAISE_CONTRIBUTION_FEE_USD"
-                    if grant.fundraise
-                    else "FUNDING_POOL_DAF_FEE_USD",
-                    str(grant.fee_cents / 100.0),
-                    None,
-                    "USD",
+            transaction.on_commit(
+                lambda: track_revenue_event.apply_async(
+                    kwargs={
+                        "user_id": grant.user_id,
+                        "revenue_type": "FUNDRAISE_CONTRIBUTION_FEE_USD"
+                        if grant.fundraise
+                        else "FUNDING_POOL_DAF_FEE_USD",
+                        "rsc_revenue": "0",
+                        "usd_revenue": str(grant.fee_cents / 100.0),
+                        "transaction_method": "OFF_CHAIN",
+                    },
+                    priority=1,
                 ),
-                priority=1,
+                robust=True,
             )
             transaction.on_commit(
                 lambda: (
