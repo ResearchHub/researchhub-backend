@@ -58,6 +58,10 @@ class StaleVersionError(Exception):
     """The note changed since the version the edits were made on."""
 
 
+class NotePublishedError(Exception):
+    """The note is published, and the caller doesn't change published notes."""
+
+
 def normalize_title(title) -> str:
     """Returns ``title`` with whitespace collapsed, or raises ``ValueError``."""
     if not isinstance(title, str) or not title.strip():
@@ -139,6 +143,7 @@ class NoteBlockService:
         expected_version_id: int | None,
         edits,
         created_via: str,
+        allow_published: bool = True,
     ) -> tuple[NoteContent, int]:
         """
         Applies block ``edits`` to ``note`` as of ``expected_version_id`` and
@@ -147,7 +152,8 @@ class NoteBlockService:
         Returns the version and its block count as ``read`` reports it. Raises
         ``InvalidBlockEditsError`` for malformed edits, ``StaleVersionError``
         when the note has a newer version, and ``ValueError`` when the edits
-        don't fit the note.
+        don't fit the note. With ``allow_published`` false, raises
+        ``NotePublishedError`` for a published note.
         """
         # Parse the operations and schema-validate their payload blocks
         # before taking any lock; neither depends on the stored document.
@@ -162,26 +168,41 @@ class NoteBlockService:
             raise InvalidBlockEditsError(str(exc)) from exc
 
         with transaction.atomic():
-            # Lock the note row so the version check and the append are one
-            # atomic step; a concurrent edit blocks here and then sees the new
-            # latest_version_id on entry.
-            locked = Note.objects.select_for_update().get(id=note.id)
+            # The checks and the append are one atomic step; a concurrent edit
+            # blocks here and then sees the new latest_version_id on entry.
+            locked = self._lock(note, allow_published=allow_published)
             if locked.latest_version_id != expected_version_id:
                 raise StaleVersionError
             return self._apply(locked, parsed, user=user, created_via=created_via)
 
-    def rename(self, note: Note, title) -> str:
+    def rename(self, note: Note, title, *, allow_published: bool = True) -> str:
         """
         Retitles ``note`` and tells an open notebook. Returns the title as
-        saved, or raises ``ValueError`` for an unusable title.
+        saved. Raises ``ValueError`` for an unusable title and, with
+        ``allow_published`` false, ``NotePublishedError`` for a published note.
         """
         title = normalize_title(title)
-        # Like the note API, only a real rename is saved and broadcast.
-        if note.title != title:
+        with transaction.atomic():
+            locked = self._lock(note, allow_published=allow_published)
+            # Like the note API, only a real rename is saved and broadcast.
+            if locked.title == title:
+                return title
             note.title = title
             note.save(update_fields=["title", "updated_date"])
-            notify_note_updated(note)
-        return note.title
+        notify_note_updated(note)
+        return title
+
+    @staticmethod
+    def _lock(note: Note, *, allow_published: bool) -> Note:
+        """``note``'s row, locked until the caller's transaction ends.
+
+        Publishing links a post to the row, so it either waits for this lock or
+        is already visible to the check here.
+        """
+        locked = Note.objects.select_for_update().get(id=note.id)
+        if not allow_published and hasattr(locked, "post"):
+            raise NotePublishedError
+        return locked
 
     @staticmethod
     def _version(note: Note, version_id: int | None, *, start: int):
