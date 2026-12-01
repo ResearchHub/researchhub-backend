@@ -28,7 +28,7 @@ from rest_framework.request import Request
 from feed.services.proposal_ranking_service import ProposalRankingService
 from purchase.related_models.funding_pool_model import FundingPool
 from purchase.related_models.fundraise_model import Fundraise
-from purchase.related_models.grant_application_model import approved_proposal_filters
+from purchase.related_models.grant_application_model import GrantApplication
 from purchase.related_models.grant_model import Grant
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.related_models.usd_fundraise_contribution_model import (
@@ -243,14 +243,22 @@ class FundOrderingFilter(OrderingFilter):
         model_config: dict[str, type[Grant] | type[Fundraise] | str],
     ) -> QuerySet:
         if model_config["model_class"] == Grant:
-            application_lookup = "unified_document__grants__applications"
+            # A correlated subquery keeps GROUP BY off the outer query, so the
+            # open-first subqueries run once per post, not once per application.
+            application_count = (
+                GrantApplication.objects.with_approved_proposal()
+                .filter(grant__unified_document_id=OuterRef("unified_document_id"))
+                .order_by()
+                .values("grant__unified_document_id")
+                .annotate(total=Count("id"))
+                .values("total")
+            )
             return (
                 self._annotate_open_first(queryset, model_config)
                 .annotate(
-                    application_count=Count(
-                        application_lookup,
-                        distinct=True,
-                        filter=Q(**approved_proposal_filters(application_lookup)),
+                    application_count=Coalesce(
+                        Subquery(application_count, output_field=IntegerField()),
+                        0,
                     )
                 )
                 .order_by("sort_option", "-application_count", "-created_date")
