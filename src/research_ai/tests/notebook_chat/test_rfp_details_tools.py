@@ -80,6 +80,12 @@ class RFPDetailsToolsetTests(TestCase):
                 "application_visibility": None,
                 "contacts": [],
                 "current_user": {"user_id": self.user.id, "name": "Ada Lovelace"},
+                "missing": [
+                    "amount",
+                    "description",
+                    "contact_user_ids",
+                    "cover_image",
+                ],
             },
         )
 
