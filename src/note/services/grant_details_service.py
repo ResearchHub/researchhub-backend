@@ -105,7 +105,8 @@ def update_grant_details(note: Note, user, args: dict) -> dict:
 def _missing(note: Note, settings: GrantSettings, contacts) -> list[str]:
     """What the publishing form requires and the draft lacks, by argument name.
 
-    ``cover_image`` has no argument: only the user can add one, in the editor.
+    ``cover_image`` isn't a Details argument: the cover is set in the editor
+    or by the notebook chat's cover tool.
     """
     missing = []
     if settings.amount is None or settings.amount <= 0:
