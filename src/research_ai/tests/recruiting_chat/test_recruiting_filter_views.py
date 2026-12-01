@@ -185,7 +185,6 @@ class RecruitingFiltersViewTests(APITestCase):
         )
         self.assertFalse(AgentConversationMessage.objects.exists())
 
-    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
     def test_put_without_extended_access_is_403_but_the_list_shows_filters(self):
         # Arrange: a default-tier recruiter, no pass.
         user = get_user_model().objects.create_user(
