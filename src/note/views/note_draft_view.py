@@ -17,6 +17,7 @@ from note.serializers.note_draft_serializer import (
 from note.services.note_block_service import (
     InvalidBlockEditsError,
     NoteBlockService,
+    NotePublishedError,
     StaleVersionError,
     VersionNotFoundError,
     VersionRequiredError,
@@ -74,10 +75,13 @@ class NoteDraftViewSet(GenericViewSet):
 
     def partial_update(self, request, pk=None):
         note = self.get_object()
-        if refusal := _change_refusal(note, request.user):
+        if refusal := _edit_refusal(note, request.user):
             return refusal
         title = _validated(DraftTitleSerializer, request.data)["title"]
-        self.block_service.rename(note, title)
+        try:
+            self.block_service.rename(note, title, allow_published=False)
+        except NotePublishedError:
+            return _published(note)
         return Response(NoteDraftSerializer(note).data)
 
     @action(detail=True, methods=["get"])
@@ -109,7 +113,7 @@ class NoteDraftViewSet(GenericViewSet):
     @action(detail=True, methods=["post"])
     def edits(self, request, pk=None):
         note = self.get_object()
-        if refusal := _change_refusal(note, request.user):
+        if refusal := _edit_refusal(note, request.user):
             return refusal
         params = _validated(DraftEditSerializer, request.data)
         expected = params["expected_version_id"]
@@ -120,7 +124,10 @@ class NoteDraftViewSet(GenericViewSet):
                 expected_version_id=expected,
                 edits=params["edits"],
                 created_via=NoteContent.CREATED_VIA_MCP,
+                allow_published=False,
             )
+        except NotePublishedError:
+            return _published(note)
         except StaleVersionError:
             # Read outside the lock; a version landing meanwhile is caught by
             # the next edit's check.
@@ -160,16 +167,18 @@ def _error(message: str, status_code=status.HTTP_400_BAD_REQUEST) -> Response:
     return Response({"detail": message}, status=status_code)
 
 
-def _change_refusal(note: Note, user) -> Response | None:
+def _edit_refusal(note: Note, user) -> Response | None:
     """The response refusing ``user``'s change to ``note``, or None if allowed."""
-    if is_published(note):
-        return _error(
-            f"draft {note.id} is published and can no longer be changed",
-            status.HTTP_409_CONFLICT,
-        )
     permissions = note.permissions
     if not (permissions.has_admin_user(user) or permissions.has_editor_user(user)):
         return _error(
             f"no edit permission on draft {note.id}", status.HTTP_403_FORBIDDEN
         )
     return None
+
+
+def _published(note: Note) -> Response:
+    return _error(
+        f"draft {note.id} is published and can no longer be changed",
+        status.HTTP_409_CONFLICT,
+    )
