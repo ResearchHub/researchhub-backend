@@ -1,5 +1,6 @@
 from .related_models.aggregate_purchase_model import AggregatePurchase
 from .related_models.balance_model import Balance
+from .related_models.daf_grant_pledge_model import DafGrantPledge
 from .related_models.endaoment_account_model import EndaomentAccount
 from .related_models.funding_distribution_model import FundingDistribution
 from .related_models.funding_pool_model import FundingPool
@@ -17,6 +18,7 @@ from .related_models.wallet_model import Wallet
 migratables = (
     AggregatePurchase,
     Balance,
+    DafGrantPledge,
     EndaomentAccount,
     FundingDistribution,
     FundingPool,
