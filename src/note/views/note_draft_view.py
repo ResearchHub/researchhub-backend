@@ -127,11 +127,9 @@ class NoteDraftViewSet(GenericViewSet):
             note.refresh_from_db(fields=["latest_version"])
             return Response(
                 {
-                    "detail": (
-                        f"draft {note.id} changed since version {expected}; "
-                        "nothing was saved. `current` is the draft as it is now: "
-                        "re-apply your edits to its block indices and version_id"
-                    ),
+                    "detail": f"draft {note.id} changed since version {expected}; "
+                    "nothing was saved. `current` is the draft as it is now: "
+                    "re-apply your edits to its block indices and version_id",
                     "current": {**self.block_service.read(note), **_state(note)},
                 },
                 status=status.HTTP_409_CONFLICT,
