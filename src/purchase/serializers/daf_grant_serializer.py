@@ -57,6 +57,9 @@ class ModeratorDafGrantSerializer(DafGrantSerializer):
     title = serializers.CharField(
         source="unified_document.get_display_title", read_only=True
     )
+    post_id = serializers.IntegerField(
+        source="unified_document.get_document.id", read_only=True
+    )
 
     class Meta(DafGrantSerializer.Meta):
         fields = DafGrantSerializer.Meta.fields + [
@@ -64,4 +67,5 @@ class ModeratorDafGrantSerializer(DafGrantSerializer):
             "last_name",
             "donor_email",
             "title",
+            "post_id",
         ]

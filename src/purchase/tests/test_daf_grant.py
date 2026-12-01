@@ -145,6 +145,9 @@ class DafGrantTests(APITestCase):
         [pending_grant] = pending_list.data["results"]
         self.assertEqual(pending_grant["id"], grant_id)
         self.assertEqual(pending_grant["donor_email"], self.donor.email)
+        self.assertEqual(
+            pending_grant["post_id"], self.fundraise.unified_document.get_document().id
+        )
 
     @patch.object(FundraiseNotificationService, "notify_contribution_authors")
     def test_receive_records_contribution(self, notify_contribution_authors):
