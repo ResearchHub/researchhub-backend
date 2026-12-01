@@ -6,7 +6,9 @@ from note.models import GrantSettings
 from note.services.grant_details_service import (
     NOT_RFP_NOTE,
     NOTE_PUBLISHED,
+    DetailsPublishedError,
     DraftDetailsError,
+    read_grant_details,
     update_grant_details,
 )
 from note.tests.helpers import create_note
@@ -68,7 +70,7 @@ class UpdateGrantDetailsTests(TestCase):
         post.save(update_fields=["note"])
 
         # Act
-        with self.assertRaises(DraftDetailsError) as raised:
+        with self.assertRaises(DetailsPublishedError) as raised:
             update_grant_details(self.note, self.user, {"organization": "Org"})
 
         # Assert
@@ -83,9 +85,50 @@ class UpdateGrantDetailsTests(TestCase):
         post.save(update_fields=["note"])
 
         # Act
-        with self.assertRaises(DraftDetailsError) as raised:
+        with self.assertRaises(DetailsPublishedError) as raised:
             update_grant_details(self.note, self.user, {"organization": "Org"})
 
         # Assert
         self.assertEqual(str(raised.exception), NOTE_PUBLISHED)
         self.assertFalse(GrantSettings.objects.filter(note=self.note).exists())
+
+
+class ReadGrantDetailsTests(TestCase):
+    def setUp(self):
+        self.user = create_random_authenticated_user("details_reader")
+        self.note, _ = create_note(self.user, organization=None)
+        self.note.document_type = GRANT
+        self.note.save(update_fields=["document_type"])
+
+    def test_lists_nothing_missing_for_a_complete_draft(self):
+        # Arrange
+        update_grant_details(
+            self.note,
+            self.user,
+            {
+                "amount": 50000,
+                "description": "Funding",
+                "contact_user_ids": [self.user.id],
+            },
+        )
+        self.note.preview_img = "https://example.com/cover.png"
+        self.note.save(update_fields=["preview_img"])
+
+        # Act
+        details = read_grant_details(self.note, self.user)
+
+        # Assert
+        self.assertEqual(details["missing"], [])
+
+    def test_lists_nothing_missing_once_published(self):
+        # Arrange
+        post = create_post(created_by=self.user, document_type=GRANT)
+        post.note = self.note
+        post.save(update_fields=["note"])
+
+        # Act
+        details = read_grant_details(self.note, self.user)
+
+        # Assert
+        self.assertTrue(details["published"])
+        self.assertEqual(details["missing"], [])
