@@ -42,14 +42,11 @@ class DafGrantSerializer(serializers.ModelSerializer):
 
 
 class DafGrantDonorSerializer(serializers.ModelSerializer):
-    """The name on the donor's DAF account and their address, given on confirm."""
+    """The name on the donor's DAF account and their address, if given on confirm."""
 
     class Meta:
         model = DafGrant
         fields = ["first_name", "last_name", "address_line1", "city"]
-        extra_kwargs = {
-            field: {"required": True, "allow_blank": False} for field in fields
-        }
 
 
 class ModeratorDafGrantSerializer(DafGrantSerializer):

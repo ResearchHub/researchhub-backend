@@ -58,17 +58,9 @@ class DafGrantTests(APITestCase):
         return self.client.post(f"/api/daf_grant/{grant_id}/{action}/")
 
     def _confirm_grant(self, grant_id: int) -> Response:
-        """Confirm the grant with the donor's name and address."""
+        """Confirm the grant as the donor, without a name or address."""
         self.client.force_authenticate(self.donor)
-        return self.client.post(
-            f"/api/daf_grant/{grant_id}/confirm/",
-            {
-                "first_name": "Ada",
-                "last_name": "Lovelace",
-                "address_line1": "1 Main St",
-                "city": "Boston",
-            },
-        )
+        return self.client.post(f"/api/daf_grant/{grant_id}/confirm/")
 
     def test_create_opens_grant_with_reference_code(self):
         """Posting a gift opens a started grant with its fee and purpose line."""
@@ -95,8 +87,8 @@ class DafGrantTests(APITestCase):
         # Assert
         self.assertEqual(response.data["id"], first_grant_id)
 
-    def test_confirm_saves_donor_and_follows_proposal(self):
-        """Confirming saves the donor's name and address and follows the proposal."""
+    def test_confirm_marks_grant_recommended_and_follows_proposal(self):
+        """Confirming with no donor details recommends the grant and follows it."""
         # Arrange
         grant_id = self._post_grant().data["id"]
 
@@ -105,7 +97,6 @@ class DafGrantTests(APITestCase):
 
         # Assert
         self.assertEqual(response.data["status"], DafGrant.Status.RECOMMENDED)
-        self.assertEqual(DafGrant.objects.get(id=grant_id).city, "Boston")
         self.assertTrue(Follow.objects.filter(user=self.donor).exists())
 
     def test_create_rejects_closed_fundraise(self):
