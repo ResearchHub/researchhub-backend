@@ -1,7 +1,7 @@
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from note.models import Note, NoteContent
+from note.models import GrantSettings, Note, NoteContent
 from note.services.note_creation_service import NoteCreationService
 from oauth.tests.helpers import (
     API_RESOURCE,
@@ -204,15 +204,20 @@ class NoteDraftApiTests(APITestCase):
         read = self._call("get", f"{URL}{draft.id}/blocks/")
         edited = self._edit(draft, None, [{"op": "insert", "at": 0, "blocks": ["A"]}])
         renamed = self._call("patch", f"{URL}{draft.id}/", {"title": "Renamed"})
+        detailed = self._call(
+            "patch", f"{URL}{draft.id}/grant_settings/", {"organization": "Org"}
+        )
 
         # Assert
         self.assertEqual(read.status_code, 200)
         self.assertTrue(read.data["published"])
         self.assertEqual(edited.status_code, 409)
         self.assertEqual(renamed.status_code, 409)
+        self.assertEqual(detailed.status_code, 409)
         draft.refresh_from_db()
         self.assertEqual(draft.title, "Draft")
         self.assertFalse(NoteContent.objects.filter(note=draft).exists())
+        self.assertFalse(GrantSettings.objects.filter(note=draft).exists())
 
     def test_needs_edit_permission_to_change_a_draft(self):
         # Arrange
@@ -223,12 +228,72 @@ class NoteDraftApiTests(APITestCase):
         read = self._call("get", f"{URL}{draft.id}/blocks/")
         edited = self._edit(draft, None, [{"op": "insert", "at": 0, "blocks": ["A"]}])
         renamed = self._call("patch", f"{URL}{draft.id}/", {"title": "Renamed"})
+        detailed = self._call(
+            "patch", f"{URL}{draft.id}/grant_settings/", {"organization": "Org"}
+        )
 
         # Assert
         self.assertEqual(read.status_code, 200)
         self.assertEqual(edited.status_code, 403)
         self.assertEqual(renamed.status_code, 403)
+        self.assertEqual(detailed.status_code, 403)
         self.assertFalse(NoteContent.objects.filter(note=draft).exists())
+        self.assertFalse(GrantSettings.objects.filter(note=draft).exists())
+
+    def test_reads_the_details_with_what_publishing_needs(self):
+        # Arrange
+        draft = self._create_draft()
+
+        # Act
+        response = self._call("get", f"{URL}{draft.id}/grant_settings/")
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["missing"],
+            ["amount", "description", "contact_user_ids", "cover_image"],
+        )
+        self.assertEqual(response.data["current_user"]["user_id"], self.user.id)
+        self.assertTrue(response.data["url"].endswith(f"?note={draft.id}"))
+
+    def test_updates_the_details(self):
+        # Arrange
+        draft = self._create_draft()
+
+        # Act
+        response = self._call(
+            "patch",
+            f"{URL}{draft.id}/grant_settings/",
+            {
+                "amount": 50000,
+                "description": "Funding for open climate models.",
+                "contact_user_ids": [self.user.id],
+            },
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["amount"], "50000.00")
+        self.assertEqual(response.data["missing"], ["cover_image"])
+        settings = GrantSettings.objects.get(note=draft)
+        self.assertEqual(settings.description, "Funding for open climate models.")
+        self.assertEqual(list(settings.contacts.all()), [self.user])
+
+    def test_rejects_invalid_details(self):
+        # Arrange
+        draft = self._create_draft()
+
+        # Act
+        response = self._call(
+            "patch",
+            f"{URL}{draft.id}/grant_settings/",
+            {"application_visibility": "SOMETIMES"},
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("application_visibility", response.data["detail"])
+        self.assertFalse(GrantSettings.objects.filter(note=draft).exists())
 
     def test_requires_the_draft_scope(self):
         # Arrange

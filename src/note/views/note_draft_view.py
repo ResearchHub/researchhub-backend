@@ -14,6 +14,12 @@ from note.serializers.note_draft_serializer import (
     draft_url,
     is_published,
 )
+from note.services.grant_details_service import (
+    DetailsPublishedError,
+    DraftDetailsError,
+    read_grant_details,
+    update_grant_details,
+)
 from note.services.note_block_service import (
     InvalidBlockEditsError,
     NoteBlockService,
@@ -151,6 +157,25 @@ class NoteDraftViewSet(GenericViewSet):
                 **_state(note),
             }
         )
+
+    @action(detail=True, methods=["get"])
+    def grant_settings(self, request, pk=None):
+        note = self.get_object()
+        details = read_grant_details(note, request.user)
+        return Response({**details, "url": draft_url(note)})
+
+    @grant_settings.mapping.patch
+    def patch_grant_settings(self, request, pk=None):
+        note = self.get_object()
+        if refusal := _edit_refusal(note, request.user):
+            return refusal
+        try:
+            details = update_grant_details(note, request.user, request.data)
+        except DetailsPublishedError:
+            return _published(note)
+        except DraftDetailsError as exc:
+            return _error(str(exc))
+        return Response({**details, "url": draft_url(note)})
 
 
 def _validated(serializer_class, data) -> dict:
