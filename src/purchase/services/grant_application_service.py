@@ -81,7 +81,7 @@ class GrantApplicationService:
             document = application.grant.unified_document
 
         subject = (
-            f"{applicant.author_profile.full_name} has applied to your RFP "
+            f"{applicant.public_full_name} has applied to your RFP "
             f"{application.grant.unified_document.get_display_title()}"
         )
         context = {
