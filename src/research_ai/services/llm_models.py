@@ -43,6 +43,7 @@ OPENROUTER_KIMI = "moonshotai/kimi-k3.1-pro"
 # K3 is cheaper per input token for that short job.
 OPENROUTER_KIMI_K3 = "moonshotai/kimi-k3"
 OPENAI_GPT_LUNA = "gpt-6-luna"
+OPENROUTER_GPT_LUNA = "openai/gpt-6-luna"
 
 # What each agent adapter runs when a model ref names no model.
 CLAUDE_PLATFORM_AGENT = ModelRole(CLAUDE_PLATFORM, CLAUDE_OPUS)
@@ -57,6 +58,10 @@ EXPERT_FINDER = ModelRole(OPENAI, OPENAI_GPT_LUNA)
 PEER_REVIEW = ModelRole(BEDROCK, BEDROCK_CLAUDE_OPUS)
 PEER_REVIEW_WEB_CONTEXT = ModelRole(OPENAI, OPENAI_GPT_LUNA)
 SOCIAL_SHARE = ModelRole(OPENROUTER, OPENROUTER_KIMI_K3)
+# "Ask about this proposal": cached chip answers, and typed questions. Two roles
+# so the public chips can move to a stronger model on their own.
+PAGE_ASK_PRECOMPUTE = ModelRole(OPENROUTER, OPENROUTER_GPT_LUNA)
+PAGE_ASK = ModelRole(OPENROUTER, OPENROUTER_GPT_LUNA)
 
 ROLES = (
     CLAUDE_PLATFORM_AGENT,
@@ -68,6 +73,8 @@ ROLES = (
     PEER_REVIEW,
     PEER_REVIEW_WEB_CONTEXT,
     SOCIAL_SHARE,
+    PAGE_ASK_PRECOMPUTE,
+    PAGE_ASK,
 )
 
 # Where a research_ai conversation moves once its own model refuses a turn, as

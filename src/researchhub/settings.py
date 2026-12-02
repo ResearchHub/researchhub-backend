@@ -959,6 +959,13 @@ EXPERT_FINDER_OUTREACH_ENABLED = (
     os.environ.get("EXPERT_FINDER_OUTREACH_ENABLED", "false").lower() == "true"
 )
 
+# "Ask about this proposal". Off unless the env var is exactly "true": a missing
+# var means off. Free text needs both switches.
+PAGE_ASK_ENABLED = os.environ.get("PAGE_ASK_ENABLED", "false").lower() == "true"
+PAGE_ASK_FREE_TEXT_ENABLED = (
+    os.environ.get("PAGE_ASK_FREE_TEXT_ENABLED", "false").lower() == "true"
+)
+
 WEB3_NETWORK = os.environ.get("WEB3_NETWORK", keys.WEB3_NETWORK)
 WEB3_KEYSTORE_SECRET_ID = os.environ.get(
     "WEB3_KEYSTORE_SECRET_ID", keys.WEB3_KEYSTORE_SECRET_ID

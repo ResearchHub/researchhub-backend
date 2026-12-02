@@ -14,6 +14,7 @@ from .expert import Expert
 from .expert_search import ExpertSearch
 from .generated_email import GeneratedEmail
 from .message_screening import AgentMessageScreening
+from .page_ask import PageAskChip, PageAskChipSet, PageAskState
 from .proposal_draft import ProposalDraft
 from .recruiting import (
     RecruiterProfile,
@@ -43,6 +44,9 @@ __all__ = [
     "LLMUsageEvent",
     "NoteAgentConversation",
     "NoteCoverLogo",
+    "PageAskChip",
+    "PageAskChipSet",
+    "PageAskState",
     "ProposalDraft",
     "RecruiterProfile",
     "RecruitingCandidate",
