@@ -19,7 +19,6 @@ from research_ai.models import (
     ExpertSearch,
     GeneratedEmail,
     ProposalDraft,
-    RecruiterProfile,
     SearchExpert,
 )
 from research_ai.services.agent import validate_model_ref
@@ -1192,33 +1191,6 @@ class CoverImageGenerationCreateSerializer(serializers.Serializer):
     )
 
 
-class RecruiterOnboardingSerializer(serializers.ModelSerializer):
-    """The onboarding screen: company, what they hire for, terms acceptance.
-
-    Both text fields are trimmed, required and capped at the model's lengths.
-    """
-
-    accept_terms = serializers.BooleanField()
-
-    class Meta:
-        model = RecruiterProfile
-        fields = ["company", "hiring_focus", "accept_terms"]
-
-    def validate_accept_terms(self, value):
-        if value is not True:
-            raise serializers.ValidationError("You must accept the terms to continue.")
-        return value
-
-
-class RecruiterProfileSerializer(serializers.ModelSerializer):
-    onboarded_date = serializers.DateTimeField(source="created_date", read_only=True)
-
-    class Meta:
-        model = RecruiterProfile
-        fields = ["company", "hiring_focus", "onboarded_date"]
-        read_only_fields = fields
-
-
 class RecruitingSubscriptionSerializer(serializers.Serializer):
     """A live ``Subscription``, as the account's plan shows it."""
 
@@ -1244,12 +1216,11 @@ class RecruitingPlanSerializer(serializers.Serializer):
 
 
 class RecruitingAccessSerializer(serializers.Serializer):
-    """A ``RecruitingAccess``: ``status``, the profile when ready, and ``plan``.
+    """A ``RecruitingAccess``: ``status`` and ``plan``.
 
-    Serializes ``{"status", "profile", "plan"}``; ``plan`` is left out when
-    the instance has none.
+    Serializes ``{"status", "plan"}``; ``plan`` is left out when the instance
+    has none.
     """
 
     status = serializers.CharField(read_only=True)
-    profile = RecruiterProfileSerializer(read_only=True, allow_null=True)
     plan = RecruitingPlanSerializer(read_only=True, required=False)

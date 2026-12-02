@@ -50,7 +50,6 @@ from research_ai.tests.agent.persistence_test_helpers import (
     text_turn,
 )
 from research_ai.tests.notebook_chat.test_people_search_tools import FakeOpenAlex
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 from research_ai.tests.recruiting_chat.test_recruiting_chat_views import (
     CHATS_URL,
     MODEL_SETTINGS,
@@ -102,7 +101,6 @@ def _full_access(conversation):
 class FreeLimitsApiTests(APITestCase):
     def setUp(self):
         self.free = _user("free")
-        onboard_recruiter(self.free)
         self.client.force_authenticate(self.free)
 
     def _send(self, conversation, text="Hiring a protein chemist"):
@@ -269,7 +267,6 @@ class HiddenPeopleTests(APITestCase):
 
     def setUp(self):
         self.free = _user("free")
-        onboard_recruiter(self.free)
         self.client.force_authenticate(self.free)
         self.conversation = _chat(self.free, "Brief", people=LIST_SIZE)
         self.url = f"{CHATS_URL}{self.conversation.id}/"

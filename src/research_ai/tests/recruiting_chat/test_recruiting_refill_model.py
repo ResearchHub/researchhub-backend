@@ -38,7 +38,6 @@ from research_ai.tests.agent.persistence_test_helpers import (
     text_turn,
     tool_turn,
 )
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 from research_ai.tests.recruiting_chat.refill_helpers import (
     ADMISSION,
     BRIEF,
@@ -368,7 +367,6 @@ class RefillViewTests(APITestCase):
 
     def sign_in(self, name, **fields):
         user = make_user(name, **fields)
-        onboard_recruiter(user)
         self.client.force_authenticate(user)
         return user
 

@@ -36,7 +36,6 @@ from research_ai.services.recruiting_chat.list_service import (
 from research_ai.services.recruiting_chat.service import RecruitingChatService
 from research_ai.services.recruiting_chat.workflow import RecruitingWorkflow
 from research_ai.tasks import find_recruiting_email_task
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 
 CHATS_URL = "/api/research_ai/recruiting/chats/"
 SOURCE = "https://www.uni.example.edu/people/"
@@ -547,7 +546,6 @@ class RecruitingWorkflowEmailToolTests(TestCase):
 class RecruitingEmailViewTests(APITestCase):
     def setUp(self):
         self.owner = _user("owner", is_staff=True)
-        onboard_recruiter(self.owner)
         self.conversation = _listed(self.owner, 1, 2)
 
     def _url(self, openalex_id, conversation=None):
@@ -602,7 +600,6 @@ class RecruitingEmailViewTests(APITestCase):
     def test_someone_elses_chat_is_404(self):
         # Arrange
         other = _user("other", is_staff=True)
-        onboard_recruiter(other)
         self.client.force_authenticate(other)
 
         # Act
@@ -614,7 +611,6 @@ class RecruitingEmailViewTests(APITestCase):
     def test_an_account_without_a_pass_is_refused(self):
         # Arrange
         regular = _user("regular")
-        onboard_recruiter(regular)
         conversation = _listed(regular, 1)
         self.client.force_authenticate(regular)
 
@@ -632,16 +628,16 @@ class RecruitingEmailViewTests(APITestCase):
         )
         delay.assert_not_called()
 
-    def test_an_account_that_has_not_onboarded_gets_the_onboarding_code(self):
+    def test_a_blocked_account_gets_the_unavailable_code(self):
         # Arrange
-        self.client.force_authenticate(_user("new_staff", is_staff=True))
+        self.client.force_authenticate(_user("blocked", probable_spammer=True))
 
         # Act
         response, _delay = self._post("A1")
 
         # Assert
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json()["code"], "recruiting_onboarding_required")
+        self.assertEqual(response.json()["code"], "recruiting_unavailable")
 
     def test_too_many_lookups_running_is_429(self):
         # Arrange

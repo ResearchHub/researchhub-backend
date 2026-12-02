@@ -301,11 +301,11 @@ class RecruitingRefillJob(DefaultModel):
 
 
 class RecruiterProfile(DefaultModel):
-    """The recruiter mark: the account completed recruiting onboarding.
+    """What an account entered on the recruiting onboarding screen.
 
-    One per user, created by the onboarding screen and needed (with being
-    allowed to onboard) to use Scientist Finder. It has no other
-    effect on the account.
+    That screen is gone and nothing creates or reads these any more: any
+    account that is not blocked may use Scientist Finder. The rows are kept
+    for the company and hiring focus early recruiters gave.
     """
 
     user = models.OneToOneField(
