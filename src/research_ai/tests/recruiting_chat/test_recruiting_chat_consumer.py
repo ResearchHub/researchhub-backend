@@ -15,7 +15,6 @@ from research_ai.consumers import (
 )
 from research_ai.services.notebook_chat.events import EVENT_TYPE, conversation_group
 from research_ai.services.recruiting_chat.service import RecruitingChatService
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 
 application = URLRouter(research_ai.routing.websocket_urlpatterns)
 
@@ -48,21 +47,10 @@ class RecruitingChatConsumerTests(TransactionTestCase):
             email="blocked@researchhub_test.com",
             probable_spammer=True,
         )
-        self.new_staff = user_model.objects.create_user(
-            username="newstaff@researchhub_test.com",
-            password="password",
-            email="newstaff@researchhub_test.com",
-            is_staff=True,
-        )
-        onboard_recruiter(self.user)
-        onboard_recruiter(self.moderator)
-        onboard_recruiter(self.regular_user)
-        onboard_recruiter(self.blocked_user)
         service = RecruitingChatService()
         self.conversation = service.create_conversation(self.user)
         self.regular_conversation = service.create_conversation(self.regular_user)
         self.blocked_conversation = service.create_conversation(self.blocked_user)
-        self.new_staff_conversation = service.create_conversation(self.new_staff)
 
     async def _connect(self, user, *, conversation_id=None):
         conversation_id = (
@@ -86,8 +74,8 @@ class RecruitingChatConsumerTests(TransactionTestCase):
         # Assert
         self.assertEqual(response["code"], CLOSE_UNAUTHENTICATED)
 
-    async def test_a_user_who_may_not_onboard_is_forbidden(self):
-        # Act: blocked, even onboarded and on a chat of their own.
+    async def test_a_blocked_user_is_forbidden(self):
+        # Act: on a chat of their own.
         _communicator, response = await self._connect(
             self.blocked_user, conversation_id=self.blocked_conversation.id
         )
@@ -96,17 +84,7 @@ class RecruitingChatConsumerTests(TransactionTestCase):
         self.assertEqual(response["type"], "websocket.close")
         self.assertEqual(response["code"], CLOSE_FORBIDDEN)
 
-    async def test_a_user_who_has_not_onboarded_is_forbidden(self):
-        # Act: privileged, on a chat of their own.
-        _communicator, response = await self._connect(
-            self.new_staff, conversation_id=self.new_staff_conversation.id
-        )
-
-        # Assert
-        self.assertEqual(response["type"], "websocket.close")
-        self.assertEqual(response["code"], CLOSE_FORBIDDEN)
-
-    async def test_an_onboarded_default_user_is_admitted(self):
+    async def test_a_default_user_is_admitted_with_no_setup(self):
         # Act
         communicator, response = await self._connect(
             self.regular_user, conversation_id=self.regular_conversation.id

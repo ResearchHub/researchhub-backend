@@ -46,12 +46,11 @@ class ResearchAIBudgetPermission(AuthorizationBasedPermission):
 class RecruitingChatPermission(AuthorizationBasedPermission):
     """Who may use Scientist Finder -- the one place that decides it.
 
-    A user may if they may onboard and have onboarded
-    (``RecruiterOnboardingService.access``). The REST views and the WebSocket
-    consumer both ask it. A refused REST request gets a 403 whose body carries
-    ``code``: ``recruiting_onboarding_required`` (may onboard, has not) or
-    ``recruiting_unavailable`` (may not onboard). Unauthenticated requests are
-    left to ``IsAuthenticated``, which runs first.
+    Any account whose Research AI tier is not blocked may
+    (``RecruitingGateService.access``). The REST views and the WebSocket
+    consumer both ask it. A refused REST request gets a 403 with ``code:
+    recruiting_unavailable``. Unauthenticated requests are left to
+    ``IsAuthenticated``, which runs first.
     """
 
     message = "Not allowed to use Scientist Finder."
@@ -64,11 +63,11 @@ class RecruitingChatPermission(AuthorizationBasedPermission):
 
     @staticmethod
     def access(user):
-        from research_ai.services.recruiting_chat.onboarding_service import (
-            RecruiterOnboardingService,
+        from research_ai.services.recruiting_chat.gate_service import (
+            RecruitingGateService,
         )
 
-        return RecruiterOnboardingService().access(user)
+        return RecruitingGateService().access(user)
 
     @classmethod
     def allows(cls, user) -> bool:
@@ -81,28 +80,6 @@ class RecruitingChatPermission(AuthorizationBasedPermission):
         refusal = cls.access(user).refusal()
         if refusal is not None:
             raise PermissionDenied(refusal)
-        return True
-
-
-class RecruitingOnboardingPermission(BasePermission):
-    """Who may onboard to Scientist Finder.
-
-    A refused request gets a 403 with ``code: recruiting_unavailable``.
-    """
-
-    def has_permission(self, request, view):
-        from research_ai.services.recruiting_chat.onboarding_service import (
-            UNAVAILABLE_CODE,
-            UNAVAILABLE_DETAIL,
-            RecruiterOnboardingService,
-        )
-
-        if not getattr(request.user, "is_authenticated", False):
-            return False
-        if not RecruiterOnboardingService().may_onboard(request.user):
-            raise PermissionDenied(
-                {"detail": UNAVAILABLE_DETAIL, "code": UNAVAILABLE_CODE}
-            )
         return True
 
 

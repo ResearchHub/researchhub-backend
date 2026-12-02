@@ -16,7 +16,6 @@ from research_ai.services.usage_budget import (
     UsageLimitExceededError,
     UsageWorkInProgressError,
 )
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 from research_ai.tests.recruiting_chat.test_recruiting_chat_views import (
     CHATS_URL,
     MODEL_SETTINGS,
@@ -42,7 +41,6 @@ class RecruitingFiltersViewTests(APITestCase):
             email="owner@researchhub_test.com",
             is_staff=True,
         )
-        onboard_recruiter(self.owner)
         self.client.force_authenticate(self.owner)
         self.chat_id = self.client.post(CHATS_URL, {}, format="json").data[
             "conversation_id"
@@ -191,7 +189,6 @@ class RecruitingFiltersViewTests(APITestCase):
             username="regular@researchhub_test.com",
             email="regular@researchhub_test.com",
         )
-        onboard_recruiter(user)
         self.client.force_authenticate(user)
         chat_id = self.client.post(CHATS_URL, {}, format="json").data["conversation_id"]
 
@@ -214,7 +211,6 @@ class RecruitingFiltersViewTests(APITestCase):
             email="other@researchhub_test.com",
             is_staff=True,
         )
-        onboard_recruiter(other)
         self.client.force_authenticate(other)
 
         # Act
@@ -289,7 +285,6 @@ class RecruitingInstitutionSearchViewTests(APITestCase):
             email="owner@researchhub_test.com",
             is_staff=True,
         )
-        onboard_recruiter(user)
         self.client.force_authenticate(user)
 
     def _get(self, query, client):
@@ -446,7 +441,6 @@ class RecruitingFilterOptionsViewTests(APITestCase):
             email="owner@researchhub_test.com",
             is_staff=True,
         )
-        onboard_recruiter(self.recruiter)
 
     def test_returns_countries_chips_and_named_regions(self):
         # Arrange
@@ -482,10 +476,10 @@ class RecruitingFilterOptionsViewTests(APITestCase):
 
     def test_needs_the_same_access_as_the_institution_search(self):
         # Arrange
-        not_onboarded = get_user_model().objects.create_user(
-            username="newstaff@researchhub_test.com",
-            email="newstaff@researchhub_test.com",
-            is_staff=True,
+        blocked = get_user_model().objects.create_user(
+            username="blocked@researchhub_test.com",
+            email="blocked@researchhub_test.com",
+            probable_spammer=True,
         )
         regular = get_user_model().objects.create_user(
             username="regular@researchhub_test.com",
@@ -493,8 +487,8 @@ class RecruitingFilterOptionsViewTests(APITestCase):
         )
         cases = (
             (None, 401),
-            (not_onboarded, 403),
-            (regular, 403),
+            (blocked, 403),
+            (regular, 200),
             (self.recruiter, 200),
         )
 
