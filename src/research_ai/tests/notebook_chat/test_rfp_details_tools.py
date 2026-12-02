@@ -28,9 +28,11 @@ from user.tests.helpers import create_random_authenticated_user
 class RFPDetailsToolsetTests(TestCase):
     def setUp(self):
         self.user = create_random_authenticated_user("rfp_details_user")
-        self.user.first_name = "Ada"
-        self.user.last_name = "Lovelace"
-        self.user.save(update_fields=["first_name", "last_name"])
+        # Tools name people by their author profile, which holds the public name.
+        author = self.user.author_profile
+        author.first_name = "Ada"
+        author.last_name = "Lovelace"
+        author.save(update_fields=["first_name", "last_name"])
         self.colleague = create_random_authenticated_user("rfp_details_colleague")
         self.note, _ = create_note(self.user, organization=None)
         self.note.document_type = GRANT

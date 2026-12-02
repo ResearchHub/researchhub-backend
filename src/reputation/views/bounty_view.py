@@ -656,9 +656,7 @@ class BountyViewSet(viewsets.ModelViewSet):
             # Build response using the successfully processed solutions
             awarded_solutions = []
             for solution in processed_solutions:
-                first_name = solution.created_by.first_name
-                last_name = solution.created_by.last_name
-                creator_name = f"{first_name} {last_name}".strip()
+                creator_name = solution.created_by.public_full_name
                 awarded_solutions.append(
                     {
                         "id": solution.id,

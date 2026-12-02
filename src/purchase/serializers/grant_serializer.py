@@ -239,8 +239,8 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             contributors.append(
                 {
                     "id": entry.user.id,
-                    "first_name": entry.user.first_name,
-                    "last_name": entry.user.last_name,
+                    "first_name": entry.user.public_first_name,
+                    "last_name": entry.user.public_last_name,
                     "profile_image": profile_image,
                     "total_contribution": {
                         "rsc": entry.total_rsc,

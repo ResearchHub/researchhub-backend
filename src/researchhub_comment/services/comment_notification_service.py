@@ -19,7 +19,7 @@ def notify_mentioned_users(comment_id: int, recipient_ids: list[int]) -> None:
     unified_document = comment.thread.unified_document
     notifications = NotificationService()
     emails = EmailService()
-    subject = f"{author.author_profile.full_name} mentioned you in a comment"
+    subject = f"{author.public_full_name} mentioned you in a comment"
     body = (
         ""
         if comment.thread.permissions.exists()

@@ -121,8 +121,7 @@ def _missing(note: Note, settings: GrantSettings, contacts) -> list[str]:
 
 
 def _user_ref(user) -> dict:
-    name = f"{user.first_name or ''} {user.last_name or ''}".strip()
-    return {"user_id": user.id, "name": name}
+    return {"user_id": user.id, "name": user.public_full_name}
 
 
 def _details_payload(args: dict) -> dict:

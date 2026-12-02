@@ -162,7 +162,7 @@ class Notification(models.Model):
         item = self.item
         document = item.unified_document.get_document()
         action_user = self.action_user
-        action_user_name = action_user.first_name
+        action_user_name = action_user.public_first_name
         document_url = self._create_frontend_doc_link()
 
         return [
@@ -184,7 +184,7 @@ class Notification(models.Model):
 
     def _format_rsc_support_on_doc(self):
         action_user = self.action_user
-        action_user_name = action_user.first_name
+        action_user_name = action_user.public_first_name
         reviews_url = f"{self._create_frontend_doc_link()}/reviews"
 
         return [
@@ -207,7 +207,7 @@ class Notification(models.Model):
 
     def _format_rsc_support_on_dis(self):
         action_user = self.action_user
-        action_user_name = action_user.first_name
+        action_user_name = action_user.public_first_name
         base_url = self._create_frontend_doc_link()
         conversation_url = f"{base_url}/conversation"
 
@@ -253,7 +253,7 @@ class Notification(models.Model):
         """Format a new top-level comment on a document as a new thread."""
         document = self.unified_document.get_document()
         action_user = self.action_user
-        action_user_name = action_user.first_name
+        action_user_name = action_user.public_first_name
         doc_title = self._truncate_title(document.title)
         base_url = self._create_frontend_doc_link()
         comment_url = self.item.get_frontend_view_link()
@@ -280,7 +280,7 @@ class Notification(models.Model):
     def _format_comment_on_comment(self):
         item = self.item
         action_user = self.action_user
-        action_user_name = action_user.first_name
+        action_user_name = action_user.public_first_name
         base_url = self._create_frontend_doc_link()
         comment_url = item.get_frontend_view_link()
         comment_plain_text = item.plain_text
@@ -311,7 +311,7 @@ class Notification(models.Model):
 
     def _format_comment_user_mention(self):
         action_user = self.action_user
-        action_user_name = action_user.first_name
+        action_user_name = action_user.public_first_name
         comment_url = self.item.get_frontend_view_link()
 
         return [
@@ -334,7 +334,7 @@ class Notification(models.Model):
     def _format_bounty_payout(self):
         unified_document = self.unified_document
         action_user = self.action_user
-        action_user_name = action_user.first_name
+        action_user_name = action_user.public_first_name
         document = unified_document.get_document()
         doc_title = self._truncate_title(title=document.title)
         base_url = unified_document.frontend_view_link()
@@ -401,7 +401,7 @@ class Notification(models.Model):
         return [
             {
                 "type": "link",
-                "value": self.action_user.first_name,
+                "value": self.action_user.public_first_name,
                 "extra": '["bold", "link"]',
                 "link": self.action_user.frontend_view_link(),
             },
@@ -461,7 +461,7 @@ class Notification(models.Model):
 
     def _format_grant_application_submitted(self) -> tuple[list, str | None]:
         action_user = self.action_user
-        action_user_name = action_user.first_name
+        action_user_name = action_user.public_first_name
         document = self.unified_document.get_document()
         doc_title = self._truncate_title(document.title)
         base_url = self._create_frontend_doc_link()
@@ -488,7 +488,7 @@ class Notification(models.Model):
 
     def _format_proposal_peer_review(self) -> tuple[list, str | None]:
         action_user = self.action_user
-        action_user_name = action_user.first_name
+        action_user_name = action_user.public_first_name
         document = self.unified_document.get_document()
         doc_title = self._truncate_title(document.title)
         base_url = self._create_frontend_doc_link()
