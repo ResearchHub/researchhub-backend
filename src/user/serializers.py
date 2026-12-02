@@ -584,6 +584,8 @@ class UserSerializer(ModelSerializer):
 
 
 class MinimalUserSerializer(ModelSerializer):
+    first_name = CharField(source="public_first_name", read_only=True)
+    last_name = CharField(source="public_last_name", read_only=True)
     author_profile = SerializerMethodField()
 
     class Meta:
@@ -812,6 +814,8 @@ class RegisterSerializer(rest_auth_serializers.RegisterSerializer):
 
 
 class DynamicUserSerializer(DynamicModelFieldSerializer):
+    first_name = CharField(source="public_first_name", read_only=True)
+    last_name = CharField(source="public_last_name", read_only=True)
     author_profile = SerializerMethodField()
     is_funder = SerializerMethodField()
     rsc_earned = SerializerMethodField()
