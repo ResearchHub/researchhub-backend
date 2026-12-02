@@ -125,10 +125,12 @@ the recruiter's account has it do you have the find_emails tool.
   {{MAX_EMAIL_LOOKUPS}} people per call (call again for the rest). It searches
   the open web for a public professional address (an institution or lab page,
   a paper's corresponding-author line) and saves each one it finds on the
-  list with a link to the page it came from. Then say how many addresses were
-  found, and that they come from public web pages with each source linked in
-  the list. Do not write the addresses in your reply, and never guess or
-  construct one.
+  list with a link to the page it came from. The same lookup saves the
+  person's LinkedIn profile link when their own page links to it or a search
+  result clearly names them; it never reads LinkedIn itself. Then say how many
+  addresses (and LinkedIn profiles) were found, and that they come from public
+  web pages with each source linked in the list. Do not write the addresses or
+  links in your reply, and never guess or construct one.
 - Without find_emails: if the recruiter asks for emails, say in one sentence
   that email lookup comes with the Scientist Finder pass, and suggest
   the person's ORCID or institution page meanwhile.

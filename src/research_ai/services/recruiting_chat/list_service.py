@@ -132,6 +132,8 @@ CSV_HEADER = [
     "ORCID",
     "Email",
     "Email source",
+    "LinkedIn",
+    "LinkedIn source",
     "OpenAlex URL",
     "h-index",
     "Works",
@@ -1050,6 +1052,8 @@ class RecruitingListService:
 
         A ``found`` result keeps its address and source; ``not_found`` clears
         them; ``none`` (refused before it ran) keeps an address found earlier.
+        A LinkedIn profile is stored the same way: what a lookup that ran
+        found, or nothing, while a refused one keeps the earlier profile.
         Hidden people's results are stored too, without a version bump: the
         list shows nothing of them. People dropped or removed are skipped.
         """
@@ -1074,6 +1078,8 @@ class RecruitingListService:
                         "email_status",
                         "email",
                         "email_source_url",
+                        "linkedin_url",
+                        "linkedin_source_url",
                         "email_checked_at",
                         "updated_date",
                     ],
@@ -1099,6 +1105,10 @@ class RecruitingListService:
             entry.email_status = result.status
             entry.email = result.email if found else ""
             entry.email_source_url = result.source_url if found else ""
+            entry.linkedin_url = result.linkedin_url
+            entry.linkedin_source_url = (
+                result.linkedin_source_url if result.linkedin_url else ""
+            )
         entry.email_checked_at = now
         entry.updated_date = now
 
@@ -1161,6 +1171,7 @@ class RecruitingListService:
                     **agent_person(entry, filters),
                     "email": entry.email,
                     "email_status": entry.email_status,
+                    "linkedin_url": entry.linkedin_url,
                 }
                 for rank, entry in enumerate(entries, start=1)
             ],
@@ -1261,6 +1272,8 @@ class RecruitingListService:
             "email": entry.email,
             "email_source_url": entry.email_source_url,
             "email_status": entry.email_status,
+            "linkedin_url": entry.linkedin_url,
+            "linkedin_source_url": entry.linkedin_source_url,
             "h_index": entry.h_index,
             "works_count": entry.works_count,
             "cited_by_count": entry.cited_by_count,
@@ -1313,6 +1326,8 @@ class RecruitingListService:
                         entry.orcid,
                         entry.email,
                         entry.email_source_url,
+                        entry.linkedin_url,
+                        entry.linkedin_source_url,
                         openalex_url(entry.openalex_id),
                         entry.h_index,
                         entry.works_count,

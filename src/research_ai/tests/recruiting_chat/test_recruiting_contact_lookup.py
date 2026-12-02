@@ -19,10 +19,16 @@ from research_ai.services.recruiting_chat.contact_lookup import (
     ContactLookupService,
     ContactQuery,
     Page,
+    PageDeniedError,
     PageReader,
     PageUnavailableError,
+    denied,
     email_on_page,
     emails_in,
+)
+from research_ai.services.recruiting_chat.linkedin import (
+    linkedin_profile,
+    names_person,
 )
 from research_ai.services.usage_budget.config import (
     RECRUITING_CONTACT_LOOKUP_FEATURE,
@@ -37,6 +43,8 @@ MODEL_REF = "claude_platform:claude-opus-5-5"
 PROFILE_URL = "https://www.uni.example.edu/people/ash"
 SNIPPET_URL = "https://lab.example.org/team"
 PAPER_URL = "https://doi.org/10.1/paper"
+LINKEDIN = "https://www.linkedin.com/in/ash-placeholder-1a2b3c"
+OTHER_LINKEDIN = "https://www.linkedin.com/in/ash-placeholder-99"
 
 QUERY = ContactQuery(
     openalex_id="A1",
@@ -235,6 +243,158 @@ class ContactLookupServiceTests(TestCase):
             "Ash Placeholder (PI), ash@lab.example.org",
         )
 
+    def test_keeps_a_linkedin_profile_the_persons_page_links_to(self):
+        # Arrange
+        self.reader.pages[PROFILE_URL] = Page(
+            url=PROFILE_URL,
+            title=PROFILE_PAGE.title,
+            text=f"{PROFILE_PAGE.text}\n[LinkedIn](https://uk.linkedin.com/in/Ash-Placeholder-1a2b3c/)",
+        )
+        service = self._service(
+            [
+                tool_turn("t1", WEB_SEARCH, {"query": "Ash Placeholder"}),
+                tool_turn("t2", FETCH_PAGE, {"url": PROFILE_URL}),
+                tool_turn(
+                    "t3",
+                    SUBMIT,
+                    {
+                        "email": "Ash.Placeholder@Uni.example.edu",
+                        "source_url": PROFILE_URL,
+                        "linkedin_url": "https://uk.linkedin.com/in/Ash-Placeholder-1a2b3c/",
+                    },
+                ),
+            ]
+        )
+
+        # Act
+        result = service.find(QUERY, user=self.user)
+
+        # Assert: stored in one form, with the page that linked to it.
+        self.assertEqual(result.status, FOUND)
+        self.assertEqual(
+            (result.linkedin_url, result.linkedin_source_url), (LINKEDIN, PROFILE_URL)
+        )
+        self.assertEqual(self._tool_results()[1]["linkedin_profiles"], [LINKEDIN])
+
+    def test_keeps_a_linkedin_search_result_that_names_the_person(self):
+        # Arrange
+        self.search.results = [
+            {
+                "title": "Ásh Placeholder - Senior Scientist | LinkedIn",
+                "url": LINKEDIN,
+                "description": "University Placeholder. Chemistry.",
+            }
+        ]
+        service = self._service(
+            [
+                tool_turn("t1", WEB_SEARCH, {"query": "Ash Placeholder linkedin"}),
+                tool_turn("t2", SUBMIT, {"email": None, "linkedin_url": LINKEDIN}),
+            ]
+        )
+
+        # Act
+        result = service.find(QUERY, user=self.user)
+
+        # Assert: no address, but the profile, with no source page.
+        self.assertEqual(
+            (result.status, result.linkedin_url, result.linkedin_source_url),
+            (NOT_FOUND, LINKEDIN, ""),
+        )
+
+    def test_refuses_a_linkedin_profile_nothing_ties_to_the_person(self):
+        # Arrange: a result for someone else, and a URL the lookup never saw.
+        self.search.results = [
+            *SEARCH_RESULTS,
+            {"title": "Kim Other | LinkedIn", "url": OTHER_LINKEDIN, "description": ""},
+        ]
+        service = self._service(
+            [
+                tool_turn("t1", WEB_SEARCH, {"query": "Ash Placeholder"}),
+                tool_turn(
+                    "t2",
+                    SUBMIT,
+                    {
+                        "email": "ash@lab.example.org",
+                        "source_url": SNIPPET_URL,
+                        "linkedin_url": OTHER_LINKEDIN,
+                    },
+                ),
+                tool_turn(
+                    "t3",
+                    SUBMIT,
+                    {
+                        "email": "ash@lab.example.org",
+                        "source_url": SNIPPET_URL,
+                        "linkedin_url": LINKEDIN,
+                    },
+                ),
+                tool_turn(
+                    "t4",
+                    SUBMIT,
+                    {"email": "ash@lab.example.org", "source_url": SNIPPET_URL},
+                ),
+            ]
+        )
+
+        # Act
+        result = service.find(QUERY, user=self.user)
+
+        # Assert: both refused; the address alone is then recorded.
+        refusals = self._tool_results()[1:3]
+        self.assertTrue(all("LinkedIn URL" in r["error"] for r in refusals))
+        self.assertEqual((result.status, result.linkedin_url), (FOUND, ""))
+
+    def test_never_reads_linkedin_and_spends_no_page_read_on_it(self):
+        # Arrange
+        self.search.results = [
+            {"title": "Ash Placeholder | LinkedIn", "url": LINKEDIN, "description": ""}
+        ]
+        service = self._service(
+            [
+                tool_turn("t1", WEB_SEARCH, {"query": "Ash Placeholder"}),
+                *[tool_turn(f"f{i}", FETCH_PAGE, {"url": LINKEDIN}) for i in range(5)],
+                tool_turn("t2", FETCH_PAGE, {"url": PAPER_URL}),
+                tool_turn("t3", SUBMIT, {}),
+            ]
+        )
+
+        # Act
+        service.find(QUERY, user=self.user)
+
+        # Assert
+        self.assertEqual(self.reader.read_urls, [PAPER_URL])
+        self.assertIn("does not read pages on", self._tool_results()[1]["error"])
+
+    def test_an_address_from_a_denied_site_is_refused(self):
+        # Arrange
+        self.search.results = [
+            {
+                "title": "Ash Placeholder | ResearchGate",
+                "url": "https://www.researchgate.net/profile/Ash-Placeholder",
+                "description": "Contact ash@uni.example.edu",
+            }
+        ]
+        service = self._service(
+            [
+                tool_turn("t1", WEB_SEARCH, {"query": "Ash Placeholder"}),
+                tool_turn(
+                    "t2",
+                    SUBMIT,
+                    {
+                        "email": "ash@uni.example.edu",
+                        "source_url": "https://www.researchgate.net/profile/Ash-Placeholder",
+                    },
+                ),
+                text_turn("Done."),
+            ]
+        )
+
+        # Act
+        result = service.find(QUERY, user=self.user)
+
+        # Assert
+        self.assertEqual(result.status, NOT_FOUND)
+
     def test_nothing_found_is_a_normal_outcome(self):
         # Arrange
         service = self._service(
@@ -413,6 +573,52 @@ class EmailMatchingTests(PlainTestCase):
         )
 
 
+class LinkedInHelperTests(PlainTestCase):
+    def test_linkedin_profile_keeps_one_form_of_a_profile_url(self):
+        for url in (
+            "https://www.linkedin.com/in/Ash-Placeholder-1a2b3c",
+            "http://linkedin.com/in/ash-placeholder-1a2b3c/",
+            "https://de.linkedin.com/in/ash-placeholder-1a2b3c/en",
+            "https://www.linkedin.com/in/ash-placeholder-1a2b3c?trk=x#y",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(linkedin_profile(url), LINKEDIN)
+
+    def test_linkedin_profile_refuses_what_is_not_a_profile(self):
+        for url in (
+            "https://www.linkedin.com/company/placeholder",
+            "https://www.linkedin.com/in/ash-placeholder/details/experience",
+            "https://www.linkedin.com.evil.example/in/ash-placeholder",
+            "https://notlinkedin.com/in/ash-placeholder",
+            "ftp://www.linkedin.com/in/ash-placeholder",
+            "https://www.linkedin.com/in/a",
+            "",
+            None,
+        ):
+            with self.subTest(url=url):
+                self.assertIsNone(linkedin_profile(url))
+
+    def test_names_person_needs_two_names_as_whole_words(self):
+        self.assertTrue(names_person("Ash Q. Placeholder", "ÁSH PLACEHOLDER - Pfizer"))
+        self.assertFalse(names_person("Ash Q. Placeholder", "Ash Other - Pfizer"))
+        self.assertFalse(names_person("Ash Placeholder", "Ashley Placeholders"))
+        self.assertTrue(names_person("Placeholder", "Dr Placeholder"))
+        self.assertFalse(names_person("", "anything"))
+
+    def test_denied_covers_login_walled_sites_and_their_subdomains(self):
+        for url in (
+            LINKEDIN,
+            "https://uk.linkedin.com/in/x",
+            "https://www.researchgate.net/profile/x",
+            "https://scholar.google.co.uk/citations?user=x",
+            "https://x.com/someone",
+        ):
+            with self.subTest(url=url):
+                self.assertTrue(denied(url))
+        self.assertFalse(denied(PROFILE_URL))
+        self.assertFalse(denied("https://notlinkedin.com/in/x"))
+
+
 class PageReaderTests(PlainTestCase):
     def _reader(self, handler, fallback=None):
         return PageReader(
@@ -487,3 +693,44 @@ class PageReaderTests(PlainTestCase):
         # Act / Assert
         with self.assertRaises(PageUnavailableError):
             reader.read("file:///etc/passwd")
+
+    def test_adds_linkedin_profile_links_from_anywhere_on_the_page(self):
+        # Arrange
+        body = (
+            b"<html><body><main><p>Ash Placeholder</p></main><footer><a "
+            b'href="https://www.linkedin.com/in/ash-placeholder-1a2b3c/">in</a>'
+            b"</footer></body></html>"
+        )
+
+        def handler(request):
+            headers = {"content-type": "text/html"}
+            return httpx.Response(200, headers=headers, content=body)
+
+        # Act
+        page = self._reader(handler).read(PROFILE_URL)
+
+        # Assert
+        self.assertIn(f"LinkedIn links on the page: {LINKEDIN}", page.text)
+
+    def test_never_requests_a_denied_site_nor_asks_exa_for_it(self):
+        # Arrange
+        fallback = Mock(configured=True)
+        handler = Mock()
+
+        # Act / Assert
+        with self.assertRaises(PageDeniedError):
+            self._reader(handler, fallback).read(LINKEDIN)
+        handler.assert_not_called()
+        fallback.text.assert_not_called()
+
+    def test_refuses_a_redirect_to_a_denied_site_without_a_fallback(self):
+        # Arrange
+        fallback = Mock(configured=True)
+
+        def handler(request):
+            return httpx.Response(302, headers={"location": LINKEDIN})
+
+        # Act / Assert
+        with self.assertRaises(PageDeniedError):
+            self._reader(handler, fallback).read(PROFILE_URL)
+        fallback.text.assert_not_called()

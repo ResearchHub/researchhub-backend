@@ -40,6 +40,7 @@ from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 
 CHATS_URL = "/api/research_ai/recruiting/chats/"
 SOURCE = "https://www.uni.example.edu/people/"
+LINKEDIN = "https://www.linkedin.com/in/person-placeholder"
 
 
 def _user(name, **fields):
@@ -297,6 +298,64 @@ class RecruitingContactServiceTests(TestCase):
             (entry.email_status, entry.email), ("found", "a1@uni.example.edu")
         )
 
+    def test_run_lookup_stores_a_linkedin_profile_found_without_an_address(self):
+        # Arrange
+        answer = ContactResult(
+            NOT_FOUND, linkedin_url=LINKEDIN, linkedin_source_url=SOURCE
+        )
+        service = self._service(FakeLookup({"A1": answer}))
+        service.request_lookup(self.conversation, "A1")
+
+        # Act
+        service.run_lookup(_entry(self.conversation, "A1").id)
+
+        # Assert
+        entry = _entry(self.conversation, "A1")
+        self.assertEqual(
+            (
+                entry.email_status,
+                entry.email,
+                entry.linkedin_url,
+                entry.linkedin_source_url,
+            ),
+            ("not_found", "", LINKEDIN, SOURCE),
+        )
+
+    def test_a_lookup_that_ran_replaces_the_linkedin_profile_a_refused_one_keeps_it(
+        self,
+    ):
+        # Arrange
+        first = ContactResult(
+            FOUND, email="a1@x.org", source_url=SOURCE, linkedin_url=LINKEDIN
+        )
+        service = self._service(FakeLookup({"A1": first}))
+        service.request_lookup(self.conversation, "A1")
+        service.run_lookup(_entry(self.conversation, "A1").id)
+        refusing = self._service(FakeLookup({"A1": ContactLookupRefusedError()}))
+        refusing.request_lookup(self.conversation, "A1")
+        refusing.run_lookup(_entry(self.conversation, "A1").id)
+        kept = _entry(self.conversation, "A1").linkedin_url
+        empty = self._service(FakeLookup({"A1": ContactResult(NOT_FOUND)}))
+        empty.request_lookup(self.conversation, "A1")
+
+        # Act
+        empty.run_lookup(_entry(self.conversation, "A1").id)
+
+        # Assert
+        self.assertEqual(kept, LINKEDIN)
+        self.assertEqual(_entry(self.conversation, "A1").linkedin_url, "")
+
+    def test_find_emails_reports_linkedin_profiles_found(self):
+        # Arrange
+        answer = ContactResult(NOT_FOUND, linkedin_url=LINKEDIN)
+        service = self._service(FakeLookup({"A1": answer, "A2": _found("A2")}))
+
+        # Act
+        result = service.find_emails(self.conversation, ["A1", "A2"])
+
+        # Assert
+        self.assertEqual((result["found"], result["linkedin_found"]), (1, 1))
+
     def test_run_lookup_ignores_an_entry_not_searching(self):
         # Act
         status = self._service().run_lookup(_entry(self.conversation, "A1").id)
@@ -464,8 +523,15 @@ class RecruitingListEmailFieldsTests(TestCase):
     def setUp(self):
         self.user = _user("recruiter", is_staff=True)
         self.conversation = _listed(self.user, 1, 2)
+        answer = ContactResult(
+            FOUND,
+            email="a1@uni.example.edu",
+            source_url=SOURCE,
+            linkedin_url=LINKEDIN,
+            linkedin_source_url=SOURCE,
+        )
         RecruitingContactService(
-            lookup=FakeLookup({"A1": _found("A1")}), events=Mock()
+            lookup=FakeLookup({"A1": answer}), events=Mock()
         ).find_emails(self.conversation, ["A1"])
         self.lists = RecruitingListService()
 
@@ -477,6 +543,16 @@ class RecruitingListEmailFieldsTests(TestCase):
         self.assertEqual(
             [(p["email"], p["email_source_url"], p["email_status"]) for p in people],
             [("a1@uni.example.edu", SOURCE, "found"), ("", "", "none")],
+        )
+
+    def test_every_person_object_carries_the_linkedin_fields(self):
+        # Act
+        people = self.lists.representation(self.conversation)["people"]
+
+        # Assert
+        self.assertEqual(
+            [(p["linkedin_url"], p["linkedin_source_url"]) for p in people],
+            [(LINKEDIN, SOURCE), ("", "")],
         )
 
     def test_read_list_includes_each_persons_email_and_status(self):
@@ -502,6 +578,16 @@ class RecruitingListEmailFieldsTests(TestCase):
             ["0000-0000-0000-0001", "a1@uni.example.edu", SOURCE],
         )
         self.assertEqual(rows[2][orcid + 1 : orcid + 3], ["", ""])
+
+    def test_csv_has_linkedin_columns_after_the_email_source(self):
+        # Act
+        rows = list(csv.reader(io.StringIO(self.lists.export_csv(self.conversation))))
+
+        # Assert
+        start = CSV_HEADER.index("Email source") + 1
+        self.assertEqual(CSV_HEADER[start : start + 2], ["LinkedIn", "LinkedIn source"])
+        self.assertEqual(rows[1][start : start + 2], [LINKEDIN, SOURCE])
+        self.assertEqual(rows[2][start : start + 2], ["", ""])
 
 
 class RecruitingWorkflowEmailToolTests(TestCase):

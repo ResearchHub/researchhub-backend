@@ -1,4 +1,5 @@
-"""Email lookups for people on a recruiting list, on request only.
+"""Email lookups for people on a recruiting list, on request only. Each also
+looks for the person's LinkedIn profile link (see ``contact_lookup``).
 
 Two ways in, both for extended accounts only (the caller checks; see
 ``RecruitingPassService.is_extended``):
@@ -194,6 +195,7 @@ class RecruitingContactService:
             conversation, ids, skip_found=True, stale_after=STALE_LOOKUP_AFTER
         )
         statuses = dict(skipped)
+        linkedin_found = 0
         if started:
             self._changed(conversation)
             results = self._find_all(started, conversation.user)
@@ -201,6 +203,7 @@ class RecruitingContactService:
             statuses.update(
                 {openalex_id: result.status for openalex_id, result in results.items()}
             )
+            linkedin_found = sum(1 for r in results.values() if r.linkedin_url)
             refused = sum(1 for r in results.values() if r.status == REFUSED)
             if refused:
                 notes.append(
@@ -228,10 +231,11 @@ class RecruitingContactService:
         result = {
             "found": sum(1 for p in people if p["email_status"] == "found"),
             "not_found": sum(1 for p in people if p["email_status"] == NOT_FOUND),
+            "linkedin_found": linkedin_found,
             "people": people,
             "note": (
-                "Found addresses are saved on the list with their source page; "
-                "do not repeat them in the reply."
+                "Found addresses and LinkedIn profiles are saved on the list with "
+                "their source page; do not repeat them in the reply."
             ),
         }
         if notes:
