@@ -31,12 +31,12 @@ def build_recruiting_chat_system_prompt() -> str:
 
 
 def build_contact_lookup_system_prompt() -> str:
-    """The system prompt of one email lookup."""
+    """The system prompt of one email and LinkedIn lookup."""
     return load_template("recruiting_contact_lookup_system.txt")
 
 
 def build_contact_lookup_user_prompt(query, max_papers: int) -> str:
-    """The person an email lookup is for, from a ``ContactQuery``."""
+    """The person an email and LinkedIn lookup is for, from a ``ContactQuery``."""
     person = {
         "name": query.name,
         "institution": query.institution or None,
@@ -50,8 +50,9 @@ def build_contact_lookup_user_prompt(query, max_papers: int) -> str:
             for paper in query.papers[:max_papers]
         ],
     }
-    return "Find this researcher's public professional email address.\n\n" + json.dumps(
-        person, ensure_ascii=False, indent=2
+    return (
+        "Find this researcher's public professional email address and LinkedIn "
+        "profile.\n\n" + json.dumps(person, ensure_ascii=False, indent=2)
     )
 
 

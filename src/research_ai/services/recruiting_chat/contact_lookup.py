@@ -1,4 +1,5 @@
-"""Finding a listed researcher's public professional email address.
+"""Finding a listed researcher's public professional email address and
+LinkedIn profile.
 
 OpenAlex has no email addresses. A lookup runs a short agent with three
 tools: ``web_search`` (Brave), ``fetch_page`` (the page's text, read directly
@@ -14,6 +15,13 @@ address belongs to the person; the rule on what counts is the service's:
 - Pages are fetched only from URLs this lookup has seen: the person's paper
   and ORCID links, search results, and links on pages already fetched.
 
+The lookup also keeps a LinkedIn profile URL, without ever reading LinkedIn:
+pages on ``DENIED_HOSTS`` (LinkedIn, other sites behind a login, and contact
+data brokers) are never fetched, directly or through Exa, and are not accepted
+as an address's source. A profile URL counts only if a page this lookup read
+links to it, or a search result for it names the person (``names_person``);
+the first is stored with that page as its source, the second with none.
+
 Each lookup is bounded: ``ContactLookupConfig`` caps searches, fetches, model
 turns, output tokens and wall time. Model spend is checked against and
 recorded to the user's daily AI budget under
@@ -28,7 +36,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urldefrag, urljoin
+from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
 import httpx
 
@@ -46,6 +54,11 @@ from research_ai.services.agent import (
     split_model_ref,
 )
 from research_ai.services.agent.model_capabilities import model_capabilities
+from research_ai.services.recruiting_chat.linkedin import (
+    LINKEDIN_LINK,
+    linkedin_profile,
+    names_person,
+)
 from research_ai.services.usage_budget import (
     AgentLoopBudgetRecorder,
     UsageLimitExceededError,
@@ -82,6 +95,8 @@ _ACCEPT = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1"
 _HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 _TEXT_TYPES = frozenset({"text/plain"})
 _MAX_REDIRECTS = 5
+# The most mailto or LinkedIn links from a page's raw HTML added to its text.
+_MAX_RAW_LINKS = 20
 # The stored source's column width.
 _MAX_SOURCE_URL_CHARS = 2048
 
@@ -91,6 +106,40 @@ _ASSET_SUFFIX = re.compile(r"\.(?:png|jpe?g|gif|svg|webp|css|js)$", re.IGNORECAS
 _MAILTO = re.compile(r"mailto:([^\"'<>\s?]+)", re.IGNORECASE)
 _URL = re.compile(r"https?://[^\s<>\"'()\[\]]+")
 _TAG = re.compile(r"<[^>]+>")
+
+# Never fetched, and never an address's source: sites behind a login or whose
+# terms forbid automated reading, and brokers of personal contact data.
+DENIED_HOSTS = frozenset(
+    {
+        "linkedin.com",
+        "lnkd.in",
+        "researchgate.net",
+        "academia.edu",
+        "facebook.com",
+        "instagram.com",
+        "x.com",
+        "twitter.com",
+        "tiktok.com",
+        "apollo.io",
+        "contactout.com",
+        "lusha.com",
+        "rocketreach.co",
+        "signalhire.com",
+        "zoominfo.com",
+    }
+)
+
+
+def denied(url) -> bool:
+    """Whether ``url`` is on a host this lookup never reads (``DENIED_HOSTS``,
+    or Google Scholar)."""
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if host.startswith("scholar.google."):
+        return True
+    return any(host == d or host.endswith(f".{d}") for d in DENIED_HOSTS)
 
 
 @dataclass(frozen=True)
@@ -107,11 +156,18 @@ class ContactQuery:
 
 @dataclass(frozen=True)
 class ContactResult:
-    """A lookup's outcome: ``found`` with the address and its page, or not."""
+    """A lookup's outcome: ``found`` with the address and its page, or not.
+
+    ``status`` is about the address. A LinkedIn profile may come with either:
+    ``linkedin_source_url`` is the page that linked to it, or blank when it
+    came from a search result naming the person.
+    """
 
     status: str
     email: str = ""
     source_url: str = ""
+    linkedin_url: str = ""
+    linkedin_source_url: str = ""
 
 
 class ContactLookupRefusedError(Exception):
@@ -120,9 +176,10 @@ class ContactLookupRefusedError(Exception):
 
 @dataclass(frozen=True)
 class ContactLookupConfig:
-    max_searches: int = 3
+    # One search more than an address needs, for a LinkedIn profile.
+    max_searches: int = 4
     max_fetches: int = 4
-    max_iterations: int = 8
+    max_iterations: int = 9
     max_tokens: int = 1024
     # Tools stop working after this; the model gets ``grace_seconds`` more to
     # submit, after which no further model call is made.
@@ -182,6 +239,19 @@ class PageUnavailableError(Exception):
     """The page could not be read; the message is safe to show the model."""
 
 
+class PageDeniedError(PageUnavailableError):
+    """The page is on a host this lookup never reads; no fallback is tried."""
+
+
+def _denied_message(url: str) -> str:
+    host = urlsplit(url).hostname or url
+    return (
+        f"This lookup does not read pages on {host}. A LinkedIn profile seen in "
+        "a search result or linked from a page can still be submitted as "
+        "linkedin_url."
+    )
+
+
 class PageReader:
     """The text of a public web page: requested directly, else through Exa.
 
@@ -189,8 +259,9 @@ class PageReader:
     follows at most ``_MAX_REDIRECTS`` redirects, and reads HTML or plain text
     up to ``max_bytes``. Addresses in ``mailto:`` links anywhere on an HTML
     page are appended to its text, since the readable text drops navigation
-    and footers. Anything else, or a failed request, goes to Exa when it is
-    configured.
+    and footers, as are LinkedIn profile links. Anything else, or a failed
+    request, goes to Exa when it is configured. A URL on a denied host
+    (``denied``), or one that redirects to one, raises ``PageDeniedError``.
     """
 
     def __init__(
@@ -222,8 +293,12 @@ class PageReader:
             url = clean_url(url)
         except UrlNotAllowedError as exc:
             raise PageUnavailableError(str(exc))
+        if denied(url):
+            raise PageDeniedError(_denied_message(url))
         try:
             return self._direct(url)
+        except PageDeniedError:
+            raise
         except UnsafeAddressError:
             raise PageUnavailableError(f"{url} is not on the public internet")
         except PageUnavailableError as exc:
@@ -255,6 +330,8 @@ class PageReader:
                 current = clean_url(urljoin(current, location))
             except ValueError:  # UrlNotAllowedError, or a malformed location
                 raise PageUnavailableError("redirected to a URL that cannot be read")
+            if denied(current):
+                raise PageDeniedError(_denied_message(current))
         raise PageUnavailableError("too many redirects")
 
     def _page(self, response, url: str, final_url: str, deadline: float) -> Page:
@@ -282,6 +359,8 @@ class PageReader:
         if looks_like_challenge(data):
             raise PageUnavailableError("bot challenge page")
         title, text = html_to_markdown(data, base_url=final_url, encoding=encoding)
+        # Cut before the links found in the raw page are added, so they stay.
+        text = text.replace("\x00", "")[: self._max_chars]
         raw = data.decode(encoding or "utf-8", "replace")
         linked = [
             address
@@ -289,12 +368,17 @@ class PageReader:
             if _EMAIL.fullmatch(address)
         ]
         if linked:
-            text = (
-                f"{text}\n\nEmail links on the page: {', '.join(dict.fromkeys(linked))}"
-            )
-        return Page(
-            url=url, title=title, text=text.replace("\x00", "")[: self._max_chars]
-        )
+            addresses = list(dict.fromkeys(linked))[:_MAX_RAW_LINKS]
+            text = f"{text}\n\nEmail links on the page: {', '.join(addresses)}"
+        profiles = [
+            profile
+            for profile in map(linkedin_profile, LINKEDIN_LINK.findall(raw))
+            if profile
+        ]
+        if profiles:
+            profiles = list(dict.fromkeys(profiles))[:_MAX_RAW_LINKS]
+            text = f"{text}\n\nLinkedIn links on the page: {', '.join(profiles)}"
+        return Page(url=url, title=title, text=text.replace("\x00", ""))
 
 
 class _Deadline:
@@ -326,9 +410,14 @@ class _LookupRun:
     # Canonical URL -> text this lookup read for it (pages and search results).
     evidence: dict[str, list[str]] = field(default_factory=dict)
     known_urls: set[str] = field(default_factory=set)
+    # LinkedIn profile -> the first page read that links to it.
+    linkedin_links: dict[str, str] = field(default_factory=dict)
+    # LinkedIn profile -> the titles and snippets of search results for it.
+    linkedin_results: dict[str, list[str]] = field(default_factory=dict)
     searches: int = 0
     fetches: int = 0
     submitted: tuple[str, str] | None = None
+    submitted_linkedin: str | None = None
 
     def __post_init__(self):
         for paper in self.query.papers:
@@ -368,8 +457,9 @@ class _LookupRun:
                     "Read a page: a search result, one of the person's paper "
                     "or ORCID links, or a link on a page already read. Returns "
                     "the title, every email address on the page with the text "
-                    "around it, an excerpt, and links. At most "
-                    f"{config.max_fetches} pages."
+                    "around it, the LinkedIn profiles it links to, an excerpt, "
+                    f"and links. At most {config.max_fetches} pages. LinkedIn "
+                    "and other sites behind a login are never read."
                 ),
                 input_schema={
                     "type": "object",
@@ -384,13 +474,17 @@ class _LookupRun:
                     "Finish. Give the person's address exactly as written on "
                     "a page you read or a search result, with that page's URL "
                     "as source_url; or give no email when none was found. An "
-                    "address not written at source_url is refused."
+                    "address not written at source_url is refused. Give "
+                    "linkedin_url only for this person's profile, linked from a "
+                    "page you read or a search result whose title or snippet "
+                    "names them; anything else is refused."
                 ),
                 input_schema={
                     "type": "object",
                     "properties": {
                         "email": {"type": ["string", "null"]},
                         "source_url": {"type": ["string", "null"]},
+                        "linkedin_url": {"type": ["string", "null"]},
                     },
                 },
                 handler=self._submit,
@@ -421,6 +515,11 @@ class _LookupRun:
             snippet = html.unescape(_TAG.sub("", str(item.get("description") or "")))
             self._know(url)
             self._record(url, f"{title}\n{snippet}")
+            profile = linkedin_profile(url)
+            if profile:
+                self.linkedin_results.setdefault(profile, []).append(
+                    f"{title}\n{snippet}"
+                )
             shown.append({"title": title, "url": url, "snippet": snippet})
         return {"query": query, "results": shown}
 
@@ -437,6 +536,8 @@ class _LookupRun:
                     "or a link on a page already read can be fetched."
                 )
             }
+        if denied(url):
+            return {"error": _denied_message(url)}
         if self.fetches >= self.config.max_fetches:
             return {"error": "No page reads left. Call submit."}
         self.fetches += 1
@@ -448,12 +549,7 @@ class _LookupRun:
             logger.warning("contact lookup fetch failed", exc_info=True)
             return {"error": "The page could not be read."}
         self._record(url, page.text)
-        links = []
-        for link in _URL.findall(page.text):
-            link = link.rstrip(".,;:")
-            if _canonical(link) not in self.known_urls:
-                self._know(link)
-                links.append(link)
+        links, profiles = self._page_links(url, page.text)
         return {
             "url": url,
             "title": page.title,
@@ -461,9 +557,28 @@ class _LookupRun:
                 {"email": address, "context": self._context(page.text, address)}
                 for address in emails_in(page.text)[: self.config.max_emails_shown]
             ],
+            "linkedin_profiles": profiles[: self.config.max_links_shown],
             "excerpt": page.text[: self.config.excerpt_chars],
             "links": links[: self.config.max_links_shown],
         }
+
+    def _page_links(self, url: str, text: str) -> tuple[list[str], list[str]]:
+        """The new links and the LinkedIn profiles on the page at ``url``.
+
+        Links become fetchable; profiles are noted as linked from ``url``.
+        """
+        links = []
+        profiles = {}
+        for link in _URL.findall(text):
+            link = link.rstrip(".,;:")
+            profile = linkedin_profile(link)
+            if profile:
+                profiles[profile] = None
+                self.linkedin_links.setdefault(profile, url)
+            elif _canonical(link) not in self.known_urls:
+                self._know(link)
+                links.append(link)
+        return links, list(profiles)
 
     def _context(self, text: str, address: str) -> str:
         index = text.lower().find(address.lower())
@@ -475,7 +590,7 @@ class _LookupRun:
         """``email`` as written at ``source_url`` by this lookup, else ``None``."""
         if not isinstance(email, str) or not isinstance(source_url, str):
             return None
-        if len(source_url) > _MAX_SOURCE_URL_CHARS:
+        if len(source_url) > _MAX_SOURCE_URL_CHARS or denied(source_url):
             return None
         for text in self.evidence.get(_canonical(source_url), ()):
             written = email_on_page(email, text)
@@ -483,33 +598,72 @@ class _LookupRun:
                 return written
         return None
 
+    def linkedin_source(self, url) -> tuple[str, str] | None:
+        """``url``'s profile and the page that linked to it (``""`` for a
+        search result naming the person), or ``None`` if neither saw it."""
+        if not isinstance(url, str):
+            return None
+        profile = linkedin_profile(url)
+        if profile is None:
+            return None
+        if profile in self.linkedin_links:
+            return profile, self.linkedin_links[profile]
+        if any(
+            names_person(self.query.name, text)
+            for text in self.linkedin_results.get(profile, ())
+        ):
+            return profile, ""
+        return None
+
     def _submit(self, args: dict) -> dict:
         args = args or {}
         email = args.get("email")
         source_url = args.get("source_url")
-        if not email:
-            self.submitted = None
-            return {"recorded": "not found"}
-        if not self.verified(email, source_url):
-            return {
-                "error": (
-                    "That address is not written in what this lookup read from "
-                    "source_url. Submit an address exactly as it appears on a "
-                    "page you read or a search result, with that URL, or "
-                    "submit with no email."
-                )
-            }
-        self.submitted = (email, source_url)
-        return {"recorded": "found"}
+        linkedin_url = args.get("linkedin_url")
+        errors = []
+        if email and not self.verified(email, source_url):
+            errors.append(
+                "That address is not written in what this lookup read from "
+                "source_url. Submit an address exactly as it appears on a "
+                "page you read or a search result, with that URL, or "
+                "submit with no email."
+            )
+        if linkedin_url and self.linkedin_source(linkedin_url) is None:
+            errors.append(
+                "That LinkedIn URL is neither a profile linked from a page you "
+                "read nor a search result whose title or snippet names this "
+                "person. Submit one that is, or no linkedin_url."
+            )
+        if errors:
+            return {"error": " ".join(errors)}
+        self.submitted = (email, source_url) if email else None
+        self.submitted_linkedin = linkedin_url or None
+        recorded = {"recorded": "found" if email else "not found"}
+        if linkedin_url:
+            recorded["linkedin"] = "recorded"
+        return recorded
 
     def result(self) -> ContactResult:
-        if self.submitted is None:
-            return ContactResult(NOT_FOUND)
-        email, source_url = self.submitted
-        written = self.verified(email, source_url)
+        linkedin = (
+            self.linkedin_source(self.submitted_linkedin)
+            if self.submitted_linkedin
+            else None
+        )
+        linkedin_url, linkedin_source_url = linkedin or ("", "")
+        written = self.verified(*self.submitted) if self.submitted else None
         if not written:
-            return ContactResult(NOT_FOUND)
-        return ContactResult(FOUND, email=written, source_url=source_url)
+            return ContactResult(
+                NOT_FOUND,
+                linkedin_url=linkedin_url,
+                linkedin_source_url=linkedin_source_url,
+            )
+        return ContactResult(
+            FOUND,
+            email=written,
+            source_url=self.submitted[1],
+            linkedin_url=linkedin_url,
+            linkedin_source_url=linkedin_source_url,
+        )
 
 
 def _default_provider(model_ref: str) -> LLMProvider:
@@ -521,7 +675,8 @@ def _default_provider(model_ref: str) -> LLMProvider:
 
 
 class ContactLookupService:
-    """Look up one person's public professional email address.
+    """Look up one person's public professional email address and LinkedIn
+    profile.
 
     Every collaborator is injectable: ``search`` (Brave), ``reader`` (pages),
     ``provider_factory`` (model ref -> provider), ``model_ref`` (by default

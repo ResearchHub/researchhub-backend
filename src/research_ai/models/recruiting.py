@@ -245,6 +245,26 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
         blank=True,
         db_comment="When the last lookup started or, once done, finished.",
     )
+    linkedin_url = models.URLField(
+        max_length=255,
+        blank=True,
+        default="",
+        db_default="",
+        db_comment=(
+            "A linkedin.com/in profile from the last email lookup, which never "
+            "reads LinkedIn itself."
+        ),
+    )
+    linkedin_source_url = models.URLField(
+        max_length=2048,
+        blank=True,
+        default="",
+        db_default="",
+        db_comment=(
+            "The page that linked to linkedin_url; blank when it came from a "
+            "web search result naming the person."
+        ),
+    )
 
     class Meta:
         db_table = "research_ai_recruiting_list_entry"
