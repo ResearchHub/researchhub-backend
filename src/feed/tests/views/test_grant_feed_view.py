@@ -807,6 +807,24 @@ class GrantFeedViewTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(cache.get(public_key))
 
+    def test_filters_by_funding_mechanism(self):
+        """The funding_mechanism filter returns only that mechanism's grants."""
+        # Arrange
+        Grant.objects.filter(id=self.open_grant.id).update(
+            funding_mechanism=Grant.AWARD
+        )
+        self.client.force_authenticate(self.user)
+        # Caches the unfiltered page, which the filtered one must not reuse.
+        self.client.get("/api/grant_feed/")
+
+        # Act
+        response = self.client.get("/api/grant_feed/?funding_mechanism=AWARD")
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        titles = [r["content_object"]["title"] for r in response.data["results"]]
+        self.assertEqual(titles, ["Open Grant"])
+
     def test_grant_feed_filter_by_organization_partial_match(self):
         """Test grant feed filtering by organization with partial match"""
         self.client.force_authenticate(self.user)

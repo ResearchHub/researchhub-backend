@@ -102,6 +102,7 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
         status = self.request.query_params.get("status")
         organization = self.request.query_params.get("organization")
         created_by = self.request.query_params.get("created_by")
+        funding_mechanism = self.request.query_params.get("funding_mechanism")
         include_key_insights = self._include_key_insights()
 
         prefetch_related = [
@@ -194,6 +195,11 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
 
         if created_by:
             queryset = queryset.filter(created_by_id=created_by)
+
+        if funding_mechanism:
+            queryset = queryset.filter(
+                unified_document__grants__funding_mechanism=funding_mechanism
+            )
 
         return queryset
 
