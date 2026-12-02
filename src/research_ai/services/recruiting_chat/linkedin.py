@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 # A public profile: /in/<slug>, optionally followed by a language code.
 _PROFILE_PATH = re.compile(
-    r"/in/([A-Za-z0-9_%-]{3,200})(?:/[a-z]{2}(?:[-_][a-z]{2})?)?/?", re.IGNORECASE
+    r"/in/([a-z0-9_%-]{3,200})(?:/[a-z]{2}(?:[-_][a-z]{2})?)?/?", re.IGNORECASE
 )
 # A profile link in raw HTML or text; ``linkedin_profile`` decides what counts.
 LINKEDIN_LINK = re.compile(

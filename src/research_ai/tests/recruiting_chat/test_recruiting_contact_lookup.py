@@ -302,45 +302,30 @@ class ContactLookupServiceTests(TestCase):
         )
 
     def test_refuses_a_linkedin_profile_nothing_ties_to_the_person(self):
-        # Arrange: a result for someone else, and a URL the lookup never saw.
+        # Arrange: a result for someone else, a profile the lookup never saw,
+        # a page that is not a profile, and something that is not a URL.
         self.search.results = [
             *SEARCH_RESULTS,
             {"title": "Kim Other | LinkedIn", "url": OTHER_LINKEDIN, "description": ""},
         ]
+        address = {"email": "ash@lab.example.org", "source_url": SNIPPET_URL}
+        refused = [OTHER_LINKEDIN, LINKEDIN, PROFILE_URL, 123]
         service = self._service(
             [
                 tool_turn("t1", WEB_SEARCH, {"query": "Ash Placeholder"}),
-                tool_turn(
-                    "t2",
-                    SUBMIT,
-                    {
-                        "email": "ash@lab.example.org",
-                        "source_url": SNIPPET_URL,
-                        "linkedin_url": OTHER_LINKEDIN,
-                    },
-                ),
-                tool_turn(
-                    "t3",
-                    SUBMIT,
-                    {
-                        "email": "ash@lab.example.org",
-                        "source_url": SNIPPET_URL,
-                        "linkedin_url": LINKEDIN,
-                    },
-                ),
-                tool_turn(
-                    "t4",
-                    SUBMIT,
-                    {"email": "ash@lab.example.org", "source_url": SNIPPET_URL},
-                ),
+                *[
+                    tool_turn(f"s{i}", SUBMIT, {**address, "linkedin_url": url})
+                    for i, url in enumerate(refused)
+                ],
+                tool_turn("t2", SUBMIT, address),
             ]
         )
 
         # Act
         result = service.find(QUERY, user=self.user)
 
-        # Assert: both refused; the address alone is then recorded.
-        refusals = self._tool_results()[1:3]
+        # Assert: all refused; the address alone is then recorded.
+        refusals = self._tool_results()[1 : 1 + len(refused)]
         self.assertTrue(all("LinkedIn URL" in r["error"] for r in refusals))
         self.assertEqual((result.status, result.linkedin_url), (FOUND, ""))
 
@@ -592,6 +577,7 @@ class LinkedInHelperTests(PlainTestCase):
             "https://notlinkedin.com/in/ash-placeholder",
             "ftp://www.linkedin.com/in/ash-placeholder",
             "https://www.linkedin.com/in/a",
+            "http://[::1",
             "",
             None,
         ):
@@ -617,6 +603,7 @@ class LinkedInHelperTests(PlainTestCase):
                 self.assertTrue(denied(url))
         self.assertFalse(denied(PROFILE_URL))
         self.assertFalse(denied("https://notlinkedin.com/in/x"))
+        self.assertFalse(denied("http://[::1"))
 
 
 class PageReaderTests(PlainTestCase):
@@ -716,10 +703,11 @@ class PageReaderTests(PlainTestCase):
         # Arrange
         fallback = Mock(configured=True)
         handler = Mock()
+        reader = self._reader(handler, fallback)
 
         # Act / Assert
         with self.assertRaises(PageDeniedError):
-            self._reader(handler, fallback).read(LINKEDIN)
+            reader.read(LINKEDIN)
         handler.assert_not_called()
         fallback.text.assert_not_called()
 
@@ -730,7 +718,9 @@ class PageReaderTests(PlainTestCase):
         def handler(request):
             return httpx.Response(302, headers={"location": LINKEDIN})
 
+        reader = self._reader(handler, fallback)
+
         # Act / Assert
         with self.assertRaises(PageDeniedError):
-            self._reader(handler, fallback).read(PROFILE_URL)
+            reader.read(PROFILE_URL)
         fallback.text.assert_not_called()

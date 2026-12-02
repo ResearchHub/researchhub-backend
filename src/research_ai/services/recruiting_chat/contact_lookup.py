@@ -549,19 +549,7 @@ class _LookupRun:
             logger.warning("contact lookup fetch failed", exc_info=True)
             return {"error": "The page could not be read."}
         self._record(url, page.text)
-        links = []
-        profiles = []
-        for link in _URL.findall(page.text):
-            link = link.rstrip(".,;:")
-            profile = linkedin_profile(link)
-            if profile:
-                if profile not in profiles:
-                    profiles.append(profile)
-                self.linkedin_links.setdefault(profile, url)
-                continue
-            if _canonical(link) not in self.known_urls:
-                self._know(link)
-                links.append(link)
+        links, profiles = self._page_links(url, page.text)
         return {
             "url": url,
             "title": page.title,
@@ -573,6 +561,24 @@ class _LookupRun:
             "excerpt": page.text[: self.config.excerpt_chars],
             "links": links[: self.config.max_links_shown],
         }
+
+    def _page_links(self, url: str, text: str) -> tuple[list[str], list[str]]:
+        """The new links and the LinkedIn profiles on the page at ``url``.
+
+        Links become fetchable; profiles are noted as linked from ``url``.
+        """
+        links = []
+        profiles = {}
+        for link in _URL.findall(text):
+            link = link.rstrip(".,;:")
+            profile = linkedin_profile(link)
+            if profile:
+                profiles[profile] = None
+                self.linkedin_links.setdefault(profile, url)
+            elif _canonical(link) not in self.known_urls:
+                self._know(link)
+                links.append(link)
+        return links, list(profiles)
 
     def _context(self, text: str, address: str) -> str:
         index = text.lower().find(address.lower())
