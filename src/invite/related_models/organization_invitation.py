@@ -20,7 +20,7 @@ class OrganizationInvitation(Invitation):
         inviter = self.inviter
         recipient = self.recipient
         organization_name = self.organization.name
-        inviter_name = f"{inviter.first_name} {inviter.last_name}"
+        inviter_name = inviter.public_full_name
         user_name = (
             f"{recipient.first_name} {recipient.last_name}" if recipient else "User"
         )
