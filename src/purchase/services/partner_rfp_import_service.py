@@ -317,6 +317,8 @@ class PartnerRfpImportService:
             rfp = {
                 "id": permanent_rfp_id(post.pk),
                 "title": topic.title,
+                # The catalog's short topic, for logo rows too narrow for a title.
+                "short_name": topic.topic,
                 "summary": topic.summary,
                 "image": image,
                 # A text-free 1:1 icon, for sites that show a logo by the name.

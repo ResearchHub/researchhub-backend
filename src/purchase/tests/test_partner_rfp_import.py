@@ -245,6 +245,11 @@ class PartnerRfpImportTests(AWSMockTestCase):
             self.assertRegex(rfp["id"], r"^\d+$")
             self.assertTrue(rfp["live"])
         self.assertIsNone(payload["rfps"][0]["image"])
+        self.assertEqual(
+            [rfp["short_name"] for rfp in payload["rfps"]],
+            ["Dog longevity", "Cat longevity"],
+        )
+        self.assertEqual(payload["rfps"][0]["title"], self.topic.title)
 
     def test_completed_cover_is_reused_without_another_paid_call(self):
         # Arrange
