@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
@@ -9,6 +11,7 @@ from oauth.tests.helpers import (
     create_api_token,
     create_connected_application,
 )
+from purchase.models import Grant
 from researchhub_access_group.constants import VIEWER
 from researchhub_access_group.models import Permission
 from researchhub_document.helpers import create_post
@@ -61,10 +64,17 @@ class NoteDraftApiTests(APITestCase):
             {"expected_version_id": expected_version_id, "edits": edits},
         )
 
-    def _publish(self, note):
+    def _publish(self, note, status=Grant.PENDING):
+        """Publishes ``note`` as an RFP awaiting moderation; returns the RFP."""
         post = create_post(created_by=self.user, document_type=GRANT)
         post.note = note
         post.save(update_fields=["note"])
+        return Grant.objects.create(
+            created_by=self.user,
+            unified_document=post.unified_document,
+            amount=Decimal(50000),
+            status=status,
+        )
 
     def test_creates_a_private_rfp_draft(self):
         # Act
@@ -120,6 +130,33 @@ class NoteDraftApiTests(APITestCase):
             with self.subTest(case):
                 response = self._call("get", f"{URL}{note.id}/blocks/")
                 self.assertEqual(response.status_code, 404)
+
+    def test_links_a_published_draft_to_its_rfp(self):
+        # Arrange
+        unpublished = self._create_draft()
+        published = self._create_draft()
+        rfp = self._publish(published, status=Grant.OPEN)
+        expected = {
+            "id": rfp.id,
+            "status": "OPEN",
+            "post_id": published.post.id,
+            "slug": published.post.slug,
+        }
+
+        # Act
+        listed = self._call("get", URL)
+        details = self._call("get", f"{URL}{published.id}/grant_settings/")
+        unpublished_details = self._call(
+            "get", f"{URL}{unpublished.id}/grant_settings/"
+        )
+
+        # Assert
+        self.assertEqual(listed.status_code, 200)
+        rfps = {item["id"]: item["rfp"] for item in listed.data["results"]}
+        self.assertEqual(rfps, {published.id: expected, unpublished.id: None})
+        self.assertEqual(details.status_code, 200)
+        self.assertEqual(details.data["rfp"], expected)
+        self.assertIsNone(unpublished_details.data["rfp"])
 
     def test_edits_and_reads_the_body(self):
         # Arrange
