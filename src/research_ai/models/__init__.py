@@ -18,6 +18,7 @@ from .proposal_draft import ProposalDraft
 from .recruiting import (
     RecruiterProfile,
     RecruitingCandidate,
+    RecruitingFeedback,
     RecruitingList,
     RecruitingListEntry,
     RecruitingPass,
@@ -46,6 +47,7 @@ __all__ = [
     "ProposalDraft",
     "RecruiterProfile",
     "RecruitingCandidate",
+    "RecruitingFeedback",
     "RecruitingList",
     "RecruitingListEntry",
     "RecruitingPass",

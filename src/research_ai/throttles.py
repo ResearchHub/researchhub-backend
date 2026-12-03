@@ -29,3 +29,10 @@ class SharePostGenerateThrottle(CloudflareClientIPMixin, UserRateThrottle):
 
     scope = "research_ai_share_post_generate"
     rate = "30/hour"
+
+
+class RecruitingFeedbackThrottle(UserRateThrottle):
+    """Feedback is typed by hand; this only bounds a script filling the table."""
+
+    scope = "research_ai_recruiting_feedback"
+    rate = "120/hour"

@@ -320,6 +320,72 @@ class RecruitingRefillJob(DefaultModel):
         return f"Refill job {self.id} for recruiting list {self.recruiting_list_id}"
 
 
+class RecruitingFeedback(DefaultModel):
+    """What a recruiter told the team about Scientist Finder.
+
+    A row with ``openalex_id`` is about one person on a search's list: there
+    is one per person and search, which the recruiter may change or clear. A
+    row without is a note about a search (``conversation`` set) or about the
+    tool as a whole, and each one sent is kept. Nothing here reaches the
+    agent or changes a list; the team reads it with ``manage.py
+    recruiting_feedback``.
+    """
+
+    class Verdict(models.TextChoices):
+        GOOD_FIT = "good_fit", "Good fit"
+        NOT_A_FIT = "not_a_fit", "Not a fit"
+
+    user = models.ForeignKey(
+        "user.User",
+        on_delete=models.CASCADE,
+        related_name="recruiting_feedback",
+    )
+    conversation = models.ForeignKey(
+        AgentConversation,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="recruiting_feedback",
+        db_comment="The search it is about; null when about the tool as a whole.",
+    )
+    openalex_id = models.CharField(
+        max_length=32,
+        blank=True,
+        default="",
+        db_comment="The listed person it is about; blank for a note.",
+    )
+    verdict = models.CharField(
+        max_length=16,
+        blank=True,
+        default="",
+        choices=Verdict.choices,
+        db_comment="Whether the person fits; blank when not said, or for a note.",
+    )
+    comment = models.TextField(blank=True, default="")
+    context = models.JSONField(
+        default=dict,
+        blank=True,
+        db_comment=(
+            "What the recruiter was looking at when it was saved: the person "
+            "as listed (name, institution, rank, reason) or the list's size "
+            "and filters."
+        ),
+    )
+
+    class Meta:
+        db_table = "research_ai_recruiting_feedback"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["conversation", "openalex_id"],
+                condition=~Q(openalex_id=""),
+                name="ra_recruiting_feedback_person",
+            )
+        ]
+
+    def __str__(self):
+        return f"Recruiting feedback {self.id} from user {self.user_id}"
+
+
 class RecruiterProfile(DefaultModel):
     """What an account entered on the recruiting onboarding screen.
 

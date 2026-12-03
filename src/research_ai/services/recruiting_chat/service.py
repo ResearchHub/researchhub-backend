@@ -23,6 +23,11 @@ refills the list. A message the recruiter sends cancels the job. The model
 reads only its own turns, so it is told of such a change by a notice on the
 recruiter's next message (``RecruitingWorkflow.turn_notice``).
 
+The recruiter's feedback (``feedback_service``) is for the team: a verdict
+and comment on a listed person, which the list sends back as the person's
+``feedback``, or a note about a search or the tool. None of it reaches the
+agent or changes a list.
+
 Free accounts are limited by ``access_service``: every route here that sends
 list data to the browser cuts it to what the owner may see (``visibility``),
 a person below the cut is "not on the list" for the person routes, messages
@@ -42,6 +47,9 @@ from research_ai.services.notebook_chat.service import (
 from research_ai.services.recruiting_chat.access_service import (
     RecruitingAccessService,
     Visibility,
+)
+from research_ai.services.recruiting_chat.feedback_service import (
+    RecruitingFeedbackService,
 )
 from research_ai.services.recruiting_chat.filters import (
     changed_line,
@@ -110,8 +118,8 @@ class RecruitingChatService:
     ``engine`` is injectable for tests. ``screening_service``,
     ``list_service``, ``people_search_toolset_factory``, ``pass_service`` and
     ``contact_service`` configure the recruiting turn, ``refill_service`` the
-    background refills; every other keyword argument is passed through to
-    ``NotebookChatService``.
+    background refills, ``feedback_service`` the recruiter's feedback; every
+    other keyword argument is passed through to ``NotebookChatService``.
     """
 
     def __init__(
@@ -125,10 +133,16 @@ class RecruitingChatService:
         contact_service=None,
         access_service: RecruitingAccessService | None = None,
         refill_service: RecruitingRefillService | None = None,
+        feedback_service: RecruitingFeedbackService | None = None,
         **engine_kwargs,
     ):
         self.lists = RecruitingListService() if list_service is None else list_service
         self.passes = RecruitingPassService() if pass_service is None else pass_service
+        self.feedback = (
+            RecruitingFeedbackService(list_service=self.lists)
+            if feedback_service is None
+            else feedback_service
+        )
         self.access = (
             RecruitingAccessService(pass_service=self.passes)
             if access_service is None
@@ -256,14 +270,40 @@ class RecruitingChatService:
         visibility = self.access.visibility(conversation)
         # Read before the list, so no reason is waited for after the job's end.
         refill = self.refills.state(conversation)
+        representation = self.lists.representation(
+            conversation, limit=visibility.limit, refilling=refill.running
+        )
+        feedback = self.feedback.for_people(conversation)
+        for person in representation["people"]:
+            person["feedback"] = feedback.get(person["openalex_id"])
         return {
             "conversation_id": conversation.id,
-            **self.lists.representation(
-                conversation, limit=visibility.limit, refilling=refill.running
-            ),
+            **representation,
             "filters_editable": self.may_edit_filters(conversation.user),
             "refill": refill.as_dict(),
         }
+
+    # -- feedback -----------------------------------------------------------
+
+    def set_person_feedback(
+        self, conversation: AgentConversation, openalex_id: str, data: object
+    ) -> dict | None:
+        """Save the owner's feedback on one person they can see; ``None`` once
+        cleared. Raises as ``RecruitingFeedbackService.set_person_feedback``."""
+        limit = self.access.visibility(conversation).limit
+        return self.feedback.set_person_feedback(
+            conversation, openalex_id, data, limit=limit
+        )
+
+    def add_feedback_note(
+        self, user, data: object, conversation: AgentConversation | None = None
+    ) -> None:
+        """Keep a note about the search, or about the tool without one.
+        Raises ``FeedbackError`` for a body it does not accept."""
+        limit = (
+            None if conversation is None else self.access.visibility(conversation).limit
+        )
+        self.feedback.add_note(user, data, conversation=conversation, limit=limit)
 
     # -- filters ------------------------------------------------------------
 

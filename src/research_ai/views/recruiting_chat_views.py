@@ -15,6 +15,9 @@ the agent may set them for anyone), ``chats/<id>/refill/`` tries again to
 refill the list after such a change, ``institutions/?q=`` finds
 institutions for the institution filters, and ``filter-options/`` lists the
 location filter's countries and region chips.
+``chats/<id>/list/people/<id>/feedback/`` saves the recruiter's verdict and
+comment on one listed person, and ``feedback/`` a note about a search or the
+tool; both are for the team and change nothing else.
 """
 
 from django.http import Http404, HttpResponse
@@ -37,6 +40,10 @@ from research_ai.services.recruiting_chat.access_service import (
 from research_ai.services.recruiting_chat.contact_service import (
     EmailLookupBusyError,
     RecruitingContactService,
+)
+from research_ai.services.recruiting_chat.feedback_service import (
+    FeedbackError,
+    PersonNotListedError,
 )
 from research_ai.services.recruiting_chat.filter_options import filter_options
 from research_ai.services.recruiting_chat.filters import FiltersError
@@ -62,6 +69,7 @@ from research_ai.services.usage_budget import (
     UsageLimitExceededError,
     UsageWorkInProgressError,
 )
+from research_ai.throttles import RecruitingFeedbackThrottle
 from research_ai.views.assistant_chat_views import (
     AssistantChatCancelView,
     AssistantChatDetailView,
@@ -260,6 +268,62 @@ class RecruitingListPersonEmailView(APIView):
         if person is None:
             raise Http404
         return Response(person, status=status.HTTP_202_ACCEPTED)
+
+
+class RecruitingListPersonFeedbackView(APIView):
+    """Save the recruiter's feedback on one listed person, replacing any before.
+
+    The body is ``verdict`` (``good_fit``, ``not_a_fit`` or empty) and
+    ``comment``; with neither, the feedback is cleared. Answers ``feedback``
+    as the list shows it (null once cleared). 404 when they are not on the
+    list, 400 with a field-keyed body for values it does not accept.
+    """
+
+    permission_classes = RECRUITING_CHAT_PERMISSIONS
+    throttle_classes = [RecruitingFeedbackThrottle]
+
+    def put(self, request, conversation_id, openalex_id):
+        service = RecruitingChatService()
+        conversation = _get_conversation_or_404(service, request.user, conversation_id)
+        try:
+            feedback = service.set_person_feedback(
+                conversation, openalex_id, request.data
+            )
+        except FeedbackError as error:
+            return Response(error.errors, status=status.HTTP_400_BAD_REQUEST)
+        except PersonNotListedError:
+            raise Http404
+        return Response({"feedback": feedback})
+
+
+class RecruitingFeedbackView(APIView):
+    """Keep a note for the team: ``comment``, and ``conversation_id`` when it
+    is about one search (404 unless it is the user's own). 201 when kept."""
+
+    permission_classes = RECRUITING_CHAT_PERMISSIONS
+    throttle_classes = [RecruitingFeedbackThrottle]
+
+    def post(self, request):
+        service = RecruitingChatService()
+        data = request.data if isinstance(request.data, dict) else {}
+        conversation_id = data.get("conversation_id")
+        conversation = None
+        if conversation_id is not None:
+            if not isinstance(conversation_id, int) or isinstance(
+                conversation_id, bool
+            ):
+                return Response(
+                    {"conversation_id": ["Must be a search's id."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            conversation = _get_conversation_or_404(
+                service, request.user, conversation_id
+            )
+        try:
+            service.add_feedback_note(request.user, request.data, conversation)
+        except FeedbackError as error:
+            return Response(error.errors, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_201_CREATED)
 
 
 class RecruitingListExportView(APIView):
