@@ -159,6 +159,14 @@ class RecruitingPersonFeedbackTests(APITestCase):
         self.assertIn("comment", too_long.data)
         self.assertFalse(RecruitingFeedback.objects.exists())
 
+    def test_a_body_that_is_not_an_object_is_refused(self):
+        # Act
+        response = self.client.put(self._url("A1"), ["good_fit"], format="json")
+
+        # Assert
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(RecruitingFeedback.objects.exists())
+
     def test_someone_not_on_the_list_is_not_found(self):
         # Arrange
         self.client.delete(f"{CHATS_URL}{self.chat.id}/list/people/A3/")
@@ -275,6 +283,14 @@ class RecruitingFeedbackNoteTests(APITestCase):
         self.assertIn("comment", response.data)
         self.assertFalse(RecruitingFeedback.objects.exists())
 
+    def test_a_note_that_is_not_an_object_is_refused(self):
+        # Act
+        response = self.client.post(FEEDBACK_URL, ["Looks good."], format="json")
+
+        # Assert
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(RecruitingFeedback.objects.exists())
+
     def test_a_note_about_someone_elses_search_is_not_found(self):
         # Arrange
         chat = _chat(_user("other"), people=1)
@@ -315,7 +331,7 @@ class RecruitingFeedbackNoteTests(APITestCase):
 
 @override_settings(**MODEL_SETTINGS)
 class RecruitingFeedbackCommandTests(APITestCase):
-    def test_the_command_prints_both_kinds(self):
+    def test_the_command_prints_every_kind(self):
         # Arrange
         owner = _user("owner", is_staff=True)
         self.client.force_authenticate(owner)
@@ -326,6 +342,11 @@ class RecruitingFeedbackCommandTests(APITestCase):
             format="json",
         )
         self.client.post(FEEDBACK_URL, {"comment": "Add a city filter."}, format="json")
+        self.client.post(
+            FEEDBACK_URL,
+            {"comment": "Too senior overall.", "conversation_id": chat.id},
+            format="json",
+        )
         out = StringIO()
 
         # Act
@@ -338,4 +359,6 @@ class RecruitingFeedbackCommandTests(APITestCase):
         self.assertIn("comment: Retired.", printed)
         self.assertIn("the tool", printed)
         self.assertIn("comment: Add a city filter.", printed)
-        self.assertIn("2 in the last 30 days.", printed)
+        self.assertIn(f"search {chat.id}: the search (2 people shown)", printed)
+        self.assertIn("comment: Too senior overall.", printed)
+        self.assertIn("3 in the last 30 days.", printed)
