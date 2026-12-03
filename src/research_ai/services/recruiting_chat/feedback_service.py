@@ -55,7 +55,7 @@ def _verdict(data: dict, errors: dict) -> str:
     value = data.get("verdict")
     if value is None or value == "":
         return ""
-    if value not in _VERDICTS:
+    if not isinstance(value, str) or value not in _VERDICTS:
         errors["verdict"] = [f"Must be one of: {', '.join(sorted(_VERDICTS))}."]
         return ""
     return value

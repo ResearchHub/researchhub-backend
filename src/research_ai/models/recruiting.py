@@ -8,6 +8,8 @@ from purchase.related_models.subscription_model import Subscription
 from research_ai.models.agent import AgentConversation
 from utils.models import DefaultModel, SoftDeletableModel
 
+USER_MODEL = "user.User"
+
 
 class RecruitingCandidate(DefaultModel):
     """A researcher ``find_people`` returned in one recruiting chat.
@@ -336,7 +338,7 @@ class RecruitingFeedback(DefaultModel):
         NOT_A_FIT = "not_a_fit", "Not a fit"
 
     user = models.ForeignKey(
-        "user.User",
+        USER_MODEL,
         on_delete=models.CASCADE,
         related_name="recruiting_feedback",
     )
@@ -395,7 +397,7 @@ class RecruiterProfile(DefaultModel):
     """
 
     user = models.OneToOneField(
-        "user.User",
+        USER_MODEL,
         on_delete=models.CASCADE,
         related_name="recruiter_profile",
     )
@@ -459,7 +461,7 @@ class RecruitingPass(DefaultModel):
         MANUAL = "manual", "Granted by hand"
 
     user = models.ForeignKey(
-        "user.User",
+        USER_MODEL,
         on_delete=models.CASCADE,
         related_name="recruiting_passes",
         db_index=False,

@@ -145,10 +145,16 @@ class RecruitingPersonFeedbackTests(APITestCase):
         too_long = self.client.put(
             self._url("A1"), {"comment": "x" * 2001}, format="json"
         )
+        wrong_types = self.client.put(
+            self._url("A1"), {"verdict": ["good_fit"], "comment": 7}, format="json"
+        )
 
         # Assert
         self.assertEqual(bad_verdict.status_code, 400)
         self.assertIn("verdict", bad_verdict.data)
+        self.assertEqual(wrong_types.status_code, 400)
+        self.assertIn("verdict", wrong_types.data)
+        self.assertIn("comment", wrong_types.data)
         self.assertEqual(too_long.status_code, 400)
         self.assertIn("comment", too_long.data)
         self.assertFalse(RecruitingFeedback.objects.exists())

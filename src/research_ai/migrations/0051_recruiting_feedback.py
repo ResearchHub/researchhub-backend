@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("research_ai", "0049_recruiting_linkedin"),
+        ("research_ai", "0050_cover_image_shape"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
