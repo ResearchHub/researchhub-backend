@@ -39,7 +39,10 @@ class GrantViewSet(viewsets.ModelViewSet):
         return qs.select_related("funding_pool").prefetch_related(
             Prefetch(
                 "proposal_reviews",
-                queryset=ProposalReview.objects.prefetch_related("key_insight__items"),
+                queryset=ProposalReview.objects.prefetch_related(
+                    "key_insight__items",
+                    "key_insight__items__checks__user__author_profile",
+                ),
             ),
             "unified_document__posts",
         )
