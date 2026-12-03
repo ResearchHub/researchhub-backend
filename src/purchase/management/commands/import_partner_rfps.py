@@ -28,6 +28,12 @@ class Command(BaseCommand):
         parser.add_argument("--grant-amount", type=str, default="0.00")
         parser.add_argument("--generate-images", action="store_true")
         parser.add_argument("--require-images", action="store_true")
+        parser.add_argument(
+            "--generate-square-images",
+            action="store_true",
+            help="Generate a square, text-free icon for each RFP that lacks one",
+        )
+        parser.add_argument("--require-square-images", action="store_true")
         parser.add_argument("--limit", type=int, help="Pilot: first N CSV topics")
 
     def handle(self, *args, **options):
@@ -108,10 +114,13 @@ class Command(BaseCommand):
                 )
                 if options["generate_images"]:
                     service.ensure_cover(post, topic)
+        if options["generate_square_images"]:
+            self._generate_square_images(service, topics, owner)
         payload = service.export(
             topics,
             owner=owner,
             require_images=options["require_images"],
+            require_square_images=options["require_square_images"],
         )
         self._write_json(options["output"], payload)
         self.stdout.write(self.style.SUCCESS(f"Exported {len(payload['rfps'])} RFPs"))
@@ -119,6 +128,38 @@ class Command(BaseCommand):
             self.stdout.write(
                 f"New grants use {amount:,.2f} USD and are open immediately."
             )
+
+    def _generate_square_images(self, service, topics, owner):
+        """Generate the missing squares, one at a time. A failure (the image
+        model sometimes refuses a topic) is reported and skipped, so one topic
+        cannot stop the batch; rerunning retries only what is still missing."""
+        posts = service.imported_posts(topics, owner=owner)
+        generated, failed = 0, []
+        for index, topic in enumerate(topics, start=1):
+            post = posts.get(topic.source_id(service.partner_organization))
+            if post is None or post.unified_document.is_removed:
+                failed.append(topic.topic)
+                self.stderr.write(
+                    f"[{index}/{len(topics)}] Not imported: {topic.topic}"
+                )
+                continue
+            try:
+                created = service.ensure_square_image(post, topic)
+            except ValueError as error:
+                failed.append(topic.topic)
+                self.stderr.write(f"[{index}/{len(topics)}] {error}")
+                continue
+            generated += created
+            self.stdout.write(
+                f"[{index}/{len(topics)}] "
+                f"{'Generated' if created else 'Has'} square for post {post.pk}: "
+                f"{topic.topic}"
+            )
+        self.stdout.write(
+            f"Square images: {generated} generated, {len(failed)} missing."
+        )
+        if failed:
+            self.stdout.write("Rerun to retry: " + "; ".join(failed))
 
     @staticmethod
     def _write_json(path, payload):

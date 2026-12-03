@@ -205,6 +205,7 @@ class PartnerRfpImportService:
                 document_type=GRANT,
                 title=post.title,
                 subtitle=topic.topic,
+                shape=CoverImageGeneration.Shape.BANNER,
                 status=CoverImageGeneration.Status.COMPLETED,
             )
             .order_by("-id")
@@ -228,22 +229,67 @@ class PartnerRfpImportService:
             post.note.preview_img = url
             post.note.save(update_fields=["image", "preview_img", "updated_date"])
 
-    def export(
-        self,
-        topics,
-        *,
-        owner,
-        require_images=False,
-    ) -> dict:
-        posts = {
+    def ensure_square_image(
+        self, post: ResearchhubPost, topic: PartnerRfpTopic
+    ) -> bool:
+        """Give the RFP a square, text-free icon for partner pickers, unless it
+        has one. Returns whether one was generated. Raises ``ValueError`` when
+        generation fails, for the caller to report and retry later."""
+        if post.note_id is None:
+            raise ValueError(
+                f"{topic.topic}: post {post.pk} has no note; rerun with --apply "
+                "to repair it first"
+            )
+        if self._square_generations([post.note_id]):
+            return False
+        generation = self.cover_service.generate_for_batch(
+            user=post.created_by,
+            document_type=GRANT,
+            title=post.title,
+            subtitle=topic.topic,
+            shape=CoverImageGeneration.Shape.SQUARE,
+            note=post.note,
+        )
+        if generation.status != CoverImageGeneration.Status.COMPLETED:
+            raise ValueError(
+                f"Square image failed for {topic.topic}: {generation.error}"
+            )
+        return True
+
+    @staticmethod
+    def _square_generations(note_ids) -> dict[int, CoverImageGeneration]:
+        """The latest completed square per note."""
+        squares = {}
+        for generation in CoverImageGeneration.objects.filter(
+            note_id__in=[note_id for note_id in note_ids if note_id is not None],
+            shape=CoverImageGeneration.Shape.SQUARE,
+            status=CoverImageGeneration.Status.COMPLETED,
+        ).order_by("id"):
+            squares[generation.note_id] = generation
+        return squares
+
+    def imported_posts(self, topics, *, owner) -> dict[str, ResearchhubPost]:
+        """The owner's imported posts for ``topics``, by external source id."""
+        return {
             post.external_source_id: post
             for post in ResearchhubPost.objects.filter(
                 external_source_id__in=[
                     topic.source_id(self.partner_organization) for topic in topics
                 ],
                 created_by=owner,
-            ).select_related("unified_document__document_filter")
+            ).select_related("unified_document__document_filter", "note")
         }
+
+    def export(
+        self,
+        topics,
+        *,
+        owner,
+        require_images=False,
+        require_square_images=False,
+    ) -> dict:
+        posts = self.imported_posts(topics, owner=owner)
+        squares = self._square_generations(post.note_id for post in posts.values())
         rfps = []
         for topic in topics:
             post = posts.get(topic.source_id(self.partner_organization))
@@ -260,11 +306,21 @@ class PartnerRfpImportService:
                 validate_https_url(image)
             elif require_images:
                 raise ValueError(f"RFP has no image: {topic.topic}")
+            square = squares.get(post.note_id)
+            square_image = (
+                validate_https_url(self.cover_service.image_url(square.image_key))
+                if square is not None
+                else None
+            )
+            if square_image is None and require_square_images:
+                raise ValueError(f"RFP has no square image: {topic.topic}")
             rfp = {
                 "id": permanent_rfp_id(post.pk),
                 "title": topic.title,
                 "summary": topic.summary,
                 "image": image,
+                # A text-free 1:1 icon, for sites that show a logo by the name.
+                "square_image": square_image,
                 "keywords": list(topic.keywords),
                 "live": True,
             }
