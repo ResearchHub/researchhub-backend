@@ -164,7 +164,7 @@ class NoteDraftViewSet(GenericViewSet):
     def grant_settings(self, request, pk=None):
         note = self.get_object()
         details = read_grant_details(note, request.user)
-        return Response({**details, "url": draft_url(note), "rfp": live_rfp(note)})
+        return Response({**details, **_state(note)})
 
     @grant_settings.mapping.patch
     def patch_grant_settings(self, request, pk=None):
@@ -177,8 +177,7 @@ class NoteDraftViewSet(GenericViewSet):
             return _published(note)
         except DraftDetailsError as exc:
             return _error(str(exc))
-        # Published drafts were refused above; `rfp` keeps the shape of a read.
-        return Response({**details, "url": draft_url(note), "rfp": None})
+        return Response({**details, **_state(note)})
 
 
 def _validated(serializer_class, data) -> dict:
@@ -188,7 +187,11 @@ def _validated(serializer_class, data) -> dict:
 
 
 def _state(note: Note) -> dict:
-    return {"published": is_published(note), "url": draft_url(note)}
+    return {
+        "published": is_published(note),
+        "url": draft_url(note),
+        "rfp": live_rfp(note),
+    }
 
 
 def _error(message: str, status_code=status.HTTP_400_BAD_REQUEST) -> Response:

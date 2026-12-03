@@ -149,6 +149,8 @@ class NoteDraftApiTests(APITestCase):
         unpublished_details = self._call(
             "get", f"{URL}{unpublished.id}/grant_settings/"
         )
+        read = self._call("get", f"{URL}{published.id}/blocks/")
+        unpublished_read = self._call("get", f"{URL}{unpublished.id}/blocks/")
 
         # Assert
         self.assertEqual(listed.status_code, 200)
@@ -157,6 +159,9 @@ class NoteDraftApiTests(APITestCase):
         self.assertEqual(details.status_code, 200)
         self.assertEqual(details.data["rfp"], expected)
         self.assertIsNone(unpublished_details.data["rfp"])
+        self.assertEqual(read.status_code, 200)
+        self.assertEqual(read.data["rfp"], expected)
+        self.assertIsNone(unpublished_read.data["rfp"])
 
     def test_edits_and_reads_the_body(self):
         # Arrange
