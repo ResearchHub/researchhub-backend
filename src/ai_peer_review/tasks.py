@@ -284,8 +284,9 @@ def retry_skipped_ai_runs() -> None:
     """
     Twice a day (just after midnight UTC, when the caps reset, and just after
     midday): re-run what a cap skipped, what a stopped worker left stuck in
-    "processing", and rechecks still "pending" long after their run should
-    have happened (the scheduled task was lost). Every run goes through the
+    "processing", rechecks still "pending" long after their run should
+    have happened (the scheduled task was lost), and completed reviews that
+    never got key insights. Every run goes through the
     normal guards and caps, so the midday pass cannot exceed a cap.
     """
     stale_before = AutoRunGuardsService.stale_before()
@@ -310,6 +311,16 @@ def retry_skipped_ai_runs() -> None:
         ProposalReview.objects.filter(
             grant__isnull=False,
             status__in=(Status.PENDING, Status.PROCESSING),
+            updated_date__lt=stale_before,
+        ).values_list("id", flat=True)
+    )
+    # A completed review without key insights has no row to hold a
+    # ``skipped_limit`` mark, so a capped run on it would never be retried.
+    review_ids |= set(
+        ProposalReview.objects.filter(
+            grant__isnull=False,
+            status=Status.COMPLETED,
+            key_insight__isnull=True,
             updated_date__lt=stale_before,
         ).values_list("id", flat=True)
     )

@@ -249,6 +249,57 @@ class RetrySkippedRunsTests(TaskTestBase):
         mock_review.assert_not_called()
         mock_ki.assert_not_called()
 
+    @patch(
+        "ai_peer_review.services.auto_run_guards.get_proposal_markdown",
+        return_value=PROPOSAL_TEXT + " Edited.",
+    )
+    def test_capped_review_without_key_insights_is_rerun(
+        self, _md, mock_ki, mock_review
+    ):
+        # Arrange: the review cap skipped a changed proposal with no key
+        # insights row to hold the mark
+        self.key_insight.delete()
+        ProposalReview.objects.filter(pk=self.review.pk).update(
+            updated_date=timezone.now() - timedelta(hours=1)
+        )
+
+        # Act
+        tasks.retry_skipped_ai_runs()
+
+        # Assert
+        mock_review.assert_called_once_with(self.review.id, False)
+
+    @patch(
+        "ai_peer_review.services.auto_run_guards.get_proposal_markdown",
+        return_value=PROPOSAL_TEXT,
+    )
+    def test_review_without_key_insights_gets_them(self, _md, mock_ki, mock_review):
+        # Arrange
+        self.key_insight.delete()
+        ProposalReview.objects.filter(pk=self.review.pk).update(
+            updated_date=timezone.now() - timedelta(hours=1)
+        )
+
+        # Act
+        tasks.retry_skipped_ai_runs()
+
+        # Assert
+        mock_ki.assert_called_once_with(self.review.id, True)
+        mock_review.assert_not_called()
+
+    def test_just_finished_review_waiting_for_key_insights_is_left_alone(
+        self, mock_ki, mock_review
+    ):
+        # Arrange: key insights are scheduled 2 minutes after the review
+        self.key_insight.delete()
+
+        # Act
+        tasks.retry_skipped_ai_runs()
+
+        # Assert
+        mock_ki.assert_not_called()
+        mock_review.assert_not_called()
+
     def test_running_and_finished_runs_are_left_alone(self, mock_ki, mock_review):
         # Arrange: a review that is running now, and one that finished
         ProposalReview.objects.filter(pk=self.review.pk).update(
