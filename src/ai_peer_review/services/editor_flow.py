@@ -211,7 +211,10 @@ class EditorFlowService:
         Editors, moderators and the proposal's authors set a fact's value. An
         empty value hides the fact. Later AI runs keep an edited fact.
         """
-        if key_insight_view(user, review) == KeyInsightView.PUBLIC:
+        if not (
+            is_editor_or_moderator(user)
+            or key_insight_view(user, review) == KeyInsightView.AUTHOR
+        ):
             raise PermissionDenied("Only editors and the authors can edit facts.")
         _require_flow(review)
         label = data.get("label")

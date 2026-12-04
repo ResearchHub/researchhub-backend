@@ -26,6 +26,7 @@ from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
 )
+from user.related_models.user_model import FOUNDATION_EMAIL
 from user.tests.helpers import create_hub_editor, create_random_authenticated_user
 
 ON = override_settings(AI_REVIEW_EDITOR_FLOW="on")
@@ -323,6 +324,19 @@ class FactTests(EditorFlowTestBase):
         self.assertEqual(stranger.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(label.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(long.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @ON
+    def test_foundation_account_reads_everything_but_cannot_edit_facts(self):
+        # Arrange
+        foundation = create_random_authenticated_user("ef_foundation")
+        foundation.email = FOUNDATION_EMAIL
+        foundation.save()
+
+        # Act
+        response = self._patch_fact(foundation, {"label": "Runs", "value": "1"})
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
 
 class MergeFactsTests(PlainTestCase):
