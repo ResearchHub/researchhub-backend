@@ -14,6 +14,7 @@ from ai_peer_review.services.auto_run_guards import (
     KEY_INSIGHTS,
     REVIEW,
     SKIP_DAILY_LIMIT,
+    SKIP_EDITOR_STARTED,
     SKIP_UNCHANGED,
     AutoRunGuardsService,
 )
@@ -21,6 +22,7 @@ from ai_peer_review.services.proposal_key_insights_service import (
     ProposalKeyInsightsService,
 )
 from ai_peer_review.services.proposal_review_service import (
+    flag_proposal_edited,
     reset_proposal_review_for_rerun,
     run_proposal_review,
 )
@@ -209,6 +211,9 @@ def guarded_run_proposal_review(review_id: int, force: bool = False) -> None:
                 reason,
             )
             if reason == SKIP_UNCHANGED:
+                AutoRunGuardsService.set_recheck_status([review_id], RecheckStatus.DONE)
+            elif reason == SKIP_EDITOR_STARTED:
+                flag_proposal_edited(review)
                 AutoRunGuardsService.set_recheck_status([review_id], RecheckStatus.DONE)
             elif reason == SKIP_DAILY_LIMIT:
                 AutoRunGuardsService.set_recheck_status(
