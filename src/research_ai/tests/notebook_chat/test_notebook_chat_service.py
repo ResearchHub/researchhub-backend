@@ -177,7 +177,7 @@ class NotebookChatServiceTests(TestCase):
 
         # Assert: no selection runs the tier's default, recorded as a
         # provider-prefixed ref the worker resolves from.
-        self.assertEqual(execution.model, "openrouter:openai/gpt-6.1-sol")
+        self.assertEqual(execution.model, "openrouter:google/gemini-4-neon")
         self.assertEqual(execution.provider, "openrouter")
 
     @override_settings(

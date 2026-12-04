@@ -55,7 +55,7 @@ from research_ai.tests.recruiting_chat.refill_helpers import (
 from research_ai.tests.recruiting_chat.test_recruiting_list_filters import located
 
 CHATS_URL = "/api/research_ai/recruiting/chats/"
-DEFAULT_MODEL = "openrouter:openai/gpt-6.1-sol"
+DEFAULT_MODEL = "openrouter:google/gemini-4-neon"
 USAGE = TurnUsage(input_tokens=1000, output_tokens=100)
 MATERIAL = Material(
     brief=BRIEF,
