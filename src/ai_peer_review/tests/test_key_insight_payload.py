@@ -102,8 +102,8 @@ class KeyInsightPayloadTests(TestCase):
         return ProposalReviewSerializer(self.review, context={"request": request}).data
 
     @staticmethod
-    def _labels(payload):
-        return [i["label"] for i in payload["key_insight"]["items"]]
+    def _labels(payload, key="items"):
+        return [i["label"] for i in payload["key_insight"][key]]
 
     @staticmethod
     def _item_by_label(payload, label):
@@ -141,6 +141,7 @@ class KeyInsightPayloadTests(TestCase):
             self._labels(payload),
             ["Clear point", "Marked point", "In review point"],
         )
+        self.assertEqual(payload["key_insight"]["inactive_items"], [])
         marked = self._item_by_label(payload, "Marked point")
         self.assertEqual(marked["state"], KeyInsightItemState.CLEAR)
         self.assertIsNone(marked["reviewer_question"])
@@ -181,13 +182,11 @@ class KeyInsightPayloadTests(TestCase):
         # Assert
         self.assertEqual(
             self._labels(payload),
-            [
-                "Clear point",
-                "Marked point",
-                "In review point",
-                "Resolved point",
-                "Removed point",
-            ],
+            ["Clear point", "Marked point", "In review point"],
+        )
+        self.assertEqual(
+            self._labels(payload, "inactive_items"),
+            ["Resolved point", "Removed point"],
         )
         marked = self._item_by_label(payload, "Marked point")
         self.assertEqual(marked["state"], KeyInsightItemState.NEEDS_REVIEW)
@@ -205,9 +204,10 @@ class KeyInsightPayloadTests(TestCase):
         # Assert
         self.assertEqual(
             self._labels(payload),
-            ["Clear point", "Marked point", "In review point", "Resolved point"],
+            ["Clear point", "Marked point", "In review point"],
         )
-        resolved = self._item_by_label(payload, "Resolved point")
+        self.assertEqual(self._labels(payload, "inactive_items"), ["Resolved point"])
+        resolved = payload["key_insight"]["inactive_items"][0]
         self.assertEqual(resolved["inactive_reason"], KeyInsightInactiveReason.RESOLVED)
         self.assertEqual(
             self._item_by_label(payload, "Marked point")["state"],

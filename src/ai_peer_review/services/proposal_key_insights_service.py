@@ -1,14 +1,11 @@
 import logging
 import time
-from collections.abc import Sequence
-from typing import Any
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.utils import timezone
 
 from ai_peer_review.models import (
-    KeyInsightItemType,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
@@ -20,6 +17,13 @@ from ai_peer_review.prompts.proposal_review_prompts import (
     get_proposal_key_insights_system_prompt,
 )
 from ai_peer_review.services.bedrock_llm_service import BedrockLLMService
+from ai_peer_review.services.key_insight_points import (
+    apply_run_output,
+    current_points_prompt_text,
+    parse_run_output,
+    proposal_headings,
+    retired_points_prompt_text,
+)
 from ai_peer_review.services.proposal_review_comment_service import (
     get_proposal_review_ai_expert_comment,
 )
@@ -37,7 +41,11 @@ logger = logging.getLogger(__name__)
 
 
 class ProposalKeyInsightsService:
-    """Generate proposal key insights (TLDR + strengths/weaknesses) via Bedrock."""
+    """
+    Generate proposal key insights via Bedrock: a two-sentence summary, facts,
+    and strengths and weaknesses that stay stable across runs (see
+    ``key_insight_points``).
+    """
 
     _MAX_HUMAN_REVIEWS_TOTAL = 30000
     _MAX_LLM_TOKENS = 4096
@@ -103,57 +111,14 @@ class ProposalKeyInsightsService:
         return out
 
     @staticmethod
-    def _row_list(raw: object, limit: int = 5) -> list[dict[str, str]]:
-        out: list[dict[str, str]] = []
-        if not isinstance(raw, list):
-            return out
-        for row in raw[:limit]:
-            if not isinstance(row, dict):
-                continue
-            label = (row.get("label") or "").strip()
-            desc = (row.get("description") or "").strip()
-            if not label:
-                continue
-            out.append({"label": label, "description": desc})
-        return out
-
-    @staticmethod
-    def _parse_strengths_weaknesses(
-        data: dict[str, Any],
-    ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-        return (
-            ProposalKeyInsightsService._row_list(data.get("strengths")),
-            ProposalKeyInsightsService._row_list(data.get("weaknesses")),
-        )
-
-    @staticmethod
-    def _build_items(
+    def _points_for_prompt(
         key_insight: ProposalKeyInsight,
-        strengths: Sequence[dict[str, str]],
-        weaknesses: Sequence[dict[str, str]],
-    ) -> list[ProposalKeyInsightItem]:
-        out: list[ProposalKeyInsightItem] = []
-        for i, row in enumerate(strengths):
-            out.append(
-                ProposalKeyInsightItem(
-                    key_insight=key_insight,
-                    item_type=KeyInsightItemType.STRENGTH,
-                    label=row.get("label") or "",
-                    description=row.get("description") or "",
-                    order=i,
-                )
-            )
-        for i, row in enumerate(weaknesses):
-            out.append(
-                ProposalKeyInsightItem(
-                    key_insight=key_insight,
-                    item_type=KeyInsightItemType.WEAKNESS,
-                    label=row.get("label") or "",
-                    description=row.get("description") or "",
-                    order=i,
-                )
-            )
-        return out
+    ) -> tuple[list[ProposalKeyInsightItem], list[ProposalKeyInsightItem]]:
+        """The active points, and the retired or removed ones, of a run."""
+        items = list(key_insight.items.prefetch_related("checks"))
+        active = [item for item in items if item.is_active]
+        retired = [item for item in items if not item.is_active]
+        return active, retired
 
     def run(self, review_id: int, *, force: bool = False) -> ProposalKeyInsight:
         """
@@ -168,9 +133,11 @@ class ProposalKeyInsightsService:
         - The platform AI peer-review comment for this review (plain text),
         - Assessed human community reviews on the proposal post.
 
-        Parses the model JSON (``tldr``, ``strengths``, ``weaknesses``), then persists
-        ``ProposalKeyInsight`` and related ``ProposalKeyInsightItem`` rows. With
-        ``force=False``, skips the LLM when a completed key insight already exists.
+        The prompt also lists the points already on the page. The model answers
+        keep, update or retire for each, plus new points; the summary goes to
+        ``summary_first`` / ``summary_second`` (and ``tldr`` for older clients).
+        Points are never deleted (``key_insight_points``). With ``force=False``,
+        skips the LLM when a completed key insight already exists.
         """
         # Tagged with the review so Braintrust can add this cost to the review's.
         with trace_operation(
@@ -210,12 +177,15 @@ class ProposalKeyInsightsService:
                 rfp_context = review.grant.get_llm_context_text()
             ai_summary = self._get_ai_peer_review_comment_plain_text(review)
             human = self._get_rhf_endorsed_human_reviews(review.unified_document)
+            active, retired = self._points_for_prompt(key_insight)
             system = get_proposal_key_insights_system_prompt()
             user = build_proposal_key_insights_user_prompt(
                 proposal_text,
                 rfp_context=rfp_context,
                 ai_review_summary=ai_summary,
                 human_reviews_text=human,
+                current_points_text=current_points_prompt_text(active),
+                retired_points_text=retired_points_prompt_text(retired),
             )
             raw = llm.invoke(
                 system,
@@ -226,13 +196,15 @@ class ProposalKeyInsightsService:
             data = parse_json_response(raw)
             if not isinstance(data, dict):
                 raise ValueError("Key insights response JSON must be an object")
-            tldr = (data.get("tldr") or "").strip()
-            strengths, weaknesses = self._parse_strengths_weaknesses(data)
+            output = parse_run_output(data, proposal_headings(proposal_text))
             elapsed = time.monotonic() - t0
 
             with transaction.atomic():
                 now = timezone.now()
-                key_insight.tldr = tldr
+                key_insight.tldr = output.tldr
+                key_insight.summary_first = output.summary_first
+                key_insight.summary_second = output.summary_second
+                key_insight.facts = output.facts
                 key_insight.llm_model = llm.model_id
                 key_insight.processing_time = elapsed
                 key_insight.status = Status.COMPLETED
@@ -243,6 +215,9 @@ class ProposalKeyInsightsService:
                 key_insight.save(
                     update_fields=[
                         "tldr",
+                        "summary_first",
+                        "summary_second",
+                        "facts",
                         "llm_model",
                         "processing_time",
                         "status",
@@ -253,10 +228,7 @@ class ProposalKeyInsightsService:
                         "updated_date",
                     ]
                 )
-                key_insight.items.all().delete()
-                items = self._build_items(key_insight, strengths, weaknesses)
-                if items:
-                    ProposalKeyInsightItem.objects.bulk_create(items)
+                apply_run_output(key_insight, output, now)
 
         except Exception as e:
             logger.exception("Proposal key insights failed for review %s", review_id)
