@@ -287,6 +287,20 @@ class RetrySkippedRunsTests(TaskTestBase):
         mock_ki.assert_called_once_with(self.review.id, True)
         mock_review.assert_not_called()
 
+    def test_old_review_without_a_text_hash_is_left_alone(self, mock_ki, mock_review):
+        # Arrange: finished before hashes were saved, never got key insights
+        self.key_insight.delete()
+        ProposalReview.objects.filter(pk=self.review.pk).update(
+            last_input_hash="", updated_date=timezone.now() - timedelta(days=30)
+        )
+
+        # Act
+        tasks.retry_skipped_ai_runs()
+
+        # Assert
+        mock_ki.assert_not_called()
+        mock_review.assert_not_called()
+
     def test_just_finished_review_waiting_for_key_insights_is_left_alone(
         self, mock_ki, mock_review
     ):

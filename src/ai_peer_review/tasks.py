@@ -316,13 +316,17 @@ def retry_skipped_ai_runs() -> None:
     )
     # A completed review without key insights has no row to hold a
     # ``skipped_limit`` mark, so a capped run on it would never be retried.
+    # Only reviews with a text hash (finished since the hash was added):
+    # older ones have none, so every one would re-run the full AI review.
     review_ids |= set(
         ProposalReview.objects.filter(
             grant__isnull=False,
             status=Status.COMPLETED,
             key_insight__isnull=True,
             updated_date__lt=stale_before,
-        ).values_list("id", flat=True)
+        )
+        .exclude(last_input_hash="")
+        .values_list("id", flat=True)
     )
 
     reviews = ProposalReview.objects.select_related("unified_document").filter(
