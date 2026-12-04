@@ -5,12 +5,14 @@ from typing import Any
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
+from django.utils import timezone
 
 from ai_peer_review.models import (
     KeyInsightItemType,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
+    RecheckStatus,
     Status,
 )
 from ai_peer_review.prompts.proposal_review_prompts import (
@@ -229,11 +231,15 @@ class ProposalKeyInsightsService:
             elapsed = time.monotonic() - t0
 
             with transaction.atomic():
+                now = timezone.now()
                 key_insight.tldr = tldr
                 key_insight.llm_model = llm.model_id
                 key_insight.processing_time = elapsed
                 key_insight.status = Status.COMPLETED
                 key_insight.error_message = ""
+                key_insight.last_run_at = now
+                key_insight.rechecked_at = now
+                key_insight.recheck_status = RecheckStatus.DONE
                 key_insight.save(
                     update_fields=[
                         "tldr",
@@ -241,6 +247,9 @@ class ProposalKeyInsightsService:
                         "processing_time",
                         "status",
                         "error_message",
+                        "last_run_at",
+                        "rechecked_at",
+                        "recheck_status",
                         "updated_date",
                     ]
                 )
@@ -253,12 +262,16 @@ class ProposalKeyInsightsService:
             logger.exception("Proposal key insights failed for review %s", review_id)
             key_insight.status = Status.FAILED
             key_insight.error_message = str(e)[:4000]
+            key_insight.rechecked_at = timezone.now()
+            key_insight.recheck_status = RecheckStatus.FAILED
             if key_insight.processing_time is None:
                 key_insight.processing_time = time.monotonic() - t0
             key_insight.save(
                 update_fields=[
                     "status",
                     "error_message",
+                    "rechecked_at",
+                    "recheck_status",
                     "processing_time",
                     "updated_date",
                 ]
