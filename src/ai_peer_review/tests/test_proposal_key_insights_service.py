@@ -10,6 +10,7 @@ from ai_peer_review.models import (
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
+    RecheckStatus,
     Status,
 )
 from ai_peer_review.serializers import ProposalReviewSerializer
@@ -166,6 +167,41 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         self.assertEqual([x.order for x in st], [0, 1])
         self.assertEqual([x.label for x in wk], ["Weak X"])
         self.assertEqual([x.order for x in wk], [0])
+
+    def test_success_records_the_run_time_and_done(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
+        # Arrange
+        self._mock_llm(mock_bedrock, _CANNED_JSON)
+
+        # Act
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+
+        # Assert
+        ki.refresh_from_db()
+        self.assertIsNotNone(ki.last_run_at)
+        self.assertEqual(ki.rechecked_at, ki.last_run_at)
+        self.assertEqual(ki.recheck_status, RecheckStatus.DONE)
+
+    def test_failure_records_failed_and_keeps_the_last_run_time(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
+        # Arrange
+        self._mock_llm(mock_bedrock, _CANNED_JSON)
+        ProposalKeyInsightsService().run(self.review.id, force=True)
+        last_run_at = ProposalKeyInsight.objects.get(
+            proposal_review=self.review
+        ).last_run_at
+        self._mock_llm(mock_bedrock, "not valid json {")
+
+        # Act
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+
+        # Assert
+        ki.refresh_from_db()
+        self.assertEqual(ki.recheck_status, RecheckStatus.FAILED)
+        self.assertEqual(ki.last_run_at, last_run_at)
+        self.assertGreater(ki.rechecked_at, last_run_at)
 
     def test_force_replaces_items_and_tldr(self, mock_bedrock, _mock_proposal_markdown):
         self._mock_llm(mock_bedrock, _CANNED_JSON)

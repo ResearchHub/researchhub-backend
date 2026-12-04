@@ -197,6 +197,16 @@ app.conf.beat_schedule = {
             "queue": QUEUE_PURCHASES,
         },
     },
+    # AI peer review
+    "ai-peer-review-retry-skipped-runs": {
+        "task": "ai_peer_review.tasks.retry_skipped_ai_runs",
+        # Just after the daily caps reset (UTC), and again after midday.
+        "schedule": crontab(hour="0,12", minute=10),
+        "options": {
+            "priority": 5,
+            "expires": 60 * 60,
+        },
+    },
     # OAuth
     "oauth_clear-expired-tokens": {
         "task": "oauth.tasks.clear_expired_tokens",

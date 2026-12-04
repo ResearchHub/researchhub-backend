@@ -657,6 +657,19 @@ AI_PEER_REVIEW_EXPERT_EMAIL = os.environ.get(
     getattr(keys, "AI_PEER_REVIEW_EXPERT_EMAIL", ""),
 )
 
+AI_REVIEW_SAVE_DELAY_SECONDS = int(
+    os.environ.get("AI_REVIEW_SAVE_DELAY_SECONDS", "900")
+)
+AI_KEY_INSIGHTS_DELAY_SECONDS = int(
+    os.environ.get("AI_KEY_INSIGHTS_DELAY_SECONDS", "120")
+)
+AI_REVIEW_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_REVIEW_DAILY_CAP_PER_PROPOSAL", "3")
+)
+AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL", "5")
+)
+
 if not (CLOUD or TESTING) and os.environ.get("AWS_PROFILE") is None:
     # Set AWS profile for local development
     os.environ["AWS_PROFILE"] = keys.AWS_PROFILE

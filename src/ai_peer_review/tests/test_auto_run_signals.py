@@ -48,18 +48,21 @@ class AutoRunGrantApplicationSignalTests(TestCase):
 
 
 class PreregistrationProposalSubstantiveUpdateSignalTests(TestCase):
-    @patch("ai_peer_review.tasks.auto_run_proposal_reviews_for_post.delay")
-    def test_custom_signal_enqueues_proposal_review_for_post(self, mock_delay):
+    @patch("ai_peer_review.signals.schedule_proposal_reviews_after_save")
+    def test_custom_signal_schedules_proposal_review_for_post(self, mock_schedule):
+        # Act
         with self.captureOnCommitCallbacks(execute=True):
             preregistration_substantively_updated.send(
                 sender=None,
                 post_id=4242,
             )
-        mock_delay.assert_called_once_with(4242, force=False)
+
+        # Assert
+        mock_schedule.assert_called_once_with(4242)
 
 
 class RhCommentSaveDoesNotEnqueueKeyInsightsTests(TestCase):
-    @patch("ai_peer_review.tasks.auto_run_proposal_key_insights_for_ud.delay")
+    @patch("ai_peer_review.tasks.schedule_key_insights_for_ud")
     def test_human_assessed_comment_body_edit_does_not_enqueue_ki(self, mock_delay):
         user = create_random_authenticated_user("sig_ki_edit_user")
         post = create_post(
@@ -100,7 +103,7 @@ class RhCommentSaveDoesNotEnqueueKeyInsightsTests(TestCase):
 class AutoRunKeyInsightsPurchaseBridgeTests(TestCase):
     """RHF tip uses Review.objects.update(); bridge dispatches key-insights fan-out."""
 
-    @patch("ai_peer_review.tasks.auto_run_proposal_key_insights_for_ud.delay")
+    @patch("ai_peer_review.tasks.schedule_key_insights_for_ud")
     def test_foundation_purchase_dispatches_after_assessed_update(self, mock_delay):
         foundation = create_user(email=FOUNDATION_EMAIL)
         reviewer = create_random_authenticated_user("bridge_reviewer")
@@ -142,4 +145,4 @@ class AutoRunKeyInsightsPurchaseBridgeTests(TestCase):
                 paid_status=Purchase.PAID,
                 amount=10,
             )
-        mock_delay.assert_called_with(post.unified_document_id, force=True)
+        mock_delay.assert_called_with(post.unified_document_id)
