@@ -237,10 +237,15 @@ def current_points_prompt_text(items: Iterable[ProposalKeyInsightItem]) -> str:
             lock = "open, needs update"
         else:
             lock = "open"
-        lines.append(
+        line = (
             f"- id {item.id}, {item.item_type}, {lock}: {item.label} - "
             f"{item.description}"
         )
+        if item.section:
+            line += f" | section: {item.section}"
+        if item.reviewer_question:
+            line += f" | question: {item.reviewer_question}"
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -270,9 +275,16 @@ def apply_run_output(
     items = list(key_insight.items.prefetch_related("checks"))
     active = [item for item in items if item.is_active]
     changed: list[ProposalKeyInsightItem] = []
+    new_labels = {
+        (KeyInsightItemType.STRENGTH, _words(t.label)) for t in output.new_strengths
+    } | {(KeyInsightItemType.WEAKNESS, _words(t.label)) for t in output.new_weaknesses}
 
     for item in active:
         reason = output.retires.get(item.id)
+        if (item.item_type, _words(item.label)) in new_labels:
+            # Retired and added back as new in the same answer: keep the
+            # point and its id; the new copy is skipped as a duplicate.
+            reason = None
         if reason is not None:
             if item.item_type == KeyInsightItemType.STRENGTH:
                 reason = KeyInsightInactiveReason.OUTDATED

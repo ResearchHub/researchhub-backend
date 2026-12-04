@@ -30,14 +30,14 @@ When AI REVIEW SUMMARY and HUMAN REVIEWS appear in the user message, you may use
 
 ### CURRENT POINTS
 
-Points stay on the page between runs so that editors and reviewers can act on them. Each current point is listed with its id, its type, and whether it is "open" or "locked":
+Points stay on the page between runs so that editors and reviewers can act on them. Each current point is listed with its id, its type, whether it is "open" or "locked", and its section and reviewer question when it has them:
 - "open": nobody has acted on it yet. You may keep it, update its wording, or retire it.
 - "open, needs update": an open point written before points had a section and a reviewer question. Answer "update" with all fields: the same meaning, a title in the 3 to 6 word style below, the section and a reviewer question. Retire it instead only if it no longer applies.
 - "locked": an editor or reviewers have acted on it. Never reword it. You may keep it, or retire it when the proposal now clearly fixes or no longer supports it; a person then decides.
 
 For every current point, return one entry in `current`:
 - "keep": the point is still right as written. This is the default; prefer it when unsure.
-- "update": the point still stands but its wording no longer fits the proposal (open points only). Give the full new label, description, section and reviewer_question.
+- "update": the point still stands but its wording, section or reviewer question no longer fits the proposal (open points only). Give the full new label, description, section and reviewer_question.
 - "retire": the point no longer applies. Give `reason`:
   - "resolved": a weakness the proposal text now addresses (for example the author added the missing power calculation).
   - "outdated": you would no longer raise the point for any other reason.

@@ -372,6 +372,37 @@ class ApplyRunOutputTests(TestCase):
         self.assertEqual(old.reviewer_question, "Is the reference test named?")
         self.assertEqual(self.ki.items.count(), 1)
 
+    def test_prompt_lists_the_section_and_question(self):
+        # Arrange
+        item = self._item(
+            "Sample size", section="Methods", reviewer_question="Is n justified?"
+        )
+
+        # Act
+        text = current_points_prompt_text(self.ki.items.prefetch_related("checks"))
+
+        # Assert
+        self.assertIn(
+            f"- id {item.id}, weakness, open: Sample size - Old text."
+            " | section: Methods | question: Is n justified?",
+            text,
+        )
+
+    def test_retired_and_added_back_keeps_the_point_and_its_id(self):
+        # Arrange
+        item = self._item("Sample size is not justified")
+
+        # Act
+        self._apply(
+            retires={item.id: KeyInsightInactiveReason.OUTDATED},
+            new_weaknesses=[self._text("Sample size is not justified")],
+        )
+
+        # Assert
+        item.refresh_from_db()
+        self.assertTrue(item.is_active)
+        self.assertEqual(self.ki.items.count(), 1)
+
     def test_a_new_point_repeating_an_active_label_is_skipped(self):
         # Arrange
         self._item("Sample size is not justified")
