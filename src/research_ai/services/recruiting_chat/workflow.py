@@ -49,8 +49,9 @@ from research_ai.services.researcher_profile.openalex_tools import (
     OpenAlexToolset,
 )
 
-# Author record fields the filters need beyond find_people's own.
-PERSON_AUTHOR_FIELDS = ("counts_by_year",)
+# Author record fields a list row needs beyond find_people's own: the filters'
+# and the past institutions.
+PERSON_AUTHOR_FIELDS = ("counts_by_year", "affiliations")
 
 # One question, stored in the ``off_purpose`` column; ``promotional`` stays
 # null. Same mechanics as the assistant's screen: reject at the shared

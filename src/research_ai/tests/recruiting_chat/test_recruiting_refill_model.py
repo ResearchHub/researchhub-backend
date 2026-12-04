@@ -38,7 +38,6 @@ from research_ai.tests.agent.persistence_test_helpers import (
     text_turn,
     tool_turn,
 )
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 from research_ai.tests.recruiting_chat.refill_helpers import (
     ADMISSION,
     BRIEF,
@@ -56,7 +55,7 @@ from research_ai.tests.recruiting_chat.refill_helpers import (
 from research_ai.tests.recruiting_chat.test_recruiting_list_filters import located
 
 CHATS_URL = "/api/research_ai/recruiting/chats/"
-DEFAULT_MODEL = "openrouter:openai/gpt-6.1-sol"
+DEFAULT_MODEL = "openrouter:google/gemini-4-neon"
 USAGE = TurnUsage(input_tokens=1000, output_tokens=100)
 MATERIAL = Material(
     brief=BRIEF,
@@ -368,7 +367,6 @@ class RefillViewTests(APITestCase):
 
     def sign_in(self, name, **fields):
         user = make_user(name, **fields)
-        onboard_recruiter(user)
         self.client.force_authenticate(user)
         return user
 
@@ -478,7 +476,6 @@ class RefillViewTests(APITestCase):
         listed = self.client.get(f"{self.url}list/")
         self.assertEqual(listed.data["refill"], {"status": "failed", "can_retry": True})
 
-    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
     def test_retry_without_the_pass_is_403(self):
         # Arrange
         free = self.sign_in("free")

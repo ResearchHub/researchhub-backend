@@ -40,6 +40,17 @@ GERMANY = SearchFilters(countries=("DE",))
 FRANCE = SearchFilters(countries=("FR",))
 GERMANY_OR_US = SearchFilters(countries=("DE", "US"))
 BRIEF = "Protein chemists who lead their papers; no lab heads; 4 wanted."
+# Where everyone FakePeople returns worked before.
+EARLIER = [
+    {
+        "institution": {
+            "id": "https://openalex.org/I900",
+            "display_name": "Earlier Institute",
+            "lineage": ["https://openalex.org/I900"],
+        },
+        "years": [2012, 2011, 2010],
+    }
+]
 SEARCH = {"description": "protein chemistry", "keywords": "protein", "max_people": 10}
 
 
@@ -92,7 +103,7 @@ class FakePeople:
         if self.fail:
             raise requests.ConnectionError("unavailable")
         if path == "authors":
-            return {"results": self._authors(filters["filter"])}
+            return {"results": self._authors(filters["filter"], filters["select"])}
         if "search.semantic" not in filters:
             if self.failing and self.failing in filters.get("filter", ""):
                 raise requests.ConnectionError("unavailable")
@@ -119,7 +130,7 @@ class FakePeople:
             ],
         }
 
-    def _authors(self, value):
+    def _authors(self, value, select):
         ids = re.match(r"openalex:([A\d|]+)", value)[1].split("|")
         countries = {f"A{index}": country for index, country in self.people}
         return [
@@ -136,6 +147,7 @@ class FakePeople:
                     }
                 ],
                 "counts_by_year": [{"year": 2024, "works_count": 1}],
+                **({"affiliations": EARLIER} if "affiliations" in select else {}),
             }
             for bare in ids
             if bare in countries

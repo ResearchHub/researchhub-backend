@@ -14,21 +14,54 @@ def is_published(note: Note) -> bool:
     return hasattr(note, "post")
 
 
+def live_rfp(note: Note) -> dict | None:
+    """
+    The RFP a published draft went live as, or None before publishing: its
+    id, which the activity feed filters by, its status, which shows whether it
+    awaits moderation, and the post that its page is at.
+    """
+    post = getattr(note, "post", None)
+    if post is None:
+        return None
+    # Iterating uses a prefetch of the grants, which `first()` would bypass.
+    grant = next(iter(post.unified_document.grants.all()), None)
+    if grant is None:
+        return None
+    return {
+        "id": grant.id,
+        "status": grant.status,
+        "post_id": post.id,
+        "slug": post.slug,
+    }
+
+
 class NoteDraftSerializer(serializers.ModelSerializer):
     """Serializer for RFP drafts created by connected apps."""
 
     published = serializers.SerializerMethodField()
     url = serializers.SerializerMethodField()
+    rfp = serializers.SerializerMethodField()
 
     class Meta:
         model = Note
-        fields = ["id", "title", "published", "url", "created_date", "updated_date"]
+        fields = [
+            "id",
+            "title",
+            "published",
+            "url",
+            "rfp",
+            "created_date",
+            "updated_date",
+        ]
 
     def get_published(self, note: Note) -> bool:
         return is_published(note)
 
     def get_url(self, note: Note) -> str:
         return draft_url(note)
+
+    def get_rfp(self, note: Note) -> dict | None:
+        return live_rfp(note)
 
 
 class DraftTitleSerializer(serializers.Serializer):

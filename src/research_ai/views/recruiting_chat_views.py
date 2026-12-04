@@ -4,11 +4,10 @@ The chat routes mirror the assistant's under ``recruiting/chats/`` and reuse
 its views with the recruiting service; the list routes add reading the list,
 removing a person, looking up their email, and exporting it as CSV. Chats are
 private to their creator, so another user's chat id is a 404. Access is
-``RecruitingChatPermission`` (may onboard and has onboarded); budget admission
+``RecruitingChatPermission`` (any account not blocked); budget admission
 applies to each message as for the assistant, and to each email lookup, which
-also needs an extended account (``RecruitingPassPermission``). ``access/`` and
-``onboarding/`` report and complete the one-time recruiter onboarding; both
-report the account's ``plan``.
+also needs an extended account (``RecruitingPassPermission``). ``access/``
+reports whether the account may use the tool, and its ``plan``.
 ``pass/checkout/`` starts subscribing to the Scientist Finder pass, and
 ``pass/portal/`` opens the billing page where it is managed and cancelled.
 ``chats/<id>/filters/`` replaces a search's filters (extended accounts only;
@@ -16,6 +15,9 @@ the agent may set them for anyone), ``chats/<id>/refill/`` tries again to
 refill the list after such a change, ``institutions/?q=`` finds
 institutions for the institution filters, and ``filter-options/`` lists the
 location filter's countries and region chips.
+``chats/<id>/list/people/<id>/feedback/`` saves the recruiter's verdict and
+comment on one listed person, and ``feedback/`` a note about a search or the
+tool; both are for the team and change nothing else.
 """
 
 from django.http import Http404, HttpResponse
@@ -26,11 +28,9 @@ from rest_framework.views import APIView
 
 from research_ai.permissions import (
     RecruitingChatPermission,
-    RecruitingOnboardingPermission,
     RecruitingPassPermission,
 )
 from research_ai.serializers import (
-    RecruiterOnboardingSerializer,
     RecruitingAccessSerializer,
 )
 from research_ai.services.agent_persistence import AgentConversationBusyError
@@ -41,17 +41,18 @@ from research_ai.services.recruiting_chat.contact_service import (
     EmailLookupBusyError,
     RecruitingContactService,
 )
+from research_ai.services.recruiting_chat.feedback_service import (
+    FeedbackError,
+    PersonNotListedError,
+)
 from research_ai.services.recruiting_chat.filter_options import filter_options
 from research_ai.services.recruiting_chat.filters import FiltersError
+from research_ai.services.recruiting_chat.gate_service import RecruitingGateService
 from research_ai.services.recruiting_chat.institution_search import (
     InstitutionSearchError,
     InstitutionSearchService,
 )
 from research_ai.services.recruiting_chat.limits import RecruitingLimitError
-from research_ai.services.recruiting_chat.onboarding_service import (
-    RecruiterOnboardingService,
-    RecruitingUnavailableError,
-)
 from research_ai.services.recruiting_chat.pass_service import (
     ALREADY_SUBSCRIBED_DETAIL,
     CHECKOUT_FAILED_DETAIL,
@@ -68,6 +69,7 @@ from research_ai.services.usage_budget import (
     UsageLimitExceededError,
     UsageWorkInProgressError,
 )
+from research_ai.throttles import RecruitingFeedbackThrottle
 from research_ai.views.assistant_chat_views import (
     AssistantChatCancelView,
     AssistantChatDetailView,
@@ -87,47 +89,20 @@ def _access_data(access, user) -> dict:
     return RecruitingAccessSerializer(
         {
             "status": access.status,
-            "profile": access.profile,
             "plan": RecruitingAccessService().plan(user),
         }
     ).data
 
 
 class RecruitingAccessView(APIView):
-    """Whether the user is ready, needs onboarding, or may not use the tool."""
+    """Whether the user may use the tool (``ready``) or not (``unavailable``)."""
 
     permission_classes = [IsAuthenticated]
-    service_class = RecruiterOnboardingService
+    service_class = RecruitingGateService
 
     def get(self, request):
         access = self.service_class().access(request.user)
         return Response(_access_data(access, request.user))
-
-
-class RecruitingOnboardingView(APIView):
-    """Complete onboarding (201), or update company and hiring focus (200)."""
-
-    permission_classes = [IsAuthenticated, RecruitingOnboardingPermission]
-    service_class = RecruiterOnboardingService
-
-    def post(self, request):
-        serializer = RecruiterOnboardingSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        try:
-            access, created = self.service_class().onboard(
-                request.user,
-                company=serializer.validated_data["company"],
-                hiring_focus=serializer.validated_data["hiring_focus"],
-            )
-        except RecruitingUnavailableError as error:
-            return Response(
-                {"detail": str(error), "code": error.code},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        return Response(
-            _access_data(access, request.user),
-            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
-        )
 
 
 class RecruitingPassCheckoutView(APIView):
@@ -293,6 +268,62 @@ class RecruitingListPersonEmailView(APIView):
         if person is None:
             raise Http404
         return Response(person, status=status.HTTP_202_ACCEPTED)
+
+
+class RecruitingListPersonFeedbackView(APIView):
+    """Save the recruiter's feedback on one listed person, replacing any before.
+
+    The body is ``verdict`` (``good_fit``, ``not_a_fit`` or empty) and
+    ``comment``; with neither, the feedback is cleared. Answers ``feedback``
+    as the list shows it (null once cleared). 404 when they are not on the
+    list, 400 with a field-keyed body for values it does not accept.
+    """
+
+    permission_classes = RECRUITING_CHAT_PERMISSIONS
+    throttle_classes = [RecruitingFeedbackThrottle]
+
+    def put(self, request, conversation_id, openalex_id):
+        service = RecruitingChatService()
+        conversation = _get_conversation_or_404(service, request.user, conversation_id)
+        try:
+            feedback = service.set_person_feedback(
+                conversation, openalex_id, request.data
+            )
+        except FeedbackError as error:
+            return Response(error.errors, status=status.HTTP_400_BAD_REQUEST)
+        except PersonNotListedError:
+            raise Http404
+        return Response({"feedback": feedback})
+
+
+class RecruitingFeedbackView(APIView):
+    """Keep a note for the team: ``comment``, and ``conversation_id`` when it
+    is about one search (404 unless it is the user's own). 201 when kept."""
+
+    permission_classes = RECRUITING_CHAT_PERMISSIONS
+    throttle_classes = [RecruitingFeedbackThrottle]
+
+    def post(self, request):
+        service = RecruitingChatService()
+        data = request.data if isinstance(request.data, dict) else {}
+        conversation_id = data.get("conversation_id")
+        conversation = None
+        if conversation_id is not None:
+            if not isinstance(conversation_id, int) or isinstance(
+                conversation_id, bool
+            ):
+                return Response(
+                    {"conversation_id": ["Must be a search's id."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            conversation = _get_conversation_or_404(
+                service, request.user, conversation_id
+            )
+        try:
+            service.add_feedback_note(request.user, request.data, conversation)
+        except FeedbackError as error:
+            return Response(error.errors, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_201_CREATED)
 
 
 class RecruitingListExportView(APIView):

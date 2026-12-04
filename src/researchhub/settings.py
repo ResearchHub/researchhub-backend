@@ -643,14 +643,6 @@ RESEARCH_AI_GENERATOR_PROVIDER = os.environ.get(
     "RESEARCH_AI_GENERATOR_PROVIDER", "claude_platform"
 )
 
-# Who may onboard to Scientist Finder. Off (default): only the
-# privileged Research AI tier (staff, moderators, hub editors), so the flow can
-# be exercised before launch. On: any authenticated user whose tier is not
-# blocked.
-RESEARCH_AI_RECRUITING_OPEN = (
-    os.environ.get("RESEARCH_AI_RECRUITING_OPEN", "false").lower() == "true"
-)
-
 # For whom a background job, instead of an agent turn, refills a Scientist
 # Finder list after a filter change. "off" (default): nobody, and any other
 # value means off too. "privileged": the privileged Research AI tier only.
@@ -663,6 +655,19 @@ RESEARCH_AI_RECRUITING_REFILL_JOB = os.environ.get(
 AI_PEER_REVIEW_EXPERT_EMAIL = os.environ.get(
     "AI_PEER_REVIEW_EXPERT_EMAIL",
     getattr(keys, "AI_PEER_REVIEW_EXPERT_EMAIL", ""),
+)
+
+AI_REVIEW_SAVE_DELAY_SECONDS = int(
+    os.environ.get("AI_REVIEW_SAVE_DELAY_SECONDS", "900")
+)
+AI_KEY_INSIGHTS_DELAY_SECONDS = int(
+    os.environ.get("AI_KEY_INSIGHTS_DELAY_SECONDS", "120")
+)
+AI_REVIEW_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_REVIEW_DAILY_CAP_PER_PROPOSAL", "3")
+)
+AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL", "5")
 )
 
 if not (CLOUD or TESTING) and os.environ.get("AWS_PROFILE") is None:

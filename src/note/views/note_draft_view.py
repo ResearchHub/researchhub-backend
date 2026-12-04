@@ -13,6 +13,7 @@ from note.serializers.note_draft_serializer import (
     NoteDraftSerializer,
     draft_url,
     is_published,
+    live_rfp,
 )
 from note.services.grant_details_service import (
     DetailsPublishedError,
@@ -62,7 +63,8 @@ class NoteDraftViewSet(GenericViewSet):
                 document_type=GRANT,
                 unified_document__is_removed=False,
             )
-            .select_related("post")
+            .select_related("post__unified_document")
+            .prefetch_related("post__unified_document__grants")
             .order_by("-updated_date", "-id")
         )
 
@@ -162,7 +164,7 @@ class NoteDraftViewSet(GenericViewSet):
     def grant_settings(self, request, pk=None):
         note = self.get_object()
         details = read_grant_details(note, request.user)
-        return Response({**details, "url": draft_url(note)})
+        return Response({**details, **_state(note)})
 
     @grant_settings.mapping.patch
     def patch_grant_settings(self, request, pk=None):
@@ -175,7 +177,7 @@ class NoteDraftViewSet(GenericViewSet):
             return _published(note)
         except DraftDetailsError as exc:
             return _error(str(exc))
-        return Response({**details, "url": draft_url(note)})
+        return Response({**details, **_state(note)})
 
 
 def _validated(serializer_class, data) -> dict:
@@ -185,7 +187,11 @@ def _validated(serializer_class, data) -> dict:
 
 
 def _state(note: Note) -> dict:
-    return {"published": is_published(note), "url": draft_url(note)}
+    return {
+        "published": is_published(note),
+        "url": draft_url(note),
+        "rfp": live_rfp(note),
+    }
 
 
 def _error(message: str, status_code=status.HTTP_400_BAD_REQUEST) -> Response:

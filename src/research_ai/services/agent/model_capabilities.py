@@ -86,6 +86,11 @@ _OPENROUTER_GEMINI = ModelCapabilities(
     thinking=("adaptive",),
     temperature=True,
 )
+_OPENROUTER_GEMINI_4 = ModelCapabilities(
+    effort=("low", "medium", "high", "xhigh"),
+    thinking=("adaptive",),
+    temperature=True,
+)
 _OPENROUTER_GROK = ModelCapabilities(
     effort=("low", "medium", "high", "xhigh"),
     thinking=("adaptive",),
@@ -175,6 +180,9 @@ _OPENROUTER_MODELS = {
     "google/gemini-3.1-pro-preview": _model(_OPENROUTER_GEMINI, 65_536),
     "google/gemini-3.7-flash": _model(_OPENROUTER_GEMINI, 65_536),
     "google/gemini-3.8-flash": _model(_OPENROUTER_GEMINI, 65_536),
+    # Google AI Studio's standard endpoint caps output at 65,536; Vertex and the
+    # priority tier allow more, but OpenRouter may route to any of them.
+    "google/gemini-4-neon": _model(_OPENROUTER_GEMINI_4, 65_536),
     "x-ai/grok-4.6": _model(_OPENROUTER_GROK, 450_000),
     "x-ai/grok-4.7": _model(_OPENROUTER_GROK, 450_000),
     "z-ai/glm-5.3-flash": _model(_OPENROUTER_MANDATORY_REASONING, 131_072),

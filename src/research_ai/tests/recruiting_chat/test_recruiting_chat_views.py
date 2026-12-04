@@ -12,7 +12,6 @@ from research_ai.services.recruiting_chat.service import (
     WORKFLOW,
     RecruitingChatService,
 )
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 
 MODEL_SETTINGS = {
     "ANTHROPIC_AWS_WORKSPACE_ID": "ws-test",
@@ -55,20 +54,11 @@ class RecruitingChatViewTests(APITestCase):
             email="other@researchhub_test.com",
             moderator=True,
         )
-        onboard_recruiter(self.owner)
-        onboard_recruiter(self.other)
-        # Default Research AI tier: may not onboard while Scientist Finder is closed.
+        # Default Research AI tier.
         self.regular_user = user_model.objects.create_user(
             username="regular@researchhub_test.com",
             password="password",
             email="regular@researchhub_test.com",
-        )
-        # Privileged, so may onboard, but has not.
-        self.new_staff = user_model.objects.create_user(
-            username="newstaff@researchhub_test.com",
-            password="password",
-            email="newstaff@researchhub_test.com",
-            is_staff=True,
         )
 
     def _chat_url(self, conversation_id, suffix=""):
@@ -137,43 +127,10 @@ class RecruitingChatViewTests(APITestCase):
                 self.assertEqual(body["code"], code)
                 self.assertTrue(body["detail"])
 
-    def test_users_who_may_not_onboard_are_refused_everywhere(self):
-        # Arrange: a default-tier user while Scientist Finder is closed.
-        self.client.force_authenticate(self.owner)
-        chat_id = self._create_chat_id()
-
-        # Act / Assert
-        self._assert_refused_everywhere(
-            self.regular_user, chat_id, "recruiting_unavailable"
-        )
-
-    def test_users_who_have_not_onboarded_are_refused_everywhere(self):
+    def test_blocked_users_are_refused_everywhere(self):
         # Arrange
         self.client.force_authenticate(self.owner)
         chat_id = self._create_chat_id()
-
-        # Act / Assert
-        self._assert_refused_everywhere(
-            self.new_staff, chat_id, "recruiting_onboarding_required"
-        )
-
-    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
-    def test_with_recruiting_open_default_users_must_still_onboard(self):
-        # Arrange
-        self.client.force_authenticate(self.owner)
-        chat_id = self._create_chat_id()
-
-        # Act / Assert
-        self._assert_refused_everywhere(
-            self.regular_user, chat_id, "recruiting_onboarding_required"
-        )
-
-    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
-    def test_with_recruiting_open_blocked_users_are_refused_even_if_onboarded(self):
-        # Arrange
-        self.client.force_authenticate(self.owner)
-        chat_id = self._create_chat_id()
-        onboard_recruiter(self.regular_user)
         self.regular_user.probable_spammer = True
         self.regular_user.save(update_fields=["probable_spammer"])
 
@@ -182,18 +139,7 @@ class RecruitingChatViewTests(APITestCase):
             self.regular_user, chat_id, "recruiting_unavailable"
         )
 
-    def test_a_profile_alone_is_not_enough_while_recruiting_is_closed(self):
-        # Arrange: onboarded while open, then Scientist Finder closed again.
-        self.client.force_authenticate(self.owner)
-        chat_id = self._create_chat_id()
-        onboard_recruiter(self.regular_user)
-
-        # Act / Assert
-        self._assert_refused_everywhere(
-            self.regular_user, chat_id, "recruiting_unavailable"
-        )
-
-    def test_an_onboarded_user_gets_through_everywhere(self):
+    def test_an_allowed_user_gets_through_everywhere(self):
         # Arrange
         self.client.force_authenticate(self.owner)
         chat_id = self._create_chat_id()
@@ -228,10 +174,8 @@ class RecruitingChatViewTests(APITestCase):
                     # Assert
                     self.assertEqual(response.status_code, status_code)
 
-    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
-    def test_with_recruiting_open_an_onboarded_default_user_may_use_it(self):
+    def test_a_default_user_may_use_it_with_no_setup(self):
         # Arrange
-        onboard_recruiter(self.regular_user)
         self.client.force_authenticate(self.regular_user)
 
         # Act

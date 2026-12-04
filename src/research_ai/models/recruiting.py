@@ -8,6 +8,8 @@ from purchase.related_models.subscription_model import Subscription
 from research_ai.models.agent import AgentConversation
 from utils.models import DefaultModel, SoftDeletableModel
 
+USER_MODEL = "user.User"
+
 
 class RecruitingCandidate(DefaultModel):
     """A researcher ``find_people`` returned in one recruiting chat.
@@ -220,6 +222,17 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
         db_comment="First year with a paper, ignoring strays ten or more years early.",
     )
     last_paper_year = models.PositiveSmallIntegerField(null=True, blank=True)
+    # Shown only; no filter reads it, and the agent is never given it.
+    past_institutions = models.JSONField(
+        default=list,
+        db_default=[],
+        blank=True,
+        db_comment=(
+            "Earlier institutions, latest first: id, name, and the first and last "
+            "year of the person's papers there. Empty for people listed before "
+            "these were kept."
+        ),
+    )
 
     class EmailStatus(models.TextChoices):
         NONE = "none", "Not looked up"
@@ -244,6 +257,26 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
         null=True,
         blank=True,
         db_comment="When the last lookup started or, once done, finished.",
+    )
+    linkedin_url = models.URLField(
+        max_length=255,
+        blank=True,
+        default="",
+        db_default="",
+        db_comment=(
+            "A linkedin.com/in profile from the last email lookup, which never "
+            "reads LinkedIn itself."
+        ),
+    )
+    linkedin_source_url = models.URLField(
+        max_length=2048,
+        blank=True,
+        default="",
+        db_default="",
+        db_comment=(
+            "The page that linked to linkedin_url; blank when it came from a "
+            "web search result naming the person."
+        ),
     )
 
     class Meta:
@@ -300,16 +333,82 @@ class RecruitingRefillJob(DefaultModel):
         return f"Refill job {self.id} for recruiting list {self.recruiting_list_id}"
 
 
-class RecruiterProfile(DefaultModel):
-    """The recruiter mark: the account completed recruiting onboarding.
+class RecruitingFeedback(DefaultModel):
+    """What a recruiter told the team about Scientist Finder.
 
-    One per user, created by the onboarding screen and needed (with being
-    allowed to onboard) to use Scientist Finder. It has no other
-    effect on the account.
+    A row with ``openalex_id`` is about one person on a search's list: there
+    is one per person and search, which the recruiter may change or clear. A
+    row without is a note about a search (``conversation`` set) or about the
+    tool as a whole, and each one sent is kept. Nothing here reaches the
+    agent or changes a list; the team reads it with ``manage.py
+    recruiting_feedback``.
+    """
+
+    class Verdict(models.TextChoices):
+        GOOD_FIT = "good_fit", "Good fit"
+        NOT_A_FIT = "not_a_fit", "Not a fit"
+
+    user = models.ForeignKey(
+        USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="recruiting_feedback",
+    )
+    conversation = models.ForeignKey(
+        AgentConversation,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="recruiting_feedback",
+        db_comment="The search it is about; null when about the tool as a whole.",
+    )
+    openalex_id = models.CharField(
+        max_length=32,
+        blank=True,
+        default="",
+        db_comment="The listed person it is about; blank for a note.",
+    )
+    verdict = models.CharField(
+        max_length=16,
+        blank=True,
+        default="",
+        choices=Verdict.choices,
+        db_comment="Whether the person fits; blank when not said, or for a note.",
+    )
+    comment = models.TextField(blank=True, default="")
+    context = models.JSONField(
+        default=dict,
+        blank=True,
+        db_comment=(
+            "What the recruiter was looking at when it was saved: the person "
+            "as listed (name, institution, rank, reason) or the list's size "
+            "and filters."
+        ),
+    )
+
+    class Meta:
+        db_table = "research_ai_recruiting_feedback"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["conversation", "openalex_id"],
+                condition=~Q(openalex_id=""),
+                name="ra_recruiting_feedback_person",
+            )
+        ]
+
+    def __str__(self):
+        return f"Recruiting feedback {self.id} from user {self.user_id}"
+
+
+class RecruiterProfile(DefaultModel):
+    """What an account entered on the recruiting onboarding screen.
+
+    That screen is gone and nothing creates or reads these any more: any
+    account that is not blocked may use Scientist Finder. The rows are kept
+    for the company and hiring focus early recruiters gave.
     """
 
     user = models.OneToOneField(
-        "user.User",
+        USER_MODEL,
         on_delete=models.CASCADE,
         related_name="recruiter_profile",
     )
@@ -373,7 +472,7 @@ class RecruitingPass(DefaultModel):
         MANUAL = "manual", "Granted by hand"
 
     user = models.ForeignKey(
-        "user.User",
+        USER_MODEL,
         on_delete=models.CASCADE,
         related_name="recruiting_passes",
         db_index=False,

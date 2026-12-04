@@ -5,7 +5,7 @@ from channels.layers import get_channel_layer
 from channels.routing import URLRouter
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
-from django.test import TransactionTestCase, override_settings
+from django.test import TransactionTestCase
 
 import research_ai.routing
 from research_ai.consumers import (
@@ -15,7 +15,6 @@ from research_ai.consumers import (
 )
 from research_ai.services.notebook_chat.events import EVENT_TYPE, conversation_group
 from research_ai.services.recruiting_chat.service import RecruitingChatService
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 
 application = URLRouter(research_ai.routing.websocket_urlpatterns)
 
@@ -42,19 +41,16 @@ class RecruitingChatConsumerTests(TransactionTestCase):
             password="password",
             email="regular@researchhub_test.com",
         )
-        self.new_staff = user_model.objects.create_user(
-            username="newstaff@researchhub_test.com",
+        self.blocked_user = user_model.objects.create_user(
+            username="blocked@researchhub_test.com",
             password="password",
-            email="newstaff@researchhub_test.com",
-            is_staff=True,
+            email="blocked@researchhub_test.com",
+            probable_spammer=True,
         )
-        onboard_recruiter(self.user)
-        onboard_recruiter(self.moderator)
-        onboard_recruiter(self.regular_user)
         service = RecruitingChatService()
         self.conversation = service.create_conversation(self.user)
         self.regular_conversation = service.create_conversation(self.regular_user)
-        self.new_staff_conversation = service.create_conversation(self.new_staff)
+        self.blocked_conversation = service.create_conversation(self.blocked_user)
 
     async def _connect(self, user, *, conversation_id=None):
         conversation_id = (
@@ -78,28 +74,17 @@ class RecruitingChatConsumerTests(TransactionTestCase):
         # Assert
         self.assertEqual(response["code"], CLOSE_UNAUTHENTICATED)
 
-    async def test_a_user_who_may_not_onboard_is_forbidden(self):
-        # Act: even onboarded, on a chat of their own, while Scientist Finder is closed.
+    async def test_a_blocked_user_is_forbidden(self):
+        # Act: on a chat of their own.
         _communicator, response = await self._connect(
-            self.regular_user, conversation_id=self.regular_conversation.id
+            self.blocked_user, conversation_id=self.blocked_conversation.id
         )
 
         # Assert
         self.assertEqual(response["type"], "websocket.close")
         self.assertEqual(response["code"], CLOSE_FORBIDDEN)
 
-    async def test_a_user_who_has_not_onboarded_is_forbidden(self):
-        # Act: privileged, on a chat of their own.
-        _communicator, response = await self._connect(
-            self.new_staff, conversation_id=self.new_staff_conversation.id
-        )
-
-        # Assert
-        self.assertEqual(response["type"], "websocket.close")
-        self.assertEqual(response["code"], CLOSE_FORBIDDEN)
-
-    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
-    async def test_with_recruiting_open_an_onboarded_default_user_is_admitted(self):
+    async def test_a_default_user_is_admitted_with_no_setup(self):
         # Act
         communicator, response = await self._connect(
             self.regular_user, conversation_id=self.regular_conversation.id

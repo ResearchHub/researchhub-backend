@@ -43,7 +43,6 @@ from research_ai.tests.agent.persistence_test_helpers import (
     tool_turn,
 )
 from research_ai.tests.notebook_chat.test_people_search_tools import FakeOpenAlex
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 from research_ai.tests.recruiting_chat.test_recruiting_chat_views import (
     CHATS_URL,
     MODEL_SETTINGS,
@@ -801,13 +800,12 @@ class InvisibleTests(HiddenPeopleTestCase):
         enqueue.assert_called_once_with(self.entry("A2").id)
 
 
-@override_settings(**MODEL_SETTINGS, RESEARCH_AI_RECRUITING_OPEN=True)
+@override_settings(**MODEL_SETTINGS)
 class FreeAccountTests(APITestCase):
     """A free account: A1 to A3 hidden in the first turn, A4 to A9 shown."""
 
     def setUp(self):
         self.free = _user("free")
-        onboard_recruiter(self.free)
         self.client.force_authenticate(self.free)
         self.service = RecruitingChatService()
         self.conversation = self.service.create_conversation(self.free, title="Chem")

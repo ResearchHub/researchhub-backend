@@ -28,9 +28,9 @@ def _schedule_key_insights_after_assessed_update(comment, updated: int) -> None:
     uid = ud.id
 
     def _enqueue(u=uid):
-        from ai_peer_review.tasks import auto_run_proposal_key_insights_for_ud
+        from ai_peer_review.tasks import schedule_key_insights_for_ud
 
-        auto_run_proposal_key_insights_for_ud.delay(u, force=True)
+        schedule_key_insights_for_ud(u)
 
     transaction.on_commit(_enqueue)
 

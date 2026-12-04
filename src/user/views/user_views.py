@@ -83,14 +83,20 @@ class UserViewSet(FollowViewActionMixin, viewsets.ModelViewSet):
 
         if self.request.GET.get("referral_code") or self.request.GET.get("invited_by"):
             return qs
-        elif author_profile:
-            return User.objects.filter(author_profile=author_profile)
-        elif user.is_staff:
-            return qs
+
+        # This serializer carries the signup name, which may differ from the
+        # public author name, so `author_profile` only narrows what the
+        # requester may already see.
+        if user.is_staff:
+            visible = qs
         elif user.is_authenticated:
-            return qs.filter(id=user.id)
+            visible = qs.filter(id=user.id)
         else:
             return User.objects.none()
+
+        if author_profile:
+            visible = visible.filter(author_profile=author_profile)
+        return visible
 
     @action(detail=False, methods=["POST"], permission_classes=[AllowAny])
     def check_account(self, request):

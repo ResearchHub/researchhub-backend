@@ -396,8 +396,11 @@ class VerificationTests(TestCase):
     def test_the_sink_gets_the_record_fields_the_filters_read(self):
         # Arrange
         kept = []
+        affiliations = [{"institution": {"id": "I9"}, "years": [2010]}]
         client = PagedOpenAlex(
-            semantic=[_solo(1)], keyword_pages=[[]], authors={"A1": _record(1)}
+            semantic=[_solo(1)],
+            keyword_pages=[[]],
+            authors={"A1": {**_record(1), "affiliations": affiliations}},
         )
         toolset = _toolset(client, _check(countries=("DE",)), people_sink=kept.extend)
 
@@ -411,6 +414,7 @@ class VerificationTests(TestCase):
             "education",
         )
         self.assertEqual(len(kept[0]["openalex_author"]["counts_by_year"]), 3)
+        self.assertEqual(kept[0]["openalex_author"]["affiliations"], affiliations)
 
 
 class PagingTests(TestCase):

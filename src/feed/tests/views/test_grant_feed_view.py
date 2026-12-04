@@ -3,12 +3,22 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory, APITestCase
 
 from feed.views.grant_feed_view import GrantFeedViewSet
 from purchase.models import Fundraise, Grant, GrantApplication
+from purchase.related_models.constants.currency import USD
+from purchase.related_models.constants.rsc_exchange_currency import COIN_GECKO
+from purchase.related_models.funding_pool_model import FundingPool
+from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
+from purchase.related_models.usd_fundraise_contribution_model import (
+    UsdFundraiseContribution,
+)
 from researchhub_document.helpers import create_post
+from researchhub_document.models import DocumentFilter
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
@@ -121,6 +131,305 @@ class GrantFeedViewTests(APITestCase):
         # First result should be the OPEN grant
         first_result = results[0]
         self.assertEqual(first_result["content_object"]["title"], "Open Grant")
+
+    def _create_grant_post(
+        self, title, amount, status=Grant.OPEN, end_date=None, created_days_ago=0
+    ):
+        post = create_post(created_by=self.moderator, document_type=GRANT, title=title)
+        ResearchhubPost.objects.filter(id=post.id).update(
+            created_date=datetime.now(UTC) - timedelta(days=created_days_ago)
+        )
+        if end_date is None and status == Grant.OPEN:
+            end_date = datetime.now(UTC) + timedelta(days=30)
+        grant = Grant.objects.create(
+            created_by=self.moderator,
+            unified_document=post.unified_document,
+            amount=Decimal(amount),
+            currency="USD",
+            organization="Org",
+            description=title,
+            status=status,
+            end_date=end_date,
+        )
+        return post, grant
+
+    def _create_pool(self, grant, holding="0", distributed="0"):
+        return FundingPool.objects.create(
+            grant=grant,
+            created_by=self.moderator,
+            amount_holding=Decimal(holding),
+            amount_distributed=Decimal(distributed),
+        )
+
+    def _give_daf_to_pool(self, pool, amount_cents, is_refunded=False):
+        return UsdFundraiseContribution.objects.create(
+            user=self.user,
+            funding_pool=pool,
+            amount_cents=amount_cents,
+            origin_fund_id="fund",
+            destination_org_id="org",
+            is_refunded=is_refunded,
+        )
+
+    def _amount_raised_titles(self):
+        response = self.client.get(
+            "/api/grant_feed/", {"ordering": "amount_raised", "page_size": 100}
+        )
+        self.assertEqual(response.status_code, 200)
+        return [r["content_object"]["title"] for r in response.data["results"]]
+
+    def test_amount_raised_ranks_open_grant_before_larger_closed_grant(self):
+        # Arrange
+        self._create_grant_post("Big Closed", "500000.00", status=Grant.CLOSED)
+        self._create_grant_post("Small Open", "10000.00")
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._amount_raised_titles()
+
+        # Assert
+        self.assertLess(titles.index("Small Open"), titles.index("Big Closed"))
+
+    def test_amount_raised_ranks_expired_open_between_open_and_closed(self):
+        # Arrange
+        self._create_grant_post(
+            "Expired Open",
+            "900000.00",
+            end_date=datetime.now(UTC) - timedelta(days=1),
+        )
+        self._create_grant_post("Big Closed", "500000.00", status=Grant.CLOSED)
+        self._create_grant_post("Small Open", "10000.00")
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._amount_raised_titles()
+
+        # Assert
+        self.assertEqual(
+            titles,
+            [
+                "Open Grant",  # $50K
+                "Small Open",  # $10K
+                "Expired Open",
+                "Big Closed",  # $500K
+                "Completed Grant",  # $100K
+                "Closed Grant",  # $75K
+            ],
+        )
+
+    def test_amount_raised_counts_pool_rsc_at_feed_rate(self):
+        # Arrange
+        RscExchangeRate.objects.create(
+            price_source=COIN_GECKO, rate=0.5, real_rate=0.5, target_currency=USD
+        )
+        _, pooled_grant = self._create_grant_post(
+            "Pooled", "100000.00", created_days_ago=2
+        )
+        self._create_pool(pooled_grant, holding="600", distributed="400")
+        self._create_grant_post("No Pool", "100000.00", created_days_ago=1)
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._amount_raised_titles()
+
+        # Assert
+        self.assertLess(titles.index("Pooled"), titles.index("No Pool"))
+
+    def test_amount_raised_counts_pool_daf_cents(self):
+        # Arrange
+        _, pooled_grant = self._create_grant_post(
+            "DAF Pooled", "100000.00", created_days_ago=2
+        )
+        pool = self._create_pool(pooled_grant)
+        self._give_daf_to_pool(pool, amount_cents=5000)
+        self._create_grant_post("No Pool", "100000.00", created_days_ago=1)
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._amount_raised_titles()
+
+        # Assert
+        self.assertLess(titles.index("DAF Pooled"), titles.index("No Pool"))
+
+    def test_amount_raised_ignores_refunded_daf_gifts(self):
+        # Arrange
+        _, pooled_grant = self._create_grant_post(
+            "Refunded DAF", "100000.00", created_days_ago=2
+        )
+        pool = self._create_pool(pooled_grant)
+        self._give_daf_to_pool(pool, amount_cents=5000, is_refunded=True)
+        self._create_grant_post("No Pool", "100000.00", created_days_ago=1)
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._amount_raised_titles()
+
+        # Assert
+        self.assertLess(titles.index("No Pool"), titles.index("Refunded DAF"))
+
+    def test_amount_raised_counts_each_daf_gift_once_per_grant(self):
+        # Arrange
+        RscExchangeRate.objects.create(
+            price_source=COIN_GECKO, rate=1.0, real_rate=1.0, target_currency=USD
+        )
+        # $100K + 100 RSC ($100) + 2 x $25 DAF = $100,150. A pool join that
+        # multiplied rows would push it past the $100,175 grant.
+        _, pooled_grant = self._create_grant_post(
+            "Pooled", "100000.00", created_days_ago=2
+        )
+        pool = self._create_pool(pooled_grant, holding="100")
+        self._give_daf_to_pool(pool, amount_cents=2500)
+        self._give_daf_to_pool(pool, amount_cents=2500)
+        self._create_grant_post("Slightly Bigger", "100175.00", created_days_ago=3)
+        self._create_grant_post("Slightly Smaller", "100125.00", created_days_ago=1)
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._amount_raised_titles()
+
+        # Assert
+        self.assertEqual(titles[:3], ["Slightly Bigger", "Pooled", "Slightly Smaller"])
+
+    def test_amount_raised_sums_every_grant_on_a_post_once(self):
+        # Arrange
+        multi_post, _ = self._create_grant_post("Two Grants", "60000.00")
+        Grant.objects.create(
+            created_by=self.moderator,
+            unified_document=multi_post.unified_document,
+            amount=Decimal("60000.00"),
+            currency="USD",
+            organization="Org",
+            description="Second grant",
+            status=Grant.OPEN,
+            end_date=datetime.now(UTC) + timedelta(days=30),
+        )
+        self._create_grant_post("One Grant", "110000.00")
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._amount_raised_titles()
+
+        # Assert
+        self.assertEqual(titles.count("Two Grants"), 1)
+        self.assertLess(titles.index("Two Grants"), titles.index("One Grant"))
+
+    def test_amount_raised_equal_totals_fall_back_to_newest(self):
+        # Arrange
+        self._create_grant_post("Older", "100000.00", created_days_ago=2)
+        self._create_grant_post("Newer", "100000.00", created_days_ago=1)
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._amount_raised_titles()
+
+        # Assert
+        self.assertEqual(titles[:2], ["Newer", "Older"])
+
+    def test_amount_raised_ignores_pool_rsc_without_exchange_rate(self):
+        # Arrange
+        _, pooled_grant = self._create_grant_post(
+            "Pooled", "100000.00", created_days_ago=2
+        )
+        self._create_pool(pooled_grant, holding="1000000")
+        self._create_grant_post("No Pool", "100000.00", created_days_ago=1)
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._amount_raised_titles()
+
+        # Assert
+        self.assertEqual(titles[:2], ["No Pool", "Pooled"])
+
+    def _titles_for(self, ordering):
+        response = self.client.get(
+            "/api/grant_feed/", {"ordering": ordering, "page_size": 100}
+        )
+        self.assertEqual(response.status_code, 200)
+        return [r["content_object"]["title"] for r in response.data["results"]]
+
+    def test_upvotes_ranks_open_grants_before_more_upvoted_closed_ones(self):
+        # Arrange
+        expired_post, _ = self._create_grant_post(
+            "Expired Open",
+            "1000.00",
+            end_date=datetime.now(UTC) - timedelta(days=1),
+        )
+        for post, upvotes in (
+            (self.closed_post, 100),
+            (expired_post, 50),
+            (self.completed_post, 10),
+        ):
+            post.unified_document.document_filter = DocumentFilter.objects.create(
+                upvoted_all=upvotes
+            )
+            post.unified_document.save(update_fields=["document_filter"])
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._titles_for("upvotes")
+
+        # Assert
+        self.assertEqual(
+            titles,
+            ["Open Grant", "Expired Open", "Closed Grant", "Completed Grant"],
+        )
+
+    def test_most_applicants_ranks_open_grants_before_busier_closed_ones(self):
+        # Arrange
+        applicant = create_random_authenticated_user("open_first_applicant")
+        for i in range(2):
+            proposal = create_post(
+                created_by=applicant,
+                document_type=PREREGISTRATION,
+                title=f"Proposal {i}",
+            )
+            GrantApplication.objects.create(
+                grant=self.closed_grant,
+                preregistration_post=proposal,
+                applicant=applicant,
+            )
+        self.client.force_authenticate(self.user)
+
+        # Act
+        titles = self._titles_for("most_applicants")
+
+        # Assert
+        self.assertEqual(titles[0], "Open Grant")
+        self.assertLess(titles.index("Closed Grant"), titles.index("Completed Grant"))
+
+    def test_amount_raised_adds_no_per_row_queries(self):
+        # Arrange
+        RscExchangeRate.objects.create(
+            price_source=COIN_GECKO, rate=0.5, real_rate=0.5, target_currency=USD
+        )
+        self.client.force_authenticate(self.user)
+
+        def count_queries(ordering):
+            cache.clear()
+            with CaptureQueriesContext(connection) as ctx:
+                self.client.get(
+                    "/api/grant_feed/", {"ordering": ordering, "page_size": 100}
+                )
+            return len(ctx.captured_queries)
+
+        def amount_raised_overhead():
+            # The list serializer's own per-row queries are the same for every
+            # ordering, so compare against newest on the same rows.
+            count_queries("newest")  # warm per-process caches (content types)
+            return count_queries("amount_raised") - count_queries("newest")
+
+        few_rows_overhead = amount_raised_overhead()
+        for i in range(5):
+            _, grant = self._create_grant_post(f"Pooled {i}", "1000.00")
+            pool = self._create_pool(grant, holding="10")
+            self._give_daf_to_pool(pool, amount_cents=100)
+
+        # Act
+        many_rows_overhead = amount_raised_overhead()
+
+        # Assert
+        self.assertEqual(many_rows_overhead, few_rows_overhead)
+        self.assertLessEqual(many_rows_overhead, 1)  # at most the rate lookup
 
     def test_grant_feed_entry_serializer_fields(self):
         """Test that grant feed entries include the expected fields"""
@@ -480,7 +789,9 @@ class GrantFeedViewTests(APITestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test newest sorting (default - no ordering param)
         request = factory.get("/")
@@ -508,7 +819,9 @@ class GrantFeedViewTests(APITestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
     def test_pending_and_declined_excluded_from_feed(self):
         """PENDING and DECLINED grants are excluded from the default feed."""
@@ -700,8 +1013,12 @@ class GrantFeedViewTests(APITestCase):
         GrantApplication.objects.create(
             grant=self.closed_grant, preregistration_post=visible, applicant=applicant
         )
+        # Unapproved proposals go on the other closed-group grant, so the
+        # comparison isn't decided by open-first.
         GrantApplication.objects.create(
-            grant=self.open_grant, preregistration_post=removed, applicant=applicant
+            grant=self.completed_grant,
+            preregistration_post=removed,
+            applicant=applicant,
         )
         GrantApplication.objects.create(
             grant=self.completed_grant,
@@ -717,9 +1034,8 @@ class GrantFeedViewTests(APITestCase):
         # Act
         response = self.client.get("/api/grant_feed/?ordering=-most_applicants")
 
-        # Assert - closed_grant (1 visible) ranks above the unapproved-only grants
+        # Assert - closed_grant (1 visible) ranks above the unapproved-only grant
         titles = [r["content_object"]["title"] for r in response.data["results"]]
-        self.assertLess(titles.index("Closed Grant"), titles.index("Open Grant"))
         self.assertLess(titles.index("Closed Grant"), titles.index("Completed Grant"))
 
     def test_invalidate_if_grant_linked(self):

@@ -1454,7 +1454,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test best sorting (default - no ordering param for funding feeds)
         request = factory.get("/")
@@ -1498,7 +1500,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test comma-separated values - should take first field
         request = factory.get("/?ordering=upvotes,created_date")
@@ -1510,7 +1514,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test whitespace handling
         request = factory.get("/?ordering= upvotes ")
@@ -1522,7 +1528,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
     def _create_fundraise_post(self, title, amount, status, created_date=None):
         """Helper to create a fundraise post for testing"""

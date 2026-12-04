@@ -637,8 +637,9 @@ class PeopleSearchToolset:
             model. A flow that must keep what the search found (the
             recruiting list) records it here. A sink that raises leaves the
             result intact and adds a note. Each person given to the sink also
-            carries ``openalex_author``: the ``last_known_institutions`` and
-            ``counts_by_year`` of their author record, when it was fetched.
+            carries ``openalex_author``: the ``last_known_institutions``,
+            ``counts_by_year`` and ``affiliations`` of their author record,
+            as far as they were fetched.
         people_filter: Optional callable returning the ``PeopleFilter`` in
             force, or ``None``; called at every search, so a filter changed
             mid-turn applies to the next search.
@@ -1012,7 +1013,11 @@ class PeopleSearchToolset:
             if record:
                 person["openalex_author"] = {
                     key: record.get(key)
-                    for key in ("last_known_institutions", "counts_by_year")
+                    for key in (
+                        "last_known_institutions",
+                        "counts_by_year",
+                        "affiliations",
+                    )
                     if key in record
                 }
             full.append(person)

@@ -332,6 +332,7 @@ class ResearchhubPostViewSet(
                             "unified_document__"
                             "ai_peer_review_editorial_feedback__categories",
                             "key_insight__items",
+                            "key_insight__items__checks__user__author_profile",
                         ),
                     ),
                 )

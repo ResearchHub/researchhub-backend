@@ -1031,7 +1031,6 @@ class AgentAwarenessTests(RefillTestCase):
 
 
 class FreeAccountTests(RefillTestCase):
-    @override_settings(RESEARCH_AI_RECRUITING_OPEN=True)
     def test_a_free_account_gets_nothing_new(self):
         # Arrange: a free account's own search, brief, searches and all.
         self.user = make_user("free")

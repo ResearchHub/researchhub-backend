@@ -7,6 +7,7 @@ from ai_peer_review.models import (
     EditorialFeedback,
     EditorialFeedbackCategory,
     ExpertDimensionScore,
+    KeyInsightItemState,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
@@ -14,9 +15,66 @@ from ai_peer_review.models import (
     Status,
 )
 from ai_peer_review.services.proposal_review_scoring import category_scores
+from ai_peer_review.services.report_access import KeyInsightView, key_insight_view
+
+VIEW_CONTEXT_KEY = "key_insight_view"
+
+_PUBLIC_STATES = (
+    KeyInsightItemState.CLEAR,
+    KeyInsightItemState.IN_REVIEW,
+    KeyInsightItemState.CONFIRMED,
+    KeyInsightItemState.NOT_CONFIRMED,
+)
+
+
+def _view(context) -> KeyInsightView:
+    return (context or {}).get(VIEW_CONTEXT_KEY) or KeyInsightView.PUBLIC
+
+
+def _check_user(user) -> dict | None:
+    """Name and photo of the reviewer who gave a check."""
+    if user is None:
+        return None
+    author = getattr(user, "author_profile", None)
+    photo = None
+    try:
+        if author is not None and author.profile_image and author.profile_image.name:
+            photo = author.profile_image.url
+    except Exception:
+        photo = None
+    first = (getattr(author, "first_name", None) or user.first_name or "").strip()
+    last = (getattr(author, "last_name", None) or user.last_name or "").strip()
+    return {
+        "id": user.id,
+        "author_id": getattr(author, "id", None),
+        "name": f"{first} {last}".strip(),
+        "profile_image": photo,
+    }
+
+
+def _serialize_check(check, full: bool) -> dict:
+    data = {
+        "comment_id": check.comment_id,
+        "user": _check_user(check.user),
+        "verdict": check.verdict,
+        "summary": check.summary,
+    }
+    if full:
+        data["user_id"] = check.user_id
+        data["note"] = check.note
+    return data
 
 
 class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
+    """
+    One point. Readers who are not editors, moderators or the Foundation get
+    an editor's private mark as ``clear``, no question or bounty before the
+    point is in review, and only the verdict, reviewer and summary of each
+    answer.
+    """
+
+    checks = serializers.SerializerMethodField()
+
     class Meta:
         model = ProposalKeyInsightItem
         fields = [
@@ -24,15 +82,68 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
             "item_type",
             "label",
             "description",
+            "section",
             "order",
+            "state",
+            "inactive_reason",
+            "inactive_at",
+            "reviewer_question",
+            "bounty_id",
+            "checks",
+            "ai_note",
+            "decided_at",
             "created_date",
             "updated_date",
         ]
         read_only_fields = fields
 
+    _FULL_ONLY_FIELDS = (
+        "state_changed_by_id",
+        "state_changed_at",
+        "fix_suggested_at",
+        "decided_by_id",
+    )
+
+    def get_checks(self, obj):
+        full = _view(self.context) == KeyInsightView.FULL
+        return [_serialize_check(c, full) for c in obj.checks.all()]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if _view(self.context) == KeyInsightView.FULL:
+            for field in self._FULL_ONLY_FIELDS:
+                value = getattr(instance, field)
+                data[field] = (
+                    value.isoformat() if hasattr(value, "isoformat") else value
+                )
+            return data
+        if instance.state not in _PUBLIC_STATES:
+            data["state"] = KeyInsightItemState.CLEAR
+        if data["state"] == KeyInsightItemState.CLEAR:
+            data["reviewer_question"] = None
+            data["bounty_id"] = None
+        return data
+
+
+def _inactive_items(items, view: KeyInsightView) -> list:
+    """
+    Retired points for the author and editors, removed ones for editors.
+    They go in their own list so that a page reading only ``items`` never
+    shows them as ordinary points.
+    """
+    out = []
+    for item in items:
+        if item.state == KeyInsightItemState.REMOVED:
+            if view == KeyInsightView.FULL:
+                out.append(item)
+        elif item.inactive_reason and view != KeyInsightView.PUBLIC:
+            out.append(item)
+    return out
+
 
 class ProposalKeyInsightSerializer(serializers.ModelSerializer):
-    items = ProposalKeyInsightItemSerializer(many=True, read_only=True)
+    items = serializers.SerializerMethodField()
+    inactive_items = serializers.SerializerMethodField()
 
     class Meta:
         model = ProposalKeyInsight
@@ -40,14 +151,42 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
             "id",
             "status",
             "tldr",
+            "summary_first",
+            "summary_second",
+            "facts",
+            "finished_at",
+            "last_run_at",
+            "rechecked_at",
+            "recheck_status",
             "error_message",
             "llm_model",
             "processing_time",
             "created_date",
             "updated_date",
             "items",
+            "inactive_items",
         ]
         read_only_fields = fields
+
+    def _serialize_items(self, items):
+        return ProposalKeyInsightItemSerializer(
+            items, many=True, context=self.context
+        ).data
+
+    def get_items(self, obj):
+        """Active points, for everyone."""
+        return self._serialize_items([i for i in obj.items.all() if i.is_active])
+
+    def get_inactive_items(self, obj):
+        return self._serialize_items(
+            _inactive_items(obj.items.all(), _view(self.context))
+        )
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if _view(self.context) == KeyInsightView.FULL:
+            data["finished_by_id"] = instance.finished_by_id
+        return data
 
 
 class ProposalReviewCreateSerializer(serializers.Serializer):
@@ -56,8 +195,19 @@ class ProposalReviewCreateSerializer(serializers.Serializer):
 
 
 class ProposalReviewSerializer(serializers.ModelSerializer):
+    """
+    The AI review with its key insights.
+
+    Pass the request in the context to get the request user's view; without
+    it the payload is the public view.
+    """
+
     editorial_feedback = serializers.SerializerMethodField()
     key_insight = serializers.SerializerMethodField()
+    category_scores = serializers.SerializerMethodField()
+    proposal_edited_since = serializers.DateTimeField(
+        source="proposal_edited_at", read_only=True
+    )
 
     class Meta:
         model = ProposalReview
@@ -80,6 +230,8 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
             "updated_date",
             "editorial_feedback",
             "key_insight",
+            "category_scores",
+            "proposal_edited_since",
         ]
         read_only_fields = fields
 
@@ -95,7 +247,16 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
             ki = obj.key_insight
         except ObjectDoesNotExist:
             return None
-        return ProposalKeyInsightSerializer(ki).data
+        request = self.context.get("request")
+        view = key_insight_view(getattr(request, "user", None), obj)
+        context = {**self.context, VIEW_CONTEXT_KEY: view}
+        return ProposalKeyInsightSerializer(ki, context=context).data
+
+    def get_category_scores(self, obj):
+        """Slim 1-5 score per category, for the bars."""
+        if obj.status != Status.COMPLETED or not obj.result_data:
+            return None
+        return category_scores(obj.result_data)
 
 
 class RFPSummarySerializer(serializers.ModelSerializer):

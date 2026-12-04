@@ -31,7 +31,6 @@ from research_ai.services.recruiting_chat.pass_service import (
     safe_return_path,
 )
 from research_ai.services.usage_budget import grant_invited_tier, resolve_ai_tier
-from research_ai.tests.recruiting_chat.helpers import onboard_recruiter
 
 ACCESS_URL = "/api/research_ai/recruiting/access/"
 CHECKOUT_URL = "/api/research_ai/recruiting/pass/checkout/"
@@ -367,7 +366,6 @@ class RecruitingPassCheckoutServiceTests(TestCase):
 class RecruitingPassApiTests(APITestCase):
     def setUp(self):
         self.recruiter = _user("recruiter", is_staff=True)
-        onboard_recruiter(self.recruiter)
 
     def _with_stripe(self, fake):
         return patch(
@@ -449,7 +447,7 @@ class RecruitingPassApiTests(APITestCase):
         with self._with_stripe(fake):
             self.client.force_authenticate(self.recruiter)
             self.client.post(CHECKOUT_URL)
-            self.recruiter.is_staff = False
+            self.recruiter.probable_spammer = True
             self.recruiter.save()
 
             # Act
@@ -484,16 +482,16 @@ class RecruitingPassApiTests(APITestCase):
         # Act / Assert
         self.assertEqual(self.client.post(PORTAL_URL).status_code, 401)
 
-    def test_checkout_needs_onboarding(self):
+    def test_checkout_refuses_a_blocked_account(self):
         # Arrange
-        self.client.force_authenticate(_user("new_staff", is_staff=True))
+        self.client.force_authenticate(_user("blocked", probable_spammer=True))
 
         # Act
         response = self.client.post(CHECKOUT_URL, {}, format="json")
 
         # Assert
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json()["code"], "recruiting_onboarding_required")
+        self.assertEqual(response.json()["code"], "recruiting_unavailable")
 
     def test_access_reports_the_plan_for_every_kind_of_account(self):
         # Arrange
@@ -505,10 +503,10 @@ class RecruitingPassApiTests(APITestCase):
         invited = _user("invited")
         grant_invited_tier(invited)
         cases = (
-            (default, "unavailable", False, None),
-            (lapsed, "unavailable", False, None),
-            (with_pass, "unavailable", True, _iso(active.expires_at)),
-            (invited, "unavailable", True, None),
+            (default, "ready", False, None),
+            (lapsed, "ready", False, None),
+            (with_pass, "ready", True, _iso(active.expires_at)),
+            (invited, "ready", True, None),
             (self.recruiter, "ready", True, None),
         )
         for user, access_status, extended, expires in cases:
