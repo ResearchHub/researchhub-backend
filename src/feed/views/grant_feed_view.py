@@ -130,7 +130,8 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
                 Prefetch(
                     "unified_document__grants__proposal_reviews",
                     queryset=ProposalReview.objects.prefetch_related(
-                        "key_insight__items"
+                        "key_insight__items",
+                        "key_insight__items__checks__user__author_profile",
                     ),
                 )
             )
