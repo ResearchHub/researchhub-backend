@@ -1,0 +1,333 @@
+"""
+Stable key insight points: how one key-insights run changes the points.
+
+A run gets the active points with their ids and answers keep, update or
+retire for each one, plus new points. Nothing is deleted:
+
+- Only an open point (``clear``, no reviewer answers) can be reworded.
+- The AI retires only open points. For a point a person acted on, a retire
+  sets ``fix_suggested_at`` and the editor decides.
+- At most ``MAX_ACTIVE_PER_TYPE`` active strengths and weaknesses; new points
+  beyond that are dropped.
+"""
+
+import html
+import logging
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from ai_peer_review.models import (
+    KeyInsightInactiveReason,
+    KeyInsightItemState,
+    KeyInsightItemType,
+    ProposalKeyInsight,
+    ProposalKeyInsightItem,
+)
+
+logger = logging.getLogger(__name__)
+
+MAX_ACTIVE_PER_TYPE = 5
+FACT_LABELS = ("Runs", "Tests")
+FACT_VALUE_MAX = 24
+LABEL_MAX = 200
+SECTION_MAX = 128
+QUESTION_MAX = 1000
+SUMMARY_SENTENCE_MAX = 400
+
+KEEP = "keep"
+UPDATE = "update"
+RETIRE = "retire"
+
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+_BOLD_LINE_RE = re.compile(r"^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*:?\s*$")
+_HTML_HEADING_RE = re.compile(
+    r"<h[1-6][^>]*>(.*?)</h[1-6]\s*>", re.IGNORECASE | re.DOTALL
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+@dataclass
+class PointText:
+    label: str
+    description: str
+    section: str | None
+    reviewer_question: str | None
+
+
+@dataclass
+class RunOutput:
+    summary_first: str = ""
+    summary_second: str = ""
+    facts: list[dict[str, str]] = field(default_factory=list)
+    updates: dict[int, PointText] = field(default_factory=dict)
+    retires: dict[int, str] = field(default_factory=dict)
+    new_strengths: list[PointText] = field(default_factory=list)
+    new_weaknesses: list[PointText] = field(default_factory=list)
+
+    @property
+    def tldr(self) -> str:
+        return " ".join(s for s in (self.summary_first, self.summary_second) if s)
+
+
+# Proposal headings and sections
+
+
+def proposal_headings(markdown: str) -> list[str]:
+    """
+    Headings of the proposal text. Proposals published from the editor are
+    stored as HTML (``<h2>``), older ones as markdown (``##`` or a whole line
+    in bold); both are read.
+    """
+    headings: list[str] = []
+    for inner in _HTML_HEADING_RE.findall(markdown or ""):
+        heading = " ".join(_HTML_TAG_RE.sub(" ", inner).split())
+        if heading:
+            headings.append(html.unescape(heading))
+    for line in (markdown or "").splitlines():
+        match = _HEADING_RE.match(line) or _BOLD_LINE_RE.match(line)
+        if match:
+            heading = match.group(1).strip().strip("*_ ").strip()
+            if heading:
+                headings.append(heading)
+    return headings
+
+
+def _words(text: str) -> str:
+    return " ".join(_WORD_RE.findall(text.lower()))
+
+
+def match_section(section: object, headings: Sequence[str]) -> str | None:
+    """
+    The model's ``section`` when it matches one of the proposal's headings
+    ("Methods" matches "2. Methods and Design"), otherwise None.
+    """
+    if not isinstance(section, str):
+        return None
+    wanted = _words(section)
+    if not wanted:
+        return None
+    padded = f" {wanted} "
+    for heading in headings:
+        if padded in f" {_words(heading)} ":
+            return section.strip()[:SECTION_MAX]
+    return None
+
+
+# Parsing the model's answer
+
+
+def _text(row: dict, key: str, limit: int) -> str:
+    value = row.get(key)
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def _point_text(row: object, headings: Sequence[str]) -> PointText | None:
+    if not isinstance(row, dict):
+        return None
+    label = _text(row, "label", LABEL_MAX)
+    if not label:
+        return None
+    return PointText(
+        label=label,
+        description=_text(row, "description", 2000),
+        section=match_section(row.get("section"), headings),
+        reviewer_question=_text(row, "reviewer_question", QUESTION_MAX) or None,
+    )
+
+
+def parse_facts(raw: object) -> list[dict[str, str]]:
+    """Runs and Tests only, each once, with a value of at most 24 characters."""
+    by_label: dict[str, str] = {}
+    if isinstance(raw, list):
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            label = row.get("label")
+            value = row.get("value")
+            if not isinstance(label, str) or not isinstance(value, str):
+                continue
+            label = label.strip().title()
+            value = value.strip()
+            if label in FACT_LABELS and value and len(value) <= FACT_VALUE_MAX:
+                by_label.setdefault(label, value)
+    return [
+        {"label": lbl, "value": by_label[lbl]} for lbl in FACT_LABELS if lbl in by_label
+    ]
+
+
+def _id(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def parse_run_output(data: dict[str, Any], headings: Sequence[str]) -> RunOutput:
+    out = RunOutput(
+        summary_first=_text(data, "summary_first", SUMMARY_SENTENCE_MAX),
+        summary_second=_text(data, "summary_second", SUMMARY_SENTENCE_MAX),
+        facts=parse_facts(data.get("facts")),
+    )
+    if not out.summary_first:
+        # An answer in the old shape: keep its summary as one block.
+        out.summary_first = _text(data, "tldr", 2 * SUMMARY_SENTENCE_MAX)
+
+    current = data.get("current")
+    for row in current if isinstance(current, list) else []:
+        if not isinstance(row, dict):
+            continue
+        item_id = _id(row.get("id"))
+        action = row.get("action")
+        if item_id is None:
+            continue
+        if action == UPDATE:
+            text = _point_text(row, headings)
+            if text is not None:
+                out.updates[item_id] = text
+        elif action == RETIRE:
+            reason = row.get("reason")
+            out.retires[item_id] = (
+                reason
+                if reason in KeyInsightInactiveReason.values
+                else KeyInsightInactiveReason.OUTDATED
+            )
+
+    new_keys = (
+        ("new_strengths", out.new_strengths),
+        ("new_weaknesses", out.new_weaknesses),
+    )
+    if not any(k in data for k in ("current", "new_strengths", "new_weaknesses")) and (
+        "strengths" in data or "weaknesses" in data
+    ):
+        # An answer in the old shape: its points become new points, within
+        # the same limits, so an empty proposal still gets its list.
+        logger.warning("Key insights answer in the old shape; reading it as new")
+        new_keys = (
+            ("strengths", out.new_strengths),
+            ("weaknesses", out.new_weaknesses),
+        )
+
+    for key, target in new_keys:
+        rows = data.get(key)
+        for row in rows if isinstance(rows, list) else []:
+            text = _point_text(row, headings)
+            if text is not None:
+                target.append(text)
+    return out
+
+
+# The points sent to the model
+
+
+def is_open(item: ProposalKeyInsightItem) -> bool:
+    """Nobody acted on the point yet, so the AI may reword or retire it."""
+    return item.state == KeyInsightItemState.CLEAR and not item.checks.all()
+
+
+def current_points_prompt_text(items: Iterable[ProposalKeyInsightItem]) -> str:
+    lines = []
+    for item in items:
+        if not is_open(item):
+            lock = "locked"
+        elif not item.reviewer_question:
+            # Written before points had a question and a section.
+            lock = "open, needs update"
+        else:
+            lock = "open"
+        lines.append(
+            f"- id {item.id}, {item.item_type}, {lock}: {item.label} - "
+            f"{item.description}"
+        )
+    return "\n".join(lines)
+
+
+def retired_points_prompt_text(items: Iterable[ProposalKeyInsightItem]) -> str:
+    return "\n".join(f"- {item.item_type}: {item.label}" for item in items)
+
+
+# Applying the answer
+
+
+def _set_text(item: ProposalKeyInsightItem, text: PointText) -> None:
+    item.label = text.label
+    item.description = text.description
+    item.section = text.section
+    item.reviewer_question = text.reviewer_question
+
+
+def apply_run_output(
+    key_insight: ProposalKeyInsight,
+    output: RunOutput,
+    now: datetime,
+) -> None:
+    """
+    Update, retire and add points from one run. Call inside the run's
+    transaction, after the key insights row is saved.
+    """
+    items = list(key_insight.items.prefetch_related("checks"))
+    active = [item for item in items if item.is_active]
+    changed: list[ProposalKeyInsightItem] = []
+
+    for item in active:
+        reason = output.retires.get(item.id)
+        if reason is not None:
+            if item.item_type == KeyInsightItemType.STRENGTH:
+                reason = KeyInsightInactiveReason.OUTDATED
+            if is_open(item):
+                item.inactive_reason = reason
+                item.inactive_at = now
+                changed.append(item)
+            elif item.fix_suggested_at is None:
+                item.fix_suggested_at = now
+                changed.append(item)
+            continue
+        text = output.updates.get(item.id)
+        if text is not None and is_open(item):
+            _set_text(item, text)
+            changed.append(item)
+
+    if changed:
+        for item in changed:
+            item.updated_date = now
+        ProposalKeyInsightItem.objects.bulk_update(
+            changed,
+            [
+                "label",
+                "description",
+                "section",
+                "reviewer_question",
+                "inactive_reason",
+                "inactive_at",
+                "fix_suggested_at",
+                "updated_date",
+            ],
+        )
+
+    new_items: list[ProposalKeyInsightItem] = []
+    for item_type, rows in (
+        (KeyInsightItemType.STRENGTH, output.new_strengths),
+        (KeyInsightItemType.WEAKNESS, output.new_weaknesses),
+    ):
+        same_type = [item for item in items if item.item_type == item_type]
+        still_active = [item for item in same_type if item.is_active]
+        room = MAX_ACTIVE_PER_TYPE - len(still_active)
+        taken = {_words(item.label) for item in still_active}
+        order = max((item.order for item in same_type), default=-1) + 1
+        for text in rows:
+            if room <= 0:
+                break
+            if _words(text.label) in taken:
+                continue
+            new_item = ProposalKeyInsightItem(
+                key_insight=key_insight, item_type=item_type, order=order
+            )
+            _set_text(new_item, text)
+            new_items.append(new_item)
+            taken.add(_words(text.label))
+            order += 1
+            room -= 1
+    if new_items:
+        ProposalKeyInsightItem.objects.bulk_create(new_items)

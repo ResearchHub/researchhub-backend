@@ -125,23 +125,25 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
         return data
 
 
-def _visible_items(items, view: KeyInsightView) -> list:
-    """Active points for everyone; inactive and removed ones by view."""
+def _inactive_items(items, view: KeyInsightView) -> list:
+    """
+    Retired points for the author and editors, removed ones for editors.
+    They go in their own list so that a page reading only ``items`` never
+    shows them as ordinary points.
+    """
     out = []
     for item in items:
         if item.state == KeyInsightItemState.REMOVED:
             if view == KeyInsightView.FULL:
                 out.append(item)
-        elif item.inactive_reason:
-            if view != KeyInsightView.PUBLIC:
-                out.append(item)
-        else:
+        elif item.inactive_reason and view != KeyInsightView.PUBLIC:
             out.append(item)
     return out
 
 
 class ProposalKeyInsightSerializer(serializers.ModelSerializer):
     items = serializers.SerializerMethodField()
+    inactive_items = serializers.SerializerMethodField()
 
     class Meta:
         model = ProposalKeyInsight
@@ -162,14 +164,23 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
             "created_date",
             "updated_date",
             "items",
+            "inactive_items",
         ]
         read_only_fields = fields
 
-    def get_items(self, obj):
-        items = _visible_items(obj.items.all(), _view(self.context))
+    def _serialize_items(self, items):
         return ProposalKeyInsightItemSerializer(
             items, many=True, context=self.context
         ).data
+
+    def get_items(self, obj):
+        """Active points, for everyone."""
+        return self._serialize_items([i for i in obj.items.all() if i.is_active])
+
+    def get_inactive_items(self, obj):
+        return self._serialize_items(
+            _inactive_items(obj.items.all(), _view(self.context))
+        )
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
