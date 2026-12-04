@@ -68,8 +68,9 @@ MIN_REASONS_SECONDS = 3.0
 REASONS_PER_CALL = 5
 MAX_PARALLEL_CALLS = 5
 REASON_ATTEMPTS = 2
-# Author record fields the filters need beyond find_people's own.
-_AUTHOR_FIELDS = ("counts_by_year",)
+# Author record fields a list row needs beyond find_people's own: the filters'
+# and the past institutions.
+_AUTHOR_FIELDS = ("counts_by_year", "affiliations")
 
 
 class RefillJobOverError(Exception):

@@ -222,6 +222,17 @@ class RecruitingListEntry(DefaultModel, SoftDeletableModel):
         db_comment="First year with a paper, ignoring strays ten or more years early.",
     )
     last_paper_year = models.PositiveSmallIntegerField(null=True, blank=True)
+    # Shown only; no filter reads it, and the agent is never given it.
+    past_institutions = models.JSONField(
+        default=list,
+        db_default=[],
+        blank=True,
+        db_comment=(
+            "Earlier institutions, latest first: id, name, and the first and last "
+            "year of the person's papers there. Empty for people listed before "
+            "these were kept."
+        ),
+    )
 
     class EmailStatus(models.TextChoices):
         NONE = "none", "Not looked up"
