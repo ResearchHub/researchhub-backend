@@ -76,6 +76,7 @@ from research_ai.services.recruiting_chat.filters import (
     person_values,
     shown_position,
 )
+from research_ai.services.recruiting_chat.past_institutions import past_institutions
 from utils.openalex import normalize_openalex_id
 
 if TYPE_CHECKING:
@@ -202,11 +203,12 @@ def _paper(work: dict) -> dict:
 def _candidate_record(person: dict) -> dict:
     """What a list row is filled from, from one ``find_people`` person.
 
-    With the filters' values (``person_values``) read from the author record
-    ``find_people`` passed along, when it had one.
+    With the filters' values (``person_values``) and the past institutions
+    read from the author record ``find_people`` passed along, when it had one.
     """
     return {
         **person_values(person.get("openalex_author")),
+        "past_institutions": past_institutions(person.get("openalex_author")),
         "name": _line(person.get("name"), 255),
         "institution": _line(person.get("institution"), 255),
         "country": _line(person.get("country"), 8),
@@ -318,6 +320,7 @@ def record_fields(record: dict) -> dict:
         "sector": record.get("sector") or "",
         "first_paper_year": record.get("first_paper_year"),
         "last_paper_year": record.get("last_paper_year"),
+        "past_institutions": record.get("past_institutions") or [],
     }
 
 
@@ -1279,6 +1282,7 @@ class RecruitingListService:
             "cited_by_count": entry.cited_by_count,
             "first_paper_year": entry.first_paper_year,
             "experience_years": experience_years(entry.first_paper_year),
+            "past_institutions": entry.past_institutions,
             "key_papers": [
                 {
                     "title": work.get("title", ""),

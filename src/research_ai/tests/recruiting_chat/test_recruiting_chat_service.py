@@ -380,6 +380,7 @@ class RecruitingChatServiceTests(TestCase):
         lookup = client.calls_to("authors")[-1]
         self.assertIn("last_known_institutions.country_code:AT|BE|", lookup["filter"])
         self.assertIn("counts_by_year", lookup["select"])
+        self.assertIn("affiliations", lookup["select"])
         self.assertEqual(
             list(RecruitingCandidate.objects.values_list("openalex_id", flat=True)),
             ["A1"],

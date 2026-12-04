@@ -586,6 +586,17 @@ class RecheckTests(RefillTestCase):
         entry = self.entry("A1")
         self.assertEqual(self.listed(), ["A2", "A4", "A1"])
         self.assertEqual(entry.current_institutions[0]["country"], "DE")
+        self.assertEqual(
+            entry.past_institutions,
+            [
+                {
+                    "id": "I900",
+                    "name": "Earlier Institute",
+                    "first_year": 2010,
+                    "last_year": 2012,
+                }
+            ],
+        )
         self.assertEqual(entry.reason, "Why A1.")
 
 
