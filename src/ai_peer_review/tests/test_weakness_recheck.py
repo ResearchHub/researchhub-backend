@@ -172,7 +172,7 @@ class AnswerFixTests(AnswersTestBase):
     def setUp(self):
         super().setUp()
         cache.clear()
-        self.editor, _hub = create_hub_editor("wr_editor", "wr_hub")
+        self.editor, _ = create_hub_editor("wr_editor", "wr_hub")
         self.open_weakness = self._item("Sample size")
         self.open_weakness.state = KeyInsightItemState.CLEAR
         self.open_weakness.save()
