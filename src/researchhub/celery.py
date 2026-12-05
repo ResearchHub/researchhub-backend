@@ -198,6 +198,14 @@ app.conf.beat_schedule = {
         },
     },
     # AI peer review
+    "ai-peer-review-answer-summary-sweep": {
+        "task": "ai_peer_review.tasks.summarize_missing_answer_summaries",
+        "schedule": crontab(hour=0, minute=30),
+        "options": {
+            "priority": 5,
+            "expires": 60 * 60,
+        },
+    },
     "ai-peer-review-retry-skipped-runs": {
         "task": "ai_peer_review.tasks.retry_skipped_ai_runs",
         # Just after the daily caps reset (UTC), and again after midday.

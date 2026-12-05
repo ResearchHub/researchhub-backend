@@ -18,6 +18,11 @@ from ai_peer_review.services.auto_run_guards import (
     SKIP_UNCHANGED,
     AutoRunGuardsService,
 )
+from ai_peer_review.services.key_insight_check_summary_service import (
+    SWEEP_BATCH,
+    KeyInsightCheckSummaryService,
+    checks_waiting_for_summary,
+)
 from ai_peer_review.services.proposal_key_insights_service import (
     ProposalKeyInsightsService,
 )
@@ -346,3 +351,44 @@ def retry_skipped_ai_runs() -> None:
             guarded_run_proposal_review.delay(review.id, False)
     if review_ids:
         logger.info("retry_skipped_ai_runs: %s proposal reviews", len(review_ids))
+
+
+class AnswerSummaryError(Exception):
+    """Some answers got no summary; the task retries them."""
+
+
+@app.task(
+    bind=True,
+    autoretry_for=(AnswerSummaryError,),
+    max_retries=3,
+    retry_backoff=60,
+)
+def summarize_awarded_answers(self, bounty_id: int) -> None:
+    """After an award, a short AI summary of each awarded answer."""
+    checks = checks_waiting_for_summary(bounty_id)
+    _written, failed = KeyInsightCheckSummaryService().summarize(checks)
+    if failed:
+        raise AnswerSummaryError(f"{failed} answers on bounty {bounty_id}")
+
+
+@app.task
+def summarize_missing_answer_summaries() -> None:
+    """Daily: answers on awarded reviews still without a summary."""
+    checks = checks_waiting_for_summary()[:SWEEP_BATCH]
+    written, failed = KeyInsightCheckSummaryService().summarize(checks)
+    if written or failed:
+        logger.info("Answer summary sweep: %s written, %s failed", written, failed)
+
+
+@app.task(
+    bind=True,
+    autoretry_for=(AnswerSummaryError,),
+    max_retries=3,
+    retry_backoff=60,
+)
+def summarize_decided_answers(self, review_id: int) -> None:
+    """After points are decided on a tip, summarize the tipped answers."""
+    checks = checks_waiting_for_summary(review_id=review_id)
+    _written, failed = KeyInsightCheckSummaryService().summarize(checks)
+    if failed:
+        raise AnswerSummaryError(f"{failed} answers on review {review_id}")
