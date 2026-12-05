@@ -3,6 +3,7 @@ import logging
 from django.contrib.contenttypes.models import ContentType
 
 from ai_peer_review.models import ProposalReview, Status
+from ai_peer_review.services.editor_flow import editor_flow_enabled
 from researchhub_comment.constants.rh_comment_content_types import TIPTAP
 from researchhub_comment.constants.rh_comment_thread_types import COMMUNITY_REVIEW
 from researchhub_comment.models import RhCommentModel, RhCommentThreadModel
@@ -326,17 +327,21 @@ def upsert_proposal_review_comment(review: ProposalReview) -> RhCommentModel | N
     comment.update_comment_content()
 
     comment_ct = ContentType.objects.get_for_model(RhCommentModel)
+    defaults = {
+        "unified_document": review.unified_document,
+        "created_by": ai_user,
+        "score": proposal_overall_numeric_to_review_score(review.overall_score_numeric),
+        "is_removed": False,
+    }
+    # With the editor flow on, a new AI review counts once an editor finishes
+    # the check (``ai_review_assessment``). A re-run keeps the flag as it is.
     Review.objects.update_or_create(
         content_type=comment_ct,
         object_id=comment.id,
-        defaults={
-            "unified_document": review.unified_document,
-            "created_by": ai_user,
-            "score": proposal_overall_numeric_to_review_score(
-                review.overall_score_numeric
-            ),
-            "is_removed": False,
-            "is_assessed": True,
+        defaults=defaults,
+        create_defaults={
+            **defaults,
+            "is_assessed": not editor_flow_enabled(review),
         },
     )
     return comment

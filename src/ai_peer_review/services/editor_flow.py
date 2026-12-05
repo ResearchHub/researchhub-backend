@@ -212,6 +212,11 @@ class EditorFlowService:
             key_insight.save(
                 update_fields=["finished_by", "finished_at", "updated_date"]
             )
+            from ai_peer_review.services.ai_review_assessment import (
+                assess_ai_review,
+            )
+
+            assess_ai_review(review)
         return key_insight
 
     def reopen(self, review: ProposalReview, user) -> ProposalKeyInsight:

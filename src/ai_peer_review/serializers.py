@@ -14,6 +14,7 @@ from ai_peer_review.models import (
     RFPSummary,
     Status,
 )
+from ai_peer_review.services.ai_review_assessment import ai_review_is_assessed
 from ai_peer_review.services.editor_flow import editor_flow_enabled
 from ai_peer_review.services.key_insight_award import suggested_outcome
 from ai_peer_review.services.proposal_review_scoring import category_scores
@@ -233,6 +234,7 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
         source="proposal_edited_at", read_only=True
     )
     editor_flow_enabled = serializers.SerializerMethodField()
+    is_assessed = serializers.SerializerMethodField()
 
     class Meta:
         model = ProposalReview
@@ -258,11 +260,16 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
             "category_scores",
             "proposal_edited_since",
             "editor_flow_enabled",
+            "is_assessed",
         ]
         read_only_fields = fields
 
     def get_editor_flow_enabled(self, obj) -> bool:
         return editor_flow_enabled(obj)
+
+    def get_is_assessed(self, obj) -> bool | None:
+        """Whether the AI review's score counts in ranking (``Review.is_assessed``)."""
+        return ai_review_is_assessed(obj)
 
     def get_editorial_feedback(self, obj):
         try:
