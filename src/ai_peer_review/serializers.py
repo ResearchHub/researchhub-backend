@@ -7,7 +7,9 @@ from ai_peer_review.models import (
     EditorialFeedback,
     EditorialFeedbackCategory,
     ExpertDimensionScore,
+    KeyInsightInactiveReason,
     KeyInsightItemState,
+    KeyInsightItemType,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
@@ -104,6 +106,8 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
         "state_changed_by_id",
         "state_changed_at",
         "fix_suggested_at",
+        # Why the AI thinks an update fixes the point, with the quote.
+        "fix_note",
         "decided_by_id",
     )
 
@@ -188,11 +192,32 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        if _view(self.context) != KeyInsightView.PUBLIC:
+            data["weakness_counts"] = _weakness_counts(instance.items.all())
+            if _view(self.context) != KeyInsightView.FULL:
+                data["weakness_counts"].pop("fix_suggested")
         full = _view(self.context) == KeyInsightView.FULL
         data["facts"] = _visible_facts(instance.facts, full)
         if full:
             data["finished_by_id"] = instance.finished_by_id
         return data
+
+
+def _weakness_counts(items) -> dict[str, int]:
+    """For the author's line: "2 resolved, 3 still open"."""
+    weaknesses = [i for i in items if i.item_type == KeyInsightItemType.WEAKNESS]
+    return {
+        "resolved": sum(
+            1
+            for i in weaknesses
+            if i.inactive_reason == KeyInsightInactiveReason.RESOLVED
+        ),
+        "open": sum(1 for i in weaknesses if i.is_active),
+        # Editors: suggestions waiting for accept or dismiss.
+        "fix_suggested": sum(
+            1 for i in weaknesses if i.is_active and i.fix_suggested_at is not None
+        ),
+    }
 
 
 def _visible_facts(facts, full: bool) -> list[dict]:

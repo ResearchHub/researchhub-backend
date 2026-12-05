@@ -57,7 +57,9 @@ class KeyInsightItemView(APIView):
     PATCH /api/ai_peer_review/key-insight-items/<item_id>/
 
     ``{"state"?: "clear" | "needs_review" | "removed", "reviewer_question"?:
-    "..." | null}``. Editors and moderators, with the editor flow on.
+    "..." | null}``, or ``{"fix": "accept" | "dismiss"}`` to answer the AI's
+    view that an update fixes the point. Editors and moderators, with the
+    editor flow on.
     """
 
     permission_classes = [IsAuthenticated]

@@ -16,6 +16,7 @@ from ai_peer_review.constants import (
     AI_REVIEW_SAVE_DELAY_SECONDS_DEFAULT,
     AI_RUN_LOCK_SECONDS,
     AI_RUN_STALE_SECONDS,
+    AI_WEAKNESS_RECHECK_DAILY_CAP_PER_PROPOSAL_DEFAULT,
 )
 from ai_peer_review.models import (
     ProposalKeyInsight,
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 # Run kinds, used in cache keys and caps.
 REVIEW = "pr"
 KEY_INSIGHTS = "ki"
+WEAKNESS_RECHECK = "rc"
 
 # Skip reasons.
 SKIP_DAILY_LIMIT = "daily_limit"
@@ -165,6 +167,11 @@ class AutoRunGuardsService:
             cap = AutoRunGuardsService._setting(
                 "AI_REVIEW_DAILY_CAP_PER_PROPOSAL",
                 AI_REVIEW_DAILY_CAP_PER_PROPOSAL_DEFAULT,
+            )
+        elif kind == WEAKNESS_RECHECK:
+            cap = AutoRunGuardsService._setting(
+                "AI_WEAKNESS_RECHECK_DAILY_CAP_PER_PROPOSAL",
+                AI_WEAKNESS_RECHECK_DAILY_CAP_PER_PROPOSAL_DEFAULT,
             )
         else:
             cap = AutoRunGuardsService._setting(
