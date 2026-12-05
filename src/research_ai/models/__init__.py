@@ -22,6 +22,7 @@ from .recruiting import (
     RecruitingList,
     RecruitingListEntry,
     RecruitingPass,
+    RecruitingPassInvite,
     RecruitingRefillJob,
 )
 from .search_expert import SearchExpert
@@ -51,6 +52,7 @@ __all__ = [
     "RecruitingList",
     "RecruitingListEntry",
     "RecruitingPass",
+    "RecruitingPassInvite",
     "RecruitingRefillJob",
     "SearchExpert",
 ]
