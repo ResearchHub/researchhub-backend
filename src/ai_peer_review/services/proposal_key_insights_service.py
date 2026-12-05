@@ -17,6 +17,7 @@ from ai_peer_review.prompts.proposal_review_prompts import (
     get_proposal_key_insights_system_prompt,
 )
 from ai_peer_review.services.bedrock_llm_service import BedrockLLMService
+from ai_peer_review.services.editor_flow import merge_facts
 from ai_peer_review.services.key_insight_points import (
     apply_run_output,
     current_points_prompt_text,
@@ -201,10 +202,15 @@ class ProposalKeyInsightsService:
 
             with transaction.atomic():
                 now = timezone.now()
+                stored_facts = (
+                    ProposalKeyInsight.objects.select_for_update()
+                    .values_list("facts", flat=True)
+                    .get(pk=key_insight.pk)
+                )
                 key_insight.tldr = output.tldr
                 key_insight.summary_first = output.summary_first
                 key_insight.summary_second = output.summary_second
-                key_insight.facts = output.facts
+                key_insight.facts = merge_facts(stored_facts, output.facts)
                 key_insight.llm_model = llm.model_id
                 key_insight.processing_time = elapsed
                 key_insight.status = Status.COMPLETED

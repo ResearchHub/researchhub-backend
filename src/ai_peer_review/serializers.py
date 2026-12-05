@@ -14,6 +14,7 @@ from ai_peer_review.models import (
     RFPSummary,
     Status,
 )
+from ai_peer_review.services.editor_flow import editor_flow_enabled
 from ai_peer_review.services.proposal_review_scoring import category_scores
 from ai_peer_review.services.report_access import KeyInsightView, key_insight_view
 
@@ -184,14 +185,35 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        if _view(self.context) == KeyInsightView.FULL:
+        full = _view(self.context) == KeyInsightView.FULL
+        data["facts"] = _visible_facts(instance.facts, full)
+        if full:
             data["finished_by_id"] = instance.finished_by_id
         return data
+
+
+def _visible_facts(facts, full: bool) -> list[dict]:
+    """
+    Facts with a value. A fact a person edited also has ``edited_at``, and
+    for editors ``edited_by_id``.
+    """
+    out = []
+    for fact in facts or []:
+        if not isinstance(fact, dict) or not fact.get("value"):
+            continue
+        row = {"label": fact.get("label"), "value": fact["value"]}
+        if fact.get("edited_at"):
+            row["edited_at"] = fact["edited_at"]
+            if full:
+                row["edited_by_id"] = fact.get("edited_by_id")
+        out.append(row)
+    return out
 
 
 class ProposalReviewCreateSerializer(serializers.Serializer):
     unified_document_id = serializers.IntegerField()
     grant_id = serializers.IntegerField(required=False, allow_null=True)
+    force = serializers.BooleanField(required=False, default=False)
 
 
 class ProposalReviewSerializer(serializers.ModelSerializer):
@@ -208,6 +230,7 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
     proposal_edited_since = serializers.DateTimeField(
         source="proposal_edited_at", read_only=True
     )
+    editor_flow_enabled = serializers.SerializerMethodField()
 
     class Meta:
         model = ProposalReview
@@ -232,8 +255,12 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
             "key_insight",
             "category_scores",
             "proposal_edited_since",
+            "editor_flow_enabled",
         ]
         read_only_fields = fields
+
+    def get_editor_flow_enabled(self, obj) -> bool:
+        return editor_flow_enabled(obj)
 
     def get_editorial_feedback(self, obj):
         try:
