@@ -76,7 +76,7 @@ def editor_has_started(review: ProposalReview) -> bool:
     ).exists()
 
 
-def _require_flow(review: ProposalReview) -> None:
+def require_flow(review: ProposalReview) -> None:
     if not editor_flow_enabled(review):
         raise PermissionDenied("The editor flow is off for this proposal.")
 
@@ -132,7 +132,7 @@ class EditorFlowService:
                 )
             except ProposalKeyInsightItem.DoesNotExist:
                 raise NotFound("Key insight point not found.") from None
-            _require_flow(item.key_insight.proposal_review)
+            require_flow(item.key_insight.proposal_review)
             if item.state in LOCKED_STATES:
                 raise ValidationError(
                     {"detail": f"The point is {item.state} and cannot be changed."}
@@ -171,7 +171,7 @@ class EditorFlowService:
         finished. Refused while a point is in review.
         """
         _require_editor(user)
-        _require_flow(review)
+        require_flow(review)
         with transaction.atomic():
             key_insight = _completed_key_insight(review)
             items = key_insight.items.select_for_update()
@@ -196,7 +196,7 @@ class EditorFlowService:
     def reopen(self, review: ProposalReview, user) -> ProposalKeyInsight:
         """Undo "All clear". Points stay as they are."""
         _require_editor(user)
-        _require_flow(review)
+        require_flow(review)
         with transaction.atomic():
             key_insight = _completed_key_insight(review)
             key_insight.finished_by = None
@@ -216,7 +216,7 @@ class EditorFlowService:
             or key_insight_view(user, review) == KeyInsightView.AUTHOR
         ):
             raise PermissionDenied("Only editors and the authors can edit facts.")
-        _require_flow(review)
+        require_flow(review)
         label = data.get("label")
         value = data.get("value")
         if label not in FACT_LABELS:

@@ -5,6 +5,7 @@ from ai_peer_review.views.editor_flow_views import (
     KeyInsightItemView,
     ProposalReviewFinishView,
     ProposalReviewReopenView,
+    ReviewBountyPointsView,
 )
 from ai_peer_review.views.editorial_feedback_views import EditorialFeedbackUpsertView
 from ai_peer_review.views.proposal_review_views import (
@@ -27,6 +28,10 @@ urlpatterns = [
         ProposalReviewReopenView.as_view(),
     ),
     path("proposal-review/<int:review_id>/facts/", KeyInsightFactView.as_view()),
+    path(
+        "proposal-review/<int:review_id>/bounty-points/",
+        ReviewBountyPointsView.as_view(),
+    ),
     path("key-insight-items/<int:item_id>/", KeyInsightItemView.as_view()),
     path("proposal-review/", ProposalReviewCreateView.as_view()),
     path(

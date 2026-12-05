@@ -2,11 +2,15 @@ from django.db import transaction
 from django.db.models.signals import post_save
 from django.dispatch import Signal, receiver
 
+from ai_peer_review.services.review_bounty_points import (
+    return_points_of_closed_bounty,
+)
 from ai_peer_review.tasks import (
     auto_run_proposal_review_for_grant_application,
     schedule_proposal_reviews_after_save,
 )
 from purchase.models import GrantApplication
+from reputation.models import Bounty
 
 preregistration_substantively_updated = Signal()
 
@@ -46,3 +50,18 @@ def trigger_proposal_reviews_on_grant_application(sender, instance, created, **k
         )
 
     transaction.on_commit(_enqueue)
+
+
+@receiver(
+    post_save,
+    sender=Bounty,
+    dispatch_uid="ai_peer_review_return_points_of_closed_bounty",
+)
+def return_points_when_review_bounty_closes(sender, instance, **kwargs):
+    """An expired or cancelled review bounty gives its points back."""
+    if instance.bounty_type != Bounty.Type.REVIEW or instance.status not in (
+        Bounty.EXPIRED,
+        Bounty.CANCELLED,
+    ):
+        return
+    return_points_of_closed_bounty(instance)
