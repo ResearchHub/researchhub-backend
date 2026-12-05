@@ -53,6 +53,13 @@ from research_ai.views.proposal_draft_views import (
     ProposalDraftCreateView,
     ProposalDraftDetailView,
 )
+from research_ai.views.recruiting_admin_views import (
+    RecruitingAdminAccountsView,
+    RecruitingAdminGrantView,
+    RecruitingAdminInviteDetailView,
+    RecruitingAdminInvitesView,
+    RecruitingAdminRevokeView,
+)
 from research_ai.views.recruiting_chat_views import (
     RecruitingAccessView,
     RecruitingChatCancelView,
@@ -188,6 +195,17 @@ urlpatterns = [
         AssistantChatCancelView.as_view(),
     ),
     path("recruiting/access/", RecruitingAccessView.as_view()),
+    path("recruiting/admin/accounts/", RecruitingAdminAccountsView.as_view()),
+    path(
+        "recruiting/admin/accounts/<int:user_id>/revoke/",
+        RecruitingAdminRevokeView.as_view(),
+    ),
+    path("recruiting/admin/grants/", RecruitingAdminGrantView.as_view()),
+    path("recruiting/admin/invites/", RecruitingAdminInvitesView.as_view()),
+    path(
+        "recruiting/admin/invites/<int:invite_id>/",
+        RecruitingAdminInviteDetailView.as_view(),
+    ),
     path("recruiting/pass/checkout/", RecruitingPassCheckoutView.as_view()),
     path("recruiting/pass/portal/", RecruitingPassPortalView.as_view()),
     path("recruiting/institutions/", RecruitingInstitutionSearchView.as_view()),

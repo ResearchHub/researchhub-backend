@@ -104,3 +104,13 @@ class RecruitingPassPermission(BasePermission):
                 {"detail": PASS_REQUIRED_DETAIL, "code": PASS_REQUIRED_CODE}
             )
         return True
+
+
+class IsModeratorOrHubEditor(BasePermission):
+    """Site moderators and hub editors."""
+
+    message = "Need to be a moderator or hub editor."
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(user and user.is_authenticated and user.is_moderator_or_editor())
