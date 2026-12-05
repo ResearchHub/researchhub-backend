@@ -138,13 +138,24 @@ class PostNotePrivacyTests(AWSMockTestCase):
         # Arrange
         request = APIRequestFactory().get("/")
         request.user = self.author
+        context = {
+            "request": request,
+            # A post embeds its unified document, which embeds its posts again.
+            # Callers bound that cycle through the context; with no entry here
+            # it runs until the interpreter is out of stack.
+            "doc_duds_get_documents": {"_exclude_fields": ["unified_document"]},
+        }
 
         # Act
-        data = DynamicPostSerializer(self.post, context={"request": request}).data
+        data = DynamicPostSerializer(self.post, context=context).data
 
         # Assert
+        embedded_posts = data["unified_document"]["documents"]
+        self.assertEqual([post["id"] for post in embedded_posts], [self.post.id])
+        self.assertIn("renderable_text", embedded_posts[0])
         self.assertNotIn("note", data)
-        self.assertNotIn(DRAFT_SECRET, json.dumps(data, default=str))
+        self.assertNotIn("note", embedded_posts[0])
+        self._assert_no_note(data)
 
 
 class PostFundingPeoplePrivacyTests(AWSMockTestCase):
