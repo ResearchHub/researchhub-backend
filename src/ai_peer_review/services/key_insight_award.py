@@ -23,6 +23,7 @@ from ai_peer_review.models import (
     ProposalKeyInsightItem,
     ProposalReview,
 )
+from ai_peer_review.services.ai_review_assessment import assess_ai_review
 from ai_peer_review.services.editor_flow import editor_flow_enabled, require_flow
 from ai_peer_review.services.review_bounty_points import (
     return_points_of_closed_bounty,
@@ -134,6 +135,7 @@ def apply_award_outcomes(outcomes: AwardOutcomes | None, user) -> None:
         key_insight.finished_by = user
         key_insight.finished_at = now
         key_insight.save(update_fields=["finished_by", "finished_at", "updated_date"])
+        assess_ai_review(key_insight.proposal_review)
 
 
 def queue_answer_summaries(bounty_id: int) -> None:

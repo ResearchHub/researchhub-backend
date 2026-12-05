@@ -46,10 +46,10 @@ def _mark_assessed(comment) -> None:
     )
     _schedule_key_insights_after_assessed_update(comment, updated)
     if updated:
-        _send_held_review_notices(comment, review_ids)
+        send_held_review_notices(comment, review_ids)
 
 
-def _send_held_review_notices(comment, review_ids) -> None:
+def send_held_review_notices(comment, review_ids) -> None:
     """
     With the editor flow on, the "new review" notices wait for the award or
     tip (plan 13). Also runs with the setting off, for reviews posted while it
