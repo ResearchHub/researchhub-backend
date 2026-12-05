@@ -1,4 +1,4 @@
-"""Scientist Finder accounts and hand grants, for moderators and hub editors.
+"""Scientist Finder accounts and hand grants, for moderators.
 
 - **Accounts**: everyone who opened a recruiting chat or ever had a pass, most
   recently active first, with their searches and how they get access

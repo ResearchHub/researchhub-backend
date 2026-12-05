@@ -45,7 +45,7 @@ class RecruitingAdminAccessTests(APITestCase):
         # Assert
         self.assertEqual([r.status_code for r in responses], [403, 403])
 
-    def test_lets_hub_editors_in(self):
+    def test_refuses_hub_editors(self):
         # Arrange
         editor, _ = create_hub_editor("editor", "Hub")
         self.client.force_authenticate(editor)
@@ -54,7 +54,7 @@ class RecruitingAdminAccessTests(APITestCase):
         response = self.client.get(f"{BASE}/accounts/")
 
         # Assert
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 403)
 
 
 class RecruitingAdminTests(APITestCase):

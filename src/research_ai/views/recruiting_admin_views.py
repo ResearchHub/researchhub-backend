@@ -1,4 +1,4 @@
-"""Scientist Finder accounts and hand grants, for moderators and hub editors.
+"""Scientist Finder accounts and hand grants, for moderators.
 
 ``recruiting/admin/accounts/?q=&page=`` lists the accounts;
 ``recruiting/admin/grants/`` grants a pass to ``user_id`` or ``email`` (an
@@ -14,14 +14,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from research_ai.permissions import IsModeratorOrHubEditor
 from research_ai.services.recruiting_chat.admin_service import (
     MAX_GRANT_DAYS,
     AmbiguousEmailError,
     RecruitingAdminService,
 )
+from user.permissions import IsModerator
 
-ADMIN_PERMISSIONS = [IsAuthenticated, IsModeratorOrHubEditor]
+ADMIN_PERMISSIONS = [IsAuthenticated, IsModerator]
 
 
 class GrantSerializer(serializers.Serializer):
