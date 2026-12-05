@@ -333,8 +333,7 @@ def upsert_proposal_review_comment(review: ProposalReview) -> RhCommentModel | N
         "score": proposal_overall_numeric_to_review_score(review.overall_score_numeric),
         "is_removed": False,
     }
-    # With the editor flow on, a new AI review counts once an editor finishes
-    # the check (``ai_review_assessment``). A re-run keeps the flag as it is.
+    # Counts once an editor finishes the check (``ai_review_assessment``).
     Review.objects.update_or_create(
         content_type=comment_ct,
         object_id=comment.id,
