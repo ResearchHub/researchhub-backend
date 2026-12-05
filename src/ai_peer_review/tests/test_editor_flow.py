@@ -15,7 +15,6 @@ from ai_peer_review.models import (
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
-    RecheckStatus,
     Status,
 )
 from ai_peer_review.services.editor_flow import editor_flow_enabled, merge_facts
@@ -368,8 +367,9 @@ class MergeFactsTests(PlainTestCase):
 @patch.object(tasks, "run_proposal_review")
 class EditorStartedTests(EditorFlowTestBase):
     @ON
-    def test_save_after_an_editor_started_does_not_run_and_flags_the_edit(
-        self, mock_run, _md
+    @patch.object(tasks.recheck_weaknesses_after_update, "delay")
+    def test_save_after_an_editor_started_rechecks_and_flags_the_edit(
+        self, mock_recheck, mock_run, _md
     ):
         # Arrange
         self.point.state = KeyInsightItemState.NEEDS_REVIEW
@@ -380,10 +380,9 @@ class EditorStartedTests(EditorFlowTestBase):
 
         # Assert
         mock_run.assert_not_called()
+        mock_recheck.assert_called_once_with(self.review.id)
         self.review.refresh_from_db()
-        self.key_insight.refresh_from_db()
         self.assertIsNotNone(self.review.proposal_edited_at)
-        self.assertEqual(self.key_insight.recheck_status, RecheckStatus.DONE)
 
     @ON
     def test_all_clear_counts_as_started(self, mock_run, _md):

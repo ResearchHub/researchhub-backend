@@ -11,6 +11,7 @@ from django.utils import timezone
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from ai_peer_review.models import (
+    KeyInsightInactiveReason,
     KeyInsightItemState,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
@@ -31,6 +32,10 @@ EDITOR_STATES = (
     KeyInsightItemState.REMOVED,
 )
 # A bounty or the award decides these; an editor cannot change them here.
+FIX_ACCEPT = "accept"
+FIX_DISMISS = "dismiss"
+FIX_ACTIONS = (FIX_ACCEPT, FIX_DISMISS)
+
 LOCKED_STATES = (
     KeyInsightItemState.IN_REVIEW,
     KeyInsightItemState.CONFIRMED,
@@ -140,7 +145,11 @@ class EditorFlowService:
         An editor's change to one point: ``state`` (clear, needs_review,
         removed) and/or ``reviewer_question``. Setting ``clear`` or
         ``needs_review`` on a removed or retired point restores it.
+        ``fix`` (accept or dismiss) answers the AI's suggestion that an update
+        fixes the point, on its own in the body.
         """
+        if "fix" in data:
+            return self._answer_fix(item_id, user, data)
         if "state" not in data and "reviewer_question" not in data:
             raise ValidationError({"detail": "Send state and/or reviewer_question."})
         _require_editor(user)
@@ -174,7 +183,8 @@ class EditorFlowService:
                 if state != KeyInsightItemState.REMOVED and item.inactive_reason:
                     item.inactive_reason = ""
                     item.inactive_at = None
-                    fields += ["inactive_reason", "inactive_at"]
+                    item.fix_note = ""
+                    fields += ["inactive_reason", "inactive_at", "fix_note"]
                 if state != item.state:
                     item.state = state
                     item.state_changed_by = user
@@ -183,6 +193,58 @@ class EditorFlowService:
             if "reviewer_question" in data:
                 item.reviewer_question = _clean_question(data["reviewer_question"])
                 fields.append("reviewer_question")
+            item.save(update_fields=fields)
+        return item
+
+    def _answer_fix(self, item_id: int, user, data: dict) -> ProposalKeyInsightItem:
+        """
+        The editor's answer to the AI's suggestion that an update fixes the
+        point (``fix_note``). The AI never retires a point here by itself.
+
+        - ``accept``: the point is resolved and becomes inactive. Not while
+          it is in review: award or close the bounty first.
+        - ``dismiss``: the point stays as it is.
+
+        Works after "All clear" too, as the suggestion comes from an update
+        made after the editor finished.
+        """
+        action = data.get("fix")
+        if action not in FIX_ACTIONS or len(data) != 1:
+            raise ValidationError({"fix": "Send only fix: accept or dismiss."})
+        _require_editor(user)
+        with transaction.atomic():
+            try:
+                item = (
+                    ProposalKeyInsightItem.objects.select_for_update()
+                    .select_related("key_insight__proposal_review")
+                    .get(pk=item_id)
+                )
+            except ProposalKeyInsightItem.DoesNotExist:
+                raise NotFound("Key insight point not found.") from None
+            require_flow(item.key_insight.proposal_review)
+            if item.fix_suggested_at is None or not item.is_active:
+                raise ValidationError({"fix": "No AI fix to answer on this point."})
+            if action == FIX_ACCEPT and item.state == KeyInsightItemState.IN_REVIEW:
+                raise ValidationError(
+                    {"fix": "The point is in review. Award or close the bounty first."}
+                )
+            now = timezone.now()
+            fields = ["fix_suggested_at", "updated_date"]
+            item.fix_suggested_at = None
+            if action == FIX_ACCEPT:
+                item.inactive_reason = KeyInsightInactiveReason.RESOLVED
+                item.inactive_at = now
+                item.state_changed_by = user
+                item.state_changed_at = now
+                fields += [
+                    "inactive_reason",
+                    "inactive_at",
+                    "state_changed_by",
+                    "state_changed_at",
+                ]
+            else:
+                item.fix_note = ""
+                fields.append("fix_note")
             item.save(update_fields=fields)
         return item
 

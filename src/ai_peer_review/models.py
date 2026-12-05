@@ -401,6 +401,14 @@ class ProposalKeyInsightItem(DefaultModel):
             "it; the editor decides."
         ),
     )
+    fix_note = models.TextField(
+        blank=True,
+        default="",
+        db_comment=(
+            "Why the AI thinks an update fixes this point, with the quote from "
+            "the proposal."
+        ),
+    )
     bounty = models.ForeignKey(
         "reputation.Bounty",
         on_delete=models.SET_NULL,
