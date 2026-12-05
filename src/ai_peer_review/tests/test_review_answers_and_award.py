@@ -363,6 +363,24 @@ class AnswersAndAwardTests(AnswersTestBase):
         self.one.refresh_from_db()
         self.assertEqual(self.one.state, KeyInsightItemState.IN_REVIEW)
 
+    def test_award_after_the_setting_is_off_gives_the_points_back(self):
+        # Arrange: points went on the bounty during the pilot
+        with ON:
+            bounty = self._open_bounty()
+        comment_id = self._post_review(
+            self.reviewer,
+            doc([{"type": "paragraph", "content": [{"type": "text", "text": "Ok"}]}]),
+        ).data["id"]
+
+        # Act
+        response = self._award(bounty, comment_id)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.one.refresh_from_db()
+        self.assertEqual(self.one.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertIsNone(self.one.bounty)
+
 
 @patch("ai_peer_review.services.key_insight_check_summary_service.BedrockLLMService")
 class AnswerSummaryTests(AnswersTestBase):

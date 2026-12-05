@@ -24,6 +24,9 @@ from ai_peer_review.models import (
     ProposalReview,
 )
 from ai_peer_review.services.editor_flow import editor_flow_enabled, require_flow
+from ai_peer_review.services.review_bounty_points import (
+    return_points_of_closed_bounty,
+)
 
 FIELD = "key_insight_outcomes"
 DECIDABLE_STATES = (KeyInsightItemState.NEEDS_REVIEW, KeyInsightItemState.IN_REVIEW)
@@ -69,6 +72,9 @@ def prepare_award_outcomes(bounty, raw) -> AwardOutcomes | None:
     if not editor_flow_enabled(items[0].key_insight.proposal_review):
         if raw:
             raise PermissionDenied("The editor flow is off for this proposal.")
+        # The setting was turned off after the points went on this bounty:
+        # give them back as marked, so they are not stuck in review.
+        return_points_of_closed_bounty(bounty)
         return None
     if not isinstance(raw, list):
         raise _error("Give an outcome for every point in review.")
