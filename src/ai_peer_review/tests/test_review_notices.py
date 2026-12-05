@@ -72,3 +72,63 @@ class ReviewNoticesTests(AnswersTestBase):
         self.assertEqual(before, (0, 0))
         self.assertEqual(self._author_notices().count(), 1)
         self.assertEqual(self._rfp_owner_notices().count(), 1)
+
+    @ON
+    def test_a_review_created_already_assessed_is_announced_at_once(self):
+        # Arrange
+        comment_id = self._post_review(
+            self.reviewer,
+            {"type": "doc", "content": [{"type": "paragraph"}]},
+        ).data["id"]
+        self.assertEqual(self._author_notices().count(), 0)
+
+        # Act
+        Review.objects.create(
+            score=4,
+            is_assessed=True,
+            created_by=self.reviewer,
+            content_type=ContentType.objects.get_for_model(RhCommentModel),
+            object_id=comment_id,
+            unified_document=self.post.unified_document,
+        )
+
+        # Assert
+        self.assertEqual(self._author_notices().count(), 1)
+        self.assertEqual(self._rfp_owner_notices().count(), 1)
+
+    @patch.object(tasks.summarize_awarded_answers, "delay")
+    def test_held_notices_go_when_the_setting_is_off_at_award(self, _summaries):
+        # Arrange
+        with ON:
+            bounty = self._open_bounty()
+            comment_id = self._post_review(self.reviewer, self._full_review()).data[
+                "id"
+            ]
+            self._review_row(comment_id)
+
+        # Act
+        response = self._award(bounty, comment_id, None)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(self._author_notices().count(), 1)
+        self.assertEqual(self._rfp_owner_notices().count(), 1)
+
+    @patch.object(tasks.summarize_awarded_answers, "delay")
+    def test_an_award_with_the_setting_off_sends_no_second_notice(self, _summaries):
+        # Arrange
+        with ON:
+            bounty = self._open_bounty()
+        comment_id = self._post_review(
+            self.reviewer,
+            {"type": "doc", "content": [{"type": "paragraph"}]},
+        ).data["id"]
+        self._review_row(comment_id)
+
+        # Act
+        response = self._award(bounty, comment_id, None)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(self._author_notices().count(), 1)
+        self.assertEqual(self._rfp_owner_notices().count(), 1)

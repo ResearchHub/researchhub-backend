@@ -36,15 +36,11 @@ def _schedule_key_insights_after_assessed_update(comment, updated: int) -> None:
 
 
 def _mark_assessed(comment) -> None:
-    from ai_peer_review.services.editor_flow import editor_flow_off
-
-    pending = comment.reviews.filter(is_assessed=False)
-    if editor_flow_off():
-        # Today's path: one UPDATE.
-        updated = pending.update(is_assessed=True)
-        _schedule_key_insights_after_assessed_update(comment, updated)
+    review_ids = list(
+        comment.reviews.filter(is_assessed=False).values_list("id", flat=True)
+    )
+    if not review_ids:
         return
-    review_ids = list(pending.values_list("id", flat=True))
     updated = Review.objects.filter(id__in=review_ids, is_assessed=False).update(
         is_assessed=True
     )
@@ -56,22 +52,34 @@ def _mark_assessed(comment) -> None:
 def _send_held_review_notices(comment, review_ids) -> None:
     """
     With the editor flow on, the "new review" notices wait for the award or
-    tip (plan 13). Sent once: a notice already sent at post time is skipped.
-    Best effort, in a savepoint so a failure never breaks the award.
+    tip (plan 13). Also runs with the setting off, for reviews posted while it
+    was on. Sent once: a notice already sent at post time is skipped. Best
+    effort, in a savepoint so a failure never breaks the award.
     """
-    from ai_peer_review.services.editor_flow import review_notices_wait_for_award
     from researchhub_comment.signals import send_review_comment_notification
 
     try:
         with transaction.atomic():
-            ud = comment.unified_document
-            if not review_notices_wait_for_award(getattr(ud, "id", None)):
-                return
             send_review_comment_notification(comment)
             for review in Review.objects.filter(id__in=review_ids):
                 notify_grant_owners(review, once=True)
     except Exception:
         logger.exception("Failed to send held review notices for %s", comment.id)
+
+
+def _send_comment_notice_of_assessed_review(review) -> None:
+    """A review created already assessed (the AI review): its comment's notice."""
+    from researchhub_comment.signals import send_review_comment_notification
+
+    try:
+        with transaction.atomic():
+            if review.content_type.model != "rhcommentmodel":
+                return
+            comment = review.item
+            if comment is not None:
+                send_review_comment_notification(comment)
+    except Exception:
+        logger.exception("Failed to send the review notice for Review %s", review.id)
 
 
 @receiver(post_save, sender=Purchase, dispatch_uid="review_assessed_on_purchase")
@@ -113,11 +121,12 @@ def notify_grant_owner_on_proposal_review(sender, instance, created, **kwargs):
     """Notify RFP owners when a peer-review score is created on a linked proposal."""
     if not created or not instance.unified_document_id:
         return
-    if not instance.is_assessed:
-        from ai_peer_review.services.editor_flow import review_notices_wait_for_award
+    from ai_peer_review.services.editor_flow import review_notices_wait_for_award
 
-        if review_notices_wait_for_award(instance.unified_document_id):
+    if review_notices_wait_for_award(instance.unified_document_id):
+        if not instance.is_assessed:
             return
+        _send_comment_notice_of_assessed_review(instance)
     notify_grant_owners(instance)
 
 
