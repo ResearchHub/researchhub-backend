@@ -53,6 +53,27 @@ def editor_flow_enabled(review: ProposalReview) -> bool:
     return review.grant_id is not None and str(review.grant_id) in grant_ids
 
 
+def editor_flow_off() -> bool:
+    """The setting is off everywhere: callers can skip their queries."""
+    return _setting().lower() in ("", "off")
+
+
+def review_notices_wait_for_award(unified_document_id: int | None) -> bool:
+    """
+    With the setting on for this proposal, the "new review" notices to its
+    creator and to the RFP owner go out when the review is awarded or
+    tipped, not when it is posted.
+    """
+    if not unified_document_id or editor_flow_off():
+        return False
+    return any(
+        editor_flow_enabled(review)
+        for review in ProposalReview.objects.filter(
+            unified_document_id=unified_document_id
+        ).only("id", "grant_id")
+    )
+
+
 def editor_has_started(review: ProposalReview) -> bool:
     """
     An editor acted on this proposal: a point is no longer ``clear``, the

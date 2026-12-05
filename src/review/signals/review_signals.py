@@ -35,6 +35,45 @@ def _schedule_key_insights_after_assessed_update(comment, updated: int) -> None:
     transaction.on_commit(_enqueue)
 
 
+def _mark_assessed(comment) -> None:
+    from ai_peer_review.services.editor_flow import editor_flow_off
+
+    pending = comment.reviews.filter(is_assessed=False)
+    if editor_flow_off():
+        # Today's path: one UPDATE.
+        updated = pending.update(is_assessed=True)
+        _schedule_key_insights_after_assessed_update(comment, updated)
+        return
+    review_ids = list(pending.values_list("id", flat=True))
+    updated = Review.objects.filter(id__in=review_ids, is_assessed=False).update(
+        is_assessed=True
+    )
+    _schedule_key_insights_after_assessed_update(comment, updated)
+    if updated:
+        _send_held_review_notices(comment, review_ids)
+
+
+def _send_held_review_notices(comment, review_ids) -> None:
+    """
+    With the editor flow on, the "new review" notices wait for the award or
+    tip (plan 13). Sent once: a notice already sent at post time is skipped.
+    Best effort, in a savepoint so a failure never breaks the award.
+    """
+    from ai_peer_review.services.editor_flow import review_notices_wait_for_award
+    from researchhub_comment.signals import send_review_comment_notification
+
+    try:
+        with transaction.atomic():
+            ud = comment.unified_document
+            if not review_notices_wait_for_award(getattr(ud, "id", None)):
+                return
+            send_review_comment_notification(comment)
+            for review in Review.objects.filter(id__in=review_ids):
+                notify_grant_owners(review, once=True)
+    except Exception:
+        logger.exception("Failed to send held review notices for %s", comment.id)
+
+
 @receiver(post_save, sender=Purchase, dispatch_uid="review_assessed_on_purchase")
 def mark_review_assessed_on_purchase(sender, instance, created, **kwargs):
     if not created:
@@ -46,8 +85,7 @@ def mark_review_assessed_on_purchase(sender, instance, created, **kwargs):
     comment = instance.item
     if comment is None:
         return
-    updated = comment.reviews.filter(is_assessed=False).update(is_assessed=True)
-    _schedule_key_insights_after_assessed_update(comment, updated)
+    _mark_assessed(comment)
 
 
 @receiver(
@@ -63,8 +101,7 @@ def mark_review_assessed_on_bounty_award(sender, instance, **kwargs):
     comment = instance.item
     if comment is None:
         return
-    updated = comment.reviews.filter(is_assessed=False).update(is_assessed=True)
-    _schedule_key_insights_after_assessed_update(comment, updated)
+    _mark_assessed(comment)
 
 
 @receiver(
@@ -76,7 +113,15 @@ def notify_grant_owner_on_proposal_review(sender, instance, created, **kwargs):
     """Notify RFP owners when a peer-review score is created on a linked proposal."""
     if not created or not instance.unified_document_id:
         return
+    if not instance.is_assessed:
+        from ai_peer_review.services.editor_flow import review_notices_wait_for_award
 
+        if review_notices_wait_for_award(instance.unified_document_id):
+            return
+    notify_grant_owners(instance)
+
+
+def notify_grant_owners(instance, once: bool = False) -> None:
     try:
         applications = (
             GrantApplication.objects.filter(
@@ -102,7 +147,8 @@ def notify_grant_owner_on_proposal_review(sender, instance, created, **kwargs):
             ):
                 continue
 
-            notifications.try_send(
+            send = notifications.send_once if once else notifications.try_send
+            send(
                 Notification.PROPOSAL_PEER_REVIEW,
                 recipient=recipient,
                 action_user=action_user,
