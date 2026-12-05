@@ -1,7 +1,9 @@
 import time
+from datetime import timedelta
 from decimal import Decimal
 
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -189,6 +191,24 @@ class ReviewBountyPointsTests(APITestCase):
         self.clear.refresh_from_db()
         self.assertEqual(self.clear.state, KeyInsightItemState.IN_REVIEW)
         self.assertEqual(self.clear.bounty, self._bounty())
+
+    @ON
+    def test_points_cannot_be_added_after_the_bounty_deadline(self):
+        # Arrange: the deadline passed, the expiry job has not run yet
+        self._open_bounty(key_insight_item_ids=[self.marked.id])
+        Bounty.objects.filter(pk=self._bounty().pk).update(
+            expiration_date=timezone.now() - timedelta(minutes=1)
+        )
+
+        # Act
+        response = self._add_points(
+            self.foundation, {"key_insight_item_ids": [self.clear.id]}
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.clear.refresh_from_db()
+        self.assertEqual(self.clear.state, KeyInsightItemState.CLEAR)
 
     @ON
     def test_adding_points_needs_an_open_bounty_and_the_right_role(self):

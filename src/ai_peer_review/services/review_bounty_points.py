@@ -11,6 +11,7 @@ Key insight points on a review bounty, behind the editor flow setting.
 from dataclasses import dataclass, field
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -82,17 +83,25 @@ def _parse_questions(raw, ids: list[int]) -> dict[int, str | None]:
     return out
 
 
-def open_review_bounty(unified_document_id: int) -> Bounty | None:
-    return (
-        Bounty.objects.filter(
-            unified_document_id=unified_document_id,
-            bounty_type=Bounty.Type.REVIEW,
-            parent__isnull=True,
-            status=Bounty.OPEN,
-        )
-        .order_by("id")
-        .first()
+def open_review_bounty(
+    unified_document_id: int, *, taking_reviews: bool = False
+) -> Bounty | None:
+    """
+    The proposal's open review bounty. With ``taking_reviews``, only while its
+    deadline is ahead: the expiry job moves a bounty to assessment some time
+    after the deadline, and a point added in between would get no reviews.
+    """
+    bounties = Bounty.objects.filter(
+        unified_document_id=unified_document_id,
+        bounty_type=Bounty.Type.REVIEW,
+        parent__isnull=True,
+        status=Bounty.OPEN,
     )
+    if taking_reviews:
+        bounties = bounties.filter(
+            Q(expiration_date__isnull=True) | Q(expiration_date__gt=timezone.now())
+        )
+    return bounties.order_by("id").first()
 
 
 def _load(raw_ids, raw_questions, review: ProposalReview | None) -> BountyPoints:
@@ -117,6 +126,9 @@ def _load(raw_ids, raw_questions, review: ProposalReview | None) -> BountyPoints
     found = items[0].key_insight.proposal_review
     if review is not None and found.id != review.id:
         raise _error("The points are not on this proposal.")
+    # One request per proposal at a time: two people opening a review bounty
+    # at once would both see no open bounty and open two.
+    ProposalReview.objects.select_for_update().filter(pk=found.id).first()
     require_flow(found)
     if items[0].key_insight.finished_at is not None:
         raise _error("The check is finished. Reopen it first.")
@@ -184,9 +196,9 @@ def add_points_to_open_bounty(
 ) -> Bounty:
     with transaction.atomic():
         points = _load(raw_ids, raw_questions, review=review)
-        bounty = open_review_bounty(review.unified_document_id)
+        bounty = open_review_bounty(review.unified_document_id, taking_reviews=True)
         if bounty is None:
-            raise _error("No review bounty is open on this proposal.")
+            raise _error("No review bounty is taking reviews on this proposal.")
         _link(points, bounty, user)
     return bounty
 
