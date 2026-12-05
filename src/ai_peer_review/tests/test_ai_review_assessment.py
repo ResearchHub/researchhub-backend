@@ -1,17 +1,21 @@
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import override_settings
 from rest_framework import status
 
 from ai_peer_review import tasks
+from ai_peer_review.models import ProposalReview, Status
 from ai_peer_review.serializers import ProposalReviewSerializer
 from ai_peer_review.services.proposal_review_comment_service import (
+    get_proposal_review_ai_expert_comment,
     upsert_proposal_review_comment,
 )
 from ai_peer_review.tests.test_review_answers_and_award import AnswersTestBase
 from feed.services.proposal_ranking_service import assessed_review_queryset
 from feed.views.funding_cache_mixin import FundingCacheMixin
 from notification.models import Notification
+from purchase.models import Grant
 from review.models import Review
 from user.related_models.user_model import AI_EXPERT_EMAIL, User
 from user.tests.helpers import create_hub_editor
@@ -148,3 +152,43 @@ class AiReviewAssessmentTests(AnswersTestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIsNone(response.data["is_assessed"])
         self.assertFalse(Review.objects.filter(created_by=self.ai_user).exists())
+
+    def test_before_the_ai_review_finishes_it_is_unknown(self, _cache):
+        # Arrange
+        self.review.status = "processing"
+        self.review.save()
+
+        # Act
+        value = self._payload_is_assessed()
+
+        # Assert
+        self.assertIsNone(value)
+
+    @ON
+    def test_each_grant_reads_its_own_ai_review(self, _cache):
+        # Arrange
+        other_grant = Grant.objects.create(
+            created_by=self.foundation,
+            unified_document=self.review.grant.unified_document,
+            amount=Decimal(5000),
+            description="Other RFP",
+            status=Grant.OPEN,
+        )
+        other = ProposalReview.objects.create(
+            unified_document=self.post.unified_document,
+            grant=other_grant,
+            status=Status.COMPLETED,
+            overall_score_numeric=2,
+            result_data=RESULT_DATA,
+        )
+        upsert_proposal_review_comment(self.review)
+        upsert_proposal_review_comment(other)
+
+        # Act
+        Review.objects.filter(
+            object_id=get_proposal_review_ai_expert_comment(other).id
+        ).update(is_assessed=True)
+
+        # Assert
+        self.assertFalse(self._payload_is_assessed())
+        self.assertTrue(ProposalReviewSerializer(other).data["is_assessed"])

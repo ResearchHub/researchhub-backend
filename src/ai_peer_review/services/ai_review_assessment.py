@@ -8,7 +8,7 @@ re-run or "Reopen" does not change that.
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 
-from ai_peer_review.models import ProposalReview
+from ai_peer_review.models import ProposalReview, Status
 from ai_peer_review.services.editor_flow import editor_flow_off
 from ai_peer_review.services.proposal_review_comment_service import (
     get_proposal_review_ai_expert_comment,
@@ -16,7 +16,6 @@ from ai_peer_review.services.proposal_review_comment_service import (
 from researchhub_comment.models import RhCommentModel
 from review.models import Review
 from review.signals.review_signals import send_held_review_notices
-from user.related_models.user_model import AI_EXPERT_EMAIL
 
 
 def assess_ai_review(review: ProposalReview) -> bool:
@@ -48,17 +47,21 @@ def assess_ai_review(review: ProposalReview) -> bool:
 
 def ai_review_is_assessed(review: ProposalReview) -> bool | None:
     """
-    Whether the AI review's score counts. None before the AI review comment
-    exists. With the setting off everywhere it is True, as AI reviews are then
-    created counted, and no query runs.
+    Whether this review's AI score counts. None until the AI review has
+    finished. With the setting off everywhere it is True with no query, as AI
+    reviews are then created counted.
     """
+    if review.status != Status.COMPLETED:
+        return None
     if editor_flow_off():
         return True
+    comment = get_proposal_review_ai_expert_comment(review)
+    if comment is None:
+        return None
     return (
         Review.objects.filter(
-            unified_document_id=review.unified_document_id,
-            created_by__email=AI_EXPERT_EMAIL,
             content_type=ContentType.objects.get_for_model(RhCommentModel),
+            object_id=comment.id,
             is_removed=False,
         )
         .values_list("is_assessed", flat=True)
