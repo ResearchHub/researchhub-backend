@@ -1,6 +1,7 @@
 from django.urls import path
 
 from ai_peer_review.views.editor_flow_views import (
+    DecidePointsView,
     KeyInsightFactView,
     KeyInsightItemView,
     ProposalReviewFinishView,
@@ -32,6 +33,7 @@ urlpatterns = [
         "proposal-review/<int:review_id>/bounty-points/",
         ReviewBountyPointsView.as_view(),
     ),
+    path("proposal-review/<int:review_id>/decide/", DecidePointsView.as_view()),
     path("key-insight-items/<int:item_id>/", KeyInsightItemView.as_view()),
     path("proposal-review/", ProposalReviewCreateView.as_view()),
     path(

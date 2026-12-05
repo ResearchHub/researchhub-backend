@@ -11,6 +11,8 @@ from ai_peer_review.serializers import (
     ProposalReviewSerializer,
 )
 from ai_peer_review.services.editor_flow import EditorFlowService
+from ai_peer_review.services.key_insight_award import FIELD as OUTCOMES_FIELD
+from ai_peer_review.services.key_insight_award import decide_points
 from ai_peer_review.services.report_access import KeyInsightView
 from ai_peer_review.services.review_bounty_points import (
     IDS_FIELD,
@@ -121,5 +123,26 @@ class ReviewBountyPointsView(APIView):
             request.user,
             body.get(IDS_FIELD),
             body.get(QUESTIONS_FIELD),
+        )
+        return Response(_review_payload(review_id, request))
+
+
+class DecidePointsView(APIView):
+    """
+    POST /api/ai_peer_review/proposal-review/<review_id>/decide/
+
+    ``{"key_insight_outcomes": [{"item_id": 12, "outcome": "confirmed" |
+    "not_confirmed"}]}`` for points with reviewers' answers, without an
+    award (a tip after the bounty expired, for example). The Foundation and
+    moderators, as for awarding a bounty, with the editor flow on.
+    """
+
+    permission_classes = [IsAuthenticated, IsFoundationUser | IsModerator]
+
+    def post(self, request, review_id):
+        decide_points(
+            _review_or_404(review_id),
+            request.user,
+            _body(request).get(OUTCOMES_FIELD),
         )
         return Response(_review_payload(review_id, request))

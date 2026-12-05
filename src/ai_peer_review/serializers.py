@@ -15,6 +15,7 @@ from ai_peer_review.models import (
     Status,
 )
 from ai_peer_review.services.editor_flow import editor_flow_enabled
+from ai_peer_review.services.key_insight_award import suggested_outcome
 from ai_peer_review.services.proposal_review_scoring import category_scores
 from ai_peer_review.services.report_access import KeyInsightView, key_insight_view
 
@@ -117,6 +118,7 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
                 data[field] = (
                     value.isoformat() if hasattr(value, "isoformat") else value
                 )
+            data["suggested_outcome"] = suggested_outcome(instance.checks.all())
             return data
         if instance.state not in _PUBLIC_STATES:
             data["state"] = KeyInsightItemState.CLEAR

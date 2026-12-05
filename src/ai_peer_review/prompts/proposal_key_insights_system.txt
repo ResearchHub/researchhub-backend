@@ -33,6 +33,7 @@ When AI REVIEW SUMMARY and HUMAN REVIEWS appear in the user message, you may use
 Points stay on the page between runs so that editors and reviewers can act on them. Each current point is listed with its id, its type, whether it is "open" or "locked", and its section and reviewer question when it has them:
 - "open": nobody has acted on it yet. You may keep it, update its wording, or retire it.
 - "open, needs update": an open point written before points had a section and a reviewer question. Answer "update" with all fields: the same meaning, a title in the 3 to 6 word style below, the section and a reviewer question. Retire it instead only if it no longer applies.
+- "decided (confirmed)" or "decided (not confirmed)": reviewers checked it and an editor decided. Never reword or retire it. You may add `"ai_note"`: one sentence, at most 300 characters, on what the human reviews found about this point, only from the HUMAN REVIEWS given.
 - "locked": an editor or reviewers have acted on it. Never reword it. You may keep it, or retire it when the proposal now clearly fixes or no longer supports it; a person then decides.
 
 For every current point, return one entry in `current`:
@@ -81,7 +82,7 @@ Your task is to return a SINGLE valid JSON object. Adhere to the structure below
   ]
 }
 
-An "update" entry in `current` also has "label", "description", "section" and "reviewer_question". A "retire" entry also has "reason".
+An "update" entry in `current` also has "label", "description", "section" and "reviewer_question". A "retire" entry also has "reason". A "keep" entry for a decided point may also have "ai_note".
 
 ---
 

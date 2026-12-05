@@ -14,6 +14,7 @@ from rest_framework.permissions import (
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 
+from ai_peer_review.services.key_insight_answers import sync_review_answers
 from ai_peer_review.services.review_bounty_points import (
     IDS_FIELD,
     QUESTIONS_FIELD,
@@ -355,6 +356,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                 }
             )
             rh_comment, _ = RhCommentModel.create_from_data(data)
+            sync_review_answers(rh_comment, created=True)
             publish_comment_submitted(sender=RhCommentModel, comment_id=rh_comment.id)
 
             unified_document = rh_comment.unified_document
@@ -593,6 +595,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                 data.pop(key)
             res = super().update(request, *args, **kwargs)
             comment = self.get_object()
+            sync_review_answers(comment, created=False)
             self._create_mention_notifications_from_request(request, comment.id)
             context = self._get_retrieve_context()
             serializer_data = DynamicRhCommentSerializer(

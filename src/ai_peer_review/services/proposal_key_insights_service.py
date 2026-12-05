@@ -17,8 +17,9 @@ from ai_peer_review.prompts.proposal_review_prompts import (
     get_proposal_key_insights_system_prompt,
 )
 from ai_peer_review.services.bedrock_llm_service import BedrockLLMService
-from ai_peer_review.services.editor_flow import merge_facts
+from ai_peer_review.services.editor_flow import editor_flow_enabled, merge_facts
 from ai_peer_review.services.key_insight_points import (
+    DECIDED_STATES,
     apply_run_output,
     current_points_prompt_text,
     parse_run_output,
@@ -198,6 +199,11 @@ class ProposalKeyInsightsService:
             if not isinstance(data, dict):
                 raise ValueError("Key insights response JSON must be an object")
             output = parse_run_output(data, proposal_headings(proposal_text))
+            if editor_flow_enabled(review) and any(
+                item.state in DECIDED_STATES for item in active
+            ):
+                output.new_strengths = []
+                output.new_weaknesses = []
             elapsed = time.monotonic() - t0
 
             with transaction.atomic():
