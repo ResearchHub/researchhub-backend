@@ -1,16 +1,13 @@
 from datetime import timedelta
-from io import StringIO
 from unittest.mock import patch
 
 from allauth.account.models import EmailAddress, EmailConfirmationHMAC
 from allauth.account.signals import user_signed_up
 from django.contrib.auth import get_user_model
-from django.core.management import call_command
 from django.test import TestCase
-from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from research_ai.models import RecruitingPass, RecruitingPassInvite
+from research_ai.models import RecruitingPass
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
 
 VERIFY_URL = "/api/auth/register/verify-email/"
@@ -117,45 +114,3 @@ class ClaimOnSignupTests(APITestCase):
 
         # Assert
         self.assertFalse(RecruitingPass.objects.filter(user=user).exists())
-
-
-class GrantRecruitingPassCommandTests(TestCase):
-    def _run(self, *args):
-        out = StringIO()
-        call_command("grant_recruiting_pass", *args, stdout=out)
-        return out.getvalue()
-
-    def test_dry_run_changes_nothing(self):
-        # Arrange
-        _user(EMAIL, verified=True)
-
-        # Act
-        self._run(EMAIL, "--days", "14")
-        self._run("nobody@example.test", "--days", "14")
-
-        # Assert
-        self.assertFalse(RecruitingPass.objects.exists())
-        self.assertFalse(RecruitingPassInvite.objects.exists())
-
-    def test_grants_an_existing_account_now(self):
-        # Arrange
-        user, _ = _user(EMAIL, verified=True)
-
-        # Act
-        self._run(EMAIL.upper(), "--days", "14", "--confirm")
-
-        # Assert
-        granted = RecruitingPass.objects.get(user=user)
-        self.assertLessEqual(granted.starts_at, timezone.now())
-        self.assertEqual(granted.expires_at - granted.starts_at, timedelta(days=14))
-        self.assertFalse(RecruitingPassInvite.objects.exists())
-
-    def test_leaves_an_invite_without_an_account(self):
-        # Act
-        out = self._run(EMAIL, "--days", "14", "--confirm")
-
-        # Assert
-        invite = RecruitingPassInvite.objects.get()
-        self.assertEqual((invite.email, invite.days), (EMAIL, 14))
-        self.assertIn("invite", out)
-        self.assertFalse(RecruitingPass.objects.exists())

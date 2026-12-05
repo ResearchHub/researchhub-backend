@@ -112,6 +112,23 @@ class RecruitingAdminTests(APITestCase):
         self.assertEqual(granted.granted_by, self.moderator)
         self.assertEqual(granted.expires_at - granted.starts_at, timedelta(days=14))
 
+    def test_an_email_with_an_account_grants_it_now(self):
+        # Arrange
+        user = _recruiter("existing@example.test", searches=1)
+
+        # Act
+        response = self.client.post(
+            f"{BASE}/grants/",
+            {"email": "Existing@Example.test", "days": 14},
+            format="json",
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["granted"], "pass")
+        self.assertEqual(response.data["account"]["id"], user.pk)
+        self.assertFalse(RecruitingPassInvite.objects.exists())
+
     def test_an_email_without_an_account_leaves_an_invite(self):
         # Act
         response = self.client.post(
