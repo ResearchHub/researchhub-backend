@@ -224,6 +224,19 @@ class ReviewBountyPointsTests(APITestCase):
         self.assertIn("Marked: Is the test named?", text)
         self.assertEqual(ops[-1], {"insert": "\n", "attributes": {"list": "bullet"}})
 
+    @ON
+    def test_bounty_text_without_a_content_type_is_treated_as_quill(self):
+        # Act
+        response = self._open_bounty(key_insight_item_ids=[self.marked.id])
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        ops = RhCommentModel.objects.get().comment_content_json["ops"]
+        text = "".join(op["insert"] for op in ops)
+        self.assertTrue(text.startswith("Please check."))
+        self.assertIn("Reviewers are asked to check these points:", text)
+        self.assertIn("Marked", text)
+
     def test_bounty_without_points_keeps_its_text(self):
         # Act
         self._open_bounty(comment_content_type="QUILL_EDITOR")

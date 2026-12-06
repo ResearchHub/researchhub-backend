@@ -184,7 +184,8 @@ def add_points_to_bounty_text(data: dict, points: BountyPoints | None) -> None:
         except ValueError:
             return
     lines = _point_lines(points)
-    content_type = data.get("comment_content_type")
+    # The comment model defaults to Quill when the request leaves the type out.
+    content_type = data.get("comment_content_type") or QUILL_EDITOR
     if content_type == TIPTAP:
         content = content if isinstance(content, dict) else {"type": "doc"}
         nodes = list(content.get("content") or [])
