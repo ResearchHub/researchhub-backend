@@ -178,6 +178,25 @@ class ProposalReviewCommentServiceTests(TestCase):
         self.assertEqual(review_row.score, 2.0)
         self.assertTrue(review_row.is_assessed)
 
+    def test_the_review_score_is_the_unrounded_category_average(self):
+        # Arrange
+        result_data = dict(self.review.result_data)
+        result_data["categories"] = {
+            key: {**result_data["categories"][key], "score": score}
+            for key, score in zip(
+                result_data["categories"], [4, 4, 5, 2], strict=True
+            )
+        }
+        self.review.result_data = result_data
+        self.review.overall_score_numeric = 4
+        self.review.save(update_fields=["result_data", "overall_score_numeric"])
+
+        # Act
+        comment = upsert_proposal_review_comment(self.review)
+
+        # Assert
+        self.assertEqual(Review.objects.get(object_id=comment.id).score, 3.75)
+
     def test_upsert_proposal_review_comment_updates_existing_comment(self):
         original = upsert_proposal_review_comment(self.review)
 

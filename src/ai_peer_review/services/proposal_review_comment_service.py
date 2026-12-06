@@ -3,7 +3,7 @@ import logging
 from django.contrib.contenttypes.models import ContentType
 
 from ai_peer_review.models import ProposalReview, Status
-from ai_peer_review.services.editor_flow import editor_flow_enabled
+from ai_peer_review.services.proposal_review_scoring import average_category_score
 from researchhub_comment.constants.rh_comment_content_types import TIPTAP
 from researchhub_comment.constants.rh_comment_thread_types import COMMUNITY_REVIEW
 from researchhub_comment.models import RhCommentModel, RhCommentThreadModel
@@ -254,6 +254,17 @@ def proposal_overall_numeric_to_review_score(
     return float(n)
 
 
+def ai_review_score(review: ProposalReview) -> float:
+    """
+    ``Review.score`` for the AI review: the average of its category scores, so
+    4, 4, 5, 2 gives 3.75 rather than the rounded overall.
+    """
+    average = average_category_score(review.result_data or {})
+    if average is None:
+        return proposal_overall_numeric_to_review_score(review.overall_score_numeric)
+    return average
+
+
 def upsert_proposal_review_comment(review: ProposalReview) -> RhCommentModel | None:
     if review.status != Status.COMPLETED:
         return None
@@ -330,17 +341,15 @@ def upsert_proposal_review_comment(review: ProposalReview) -> RhCommentModel | N
     defaults = {
         "unified_document": review.unified_document,
         "created_by": ai_user,
-        "score": proposal_overall_numeric_to_review_score(review.overall_score_numeric),
+        "score": ai_review_score(review),
         "is_removed": False,
     }
-    # Counts once an editor finishes the check (``ai_review_assessment``).
+    # The AI review counts as soon as it exists; editors only mark points for
+    # people to check.
     Review.objects.update_or_create(
         content_type=comment_ct,
         object_id=comment.id,
         defaults=defaults,
-        create_defaults={
-            **defaults,
-            "is_assessed": not editor_flow_enabled(review),
-        },
+        create_defaults={**defaults, "is_assessed": True},
     )
     return comment
