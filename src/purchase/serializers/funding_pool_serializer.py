@@ -7,13 +7,16 @@ from purchase.related_models.constants import (
     MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS,
 )
 from purchase.related_models.constants.currency import RSC, USD
+from purchase.related_models.funding_pool_model import FundingPoolContributorsSummary
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from researchhub.serializers import DynamicModelFieldSerializer
 from user.serializers import DynamicUserSerializer
 
 # The pool shape for a single RFP: what the RFP page renders, contributors
 # included. Feeds and list endpoints never name `contributors`, so the
-# serializer leaves it out for them (see DynamicFundingPoolSerializer).
+# serializer leaves it out for them (see DynamicFundingPoolSerializer). The
+# grant feed ranks a whole page's contributors in one batch instead, and
+# writes them with `serialize_funding_pool_contributors`.
 FUNDING_POOL_AMOUNT_FIELDS = (
     "id",
     "amount_holding",
@@ -28,19 +31,22 @@ FUNDING_POOL_AMOUNT_FIELDS = (
 
 FUNDING_POOL_DETAIL_FIELDS = (*FUNDING_POOL_AMOUNT_FIELDS, "contributors")
 
+# The user fields of each listed contributor.
+FUNDING_POOL_CONTRIBUTOR_FIELDS = {
+    "_include_fields": (
+        "id",
+        "author_profile",
+        "first_name",
+        "last_name",
+    )
+}
+
 # Serializer context that asks for the detail shape above. Spread it in only
 # where one document is serialized: today that is the unified document
 # detail endpoint, which feeds the RFP page.
 FUNDING_POOL_WITH_CONTRIBUTORS_CONTEXT = {
     "pch_dgs_get_funding_pool": {"_include_fields": FUNDING_POOL_DETAIL_FIELDS},
-    "pch_dfps_get_contributors": {
-        "_include_fields": (
-            "id",
-            "author_profile",
-            "first_name",
-            "last_name",
-        )
-    },
+    "pch_dfps_get_contributors": FUNDING_POOL_CONTRIBUTOR_FIELDS,
 }
 
 
@@ -124,7 +130,8 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         )
         return serializer.data
 
-    def _amount_currency_dict(self, rsc_amount):
+    @staticmethod
+    def _amount_currency_dict(rsc_amount):
         if rsc_amount == 0:
             usd_amount = 0
         else:
@@ -192,20 +199,32 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         """
         Every contributor with their RSC/USD totals, largest first, plus the count.
         """
-        summary = pool.get_contributors_summary()
-        context = self.context
-        _context_fields = context.get("pch_dfps_get_contributors", {})
+        return serialize_funding_pool_contributors(
+            pool.get_contributors_summary(), self.context
+        )
 
-        top = []
-        for contributor in summary["top"]:
-            serializer = DynamicUserSerializer(
-                contributor["user"], context=context, **_context_fields
-            )
-            user_result = serializer.data
-            user_result["total_contribution"] = self._with_daf_usd(
-                self._amount_currency_dict(contributor["total_rsc"]),
-                contributor["total_daf_usd_cents"],
-            )
-            top.append(user_result)
 
-        return {"total": summary["total"], "top": top}
+def serialize_funding_pool_contributors(
+    summary: FundingPoolContributorsSummary, context: dict
+) -> dict:
+    """A pool's `contributors` field: how many contributed, and each listed
+    contributor with their RSC/USD total, DAF dollars included.
+
+    The RFP page and the grant feed both use it, so they ship one shape. Name
+    the user fields in the context's `pch_dfps_get_contributors`.
+    """
+    fields = context.get("pch_dfps_get_contributors", {})
+    top = []
+    for contributor in summary["top"]:
+        user_result = DynamicUserSerializer(
+            contributor["user"], context=context, **fields
+        ).data
+        user_result["total_contribution"] = DynamicFundingPoolSerializer._with_daf_usd(
+            DynamicFundingPoolSerializer._amount_currency_dict(
+                contributor["total_rsc"]
+            ),
+            contributor["total_daf_usd_cents"],
+        )
+        top.append(user_result)
+
+    return {"total": summary["total"], "top": top}
