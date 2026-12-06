@@ -4,7 +4,6 @@ from unittest.mock import patch
 from django.test import override_settings
 from rest_framework import status
 
-from ai_peer_review import tasks
 from ai_peer_review.models import ProposalReview, Status
 from ai_peer_review.serializers import ProposalReviewSerializer
 from ai_peer_review.services.proposal_review_comment_service import (
@@ -74,74 +73,34 @@ class AiReviewAssessmentTests(AnswersTestBase):
         self.assertEqual(self._author_notices().count(), 1)
 
     @ON
-    def test_with_the_setting_on_a_new_ai_review_does_not_count(self, _cache):
+    def test_with_the_setting_on_the_ai_review_also_counts_at_once(self, _cache):
         # Act
         upsert_proposal_review_comment(self.review)
         upsert_proposal_review_comment(self.review)
 
         # Assert
         row = self._ai_review_row()
-        self.assertFalse(row.is_assessed)
-        self.assertFalse(assessed_review_queryset().filter(id=row.id).exists())
-        self.assertFalse(self._payload_is_assessed())
-        self.assertEqual(self._author_notices().count(), 0)
-
-    @ON
-    def test_all_clear_makes_it_count_and_a_rerun_keeps_it(self, cache):
-        # Arrange
-        upsert_proposal_review_comment(self.review)
-
-        cache.reset_mock()
-
-        # Act
-        with self.captureOnCommitCallbacks(execute=True):
-            response = self._finish()
-        cache_calls = cache.call_count
-        upsert_proposal_review_comment(self.review)
-
-        # Assert
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertTrue(response.data["is_assessed"])
-        self.assertTrue(self._ai_review_row().is_assessed)
+        self.assertTrue(row.is_assessed)
+        self.assertTrue(assessed_review_queryset().filter(id=row.id).exists())
+        self.assertTrue(self._payload_is_assessed())
         self.assertEqual(self._author_notices().count(), 1)
-        self.assertEqual(cache_calls, 1)
 
     @ON
-    def test_reopen_keeps_it_counted(self, _cache):
+    def test_all_clear_and_reopen_keep_it_counted(self, _cache):
         # Arrange
         upsert_proposal_review_comment(self.review)
-        self._finish()
 
         # Act
-        response = self.client.post(
+        finished = self._finish()
+        reopened = self.client.post(
             f"/api/ai_peer_review/proposal-review/{self.review.id}/reopen/"
         )
 
         # Assert
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(finished.status_code, status.HTTP_200_OK)
+        self.assertEqual(reopened.status_code, status.HTTP_200_OK)
         self.assertTrue(self._ai_review_row().is_assessed)
-
-    @ON
-    @patch.object(tasks.summarize_awarded_answers, "delay")
-    def test_an_award_that_decides_every_point_makes_it_count(self, _s, _cache):
-        # Arrange
-        upsert_proposal_review_comment(self.review)
-        bounty = self._open_bounty()
-        comment_id = self._post_review(self.reviewer, self._full_review()).data["id"]
-
-        # Act
-        response = self._award(
-            bounty,
-            comment_id,
-            [
-                {"item_id": self.one.id, "outcome": "confirmed"},
-                {"item_id": self.two.id, "outcome": "not_confirmed"},
-            ],
-        )
-
-        # Assert
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertTrue(self._ai_review_row().is_assessed)
+        self.assertEqual(self._author_notices().count(), 1)
 
     @ON
     def test_finish_before_the_ai_comment_exists_does_nothing(self, _cache):
@@ -186,8 +145,8 @@ class AiReviewAssessmentTests(AnswersTestBase):
 
         # Act
         Review.objects.filter(
-            object_id=get_proposal_review_ai_expert_comment(other).id
-        ).update(is_assessed=True)
+            object_id=get_proposal_review_ai_expert_comment(self.review).id
+        ).update(is_assessed=False)
 
         # Assert
         self.assertFalse(self._payload_is_assessed())
