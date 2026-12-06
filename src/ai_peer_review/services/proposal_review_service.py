@@ -4,7 +4,6 @@ import re
 import time
 
 from django.db import transaction
-from django.utils import timezone
 
 from ai_peer_review.constants import PROPOSAL_REVIEW_MAX_OUTPUT_TOKENS
 from ai_peer_review.models import ProposalReview, Status
@@ -57,17 +56,6 @@ def proposal_input_hash(proposal_text: str) -> str:
     """
     normalized = re.sub(r"\s+", " ", proposal_text).strip()
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-
-
-def flag_proposal_edited(review: ProposalReview) -> None:
-    """
-    The proposal text changed but the AI did not re-run because an editor had
-    started. Keeps the first such time until the next run clears it.
-    """
-    if review.proposal_edited_at is not None:
-        return
-    review.proposal_edited_at = timezone.now()
-    review.save(update_fields=["proposal_edited_at", "updated_date"])
 
 
 def reset_proposal_review_for_rerun(review: ProposalReview) -> None:
@@ -182,7 +170,6 @@ def _run_proposal_review(review_id: int) -> None:
         review.llm_model = llm.model_id
         review.processing_time = elapsed
         review.last_input_hash = proposal_input_hash(proposal_text)
-        review.proposal_edited_at = None
         review.progress = 100
         review.current_step = "Complete"
         review.save()

@@ -81,12 +81,6 @@ class EditorFlowTestBase(APITestCase):
             f"/api/ai_peer_review/key-insight-items/{item.id}/", body, format="json"
         )
 
-    def _post(self, user, action):
-        self.client.force_authenticate(user)
-        return self.client.post(
-            f"/api/ai_peer_review/proposal-review/{self.review.id}/{action}/"
-        )
-
     def _patch_fact(self, user, body):
         self.client.force_authenticate(user)
         return self.client.patch(
@@ -216,78 +210,6 @@ class MarkPointTests(EditorFlowTestBase):
         self.assertEqual(retired.state, KeyInsightItemState.NEEDS_REVIEW)
         self.assertIsNone(retired.inactive_at)
 
-    @ON
-    def test_finished_check_must_be_reopened_first(self):
-        # Arrange
-        self._post(self.editor, "finish")
-
-        # Act
-        response = self._patch_item(self.editor, self.point, {"state": "needs_review"})
-
-        # Assert
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-
-
-class FinishTests(EditorFlowTestBase):
-    @ON
-    def test_all_clear_clears_marks_and_records_who(self):
-        # Arrange
-        marked = self._item("Marked", state=KeyInsightItemState.NEEDS_REVIEW)
-
-        # Act
-        response = self._post(self.editor, "finish")
-
-        # Assert
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        marked.refresh_from_db()
-        self.key_insight.refresh_from_db()
-        self.assertEqual(marked.state, KeyInsightItemState.CLEAR)
-        self.assertEqual(marked.state_changed_by, self.editor)
-        self.assertEqual(self.key_insight.finished_by, self.editor)
-        self.assertIsNotNone(response.data["key_insight"]["finished_at"])
-
-    @ON
-    def test_all_clear_is_refused_while_points_are_in_review(self):
-        # Arrange
-        self._item("In review", state=KeyInsightItemState.IN_REVIEW)
-
-        # Act
-        response = self._post(self.editor, "finish")
-
-        # Assert
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.key_insight.refresh_from_db()
-        self.assertIsNone(self.key_insight.finished_at)
-
-    @ON
-    def test_reopen_undoes_all_clear(self):
-        # Arrange
-        self._post(self.editor, "finish")
-
-        # Act
-        response = self._post(self.editor, "reopen")
-
-        # Assert
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.key_insight.refresh_from_db()
-        self.assertIsNone(self.key_insight.finished_at)
-        self.assertIsNone(self.key_insight.finished_by)
-
-    @ON
-    def test_only_editors_finish(self):
-        # Act
-        response = self._post(self.author, "finish")
-
-        # Assert
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-
-    def test_refused_while_the_setting_is_off(self):
-        # Act
-        response = self._post(self.editor, "finish")
-
-        # Assert
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-
 
 class FactTests(EditorFlowTestBase):
     @ON
@@ -365,12 +287,9 @@ class MergeFactsTests(PlainTestCase):
     return_value="New text.",
 )
 @patch.object(tasks, "run_proposal_review")
-class EditorStartedTests(EditorFlowTestBase):
+class SaveRerunTests(EditorFlowTestBase):
     @ON
-    @patch.object(tasks.recheck_weaknesses_after_update, "delay")
-    def test_save_after_an_editor_started_rechecks_and_flags_the_edit(
-        self, mock_recheck, mock_run, _md
-    ):
+    def test_a_save_re_runs_even_after_an_editor_marked_a_point(self, mock_run, _md):
         # Arrange
         self.point.state = KeyInsightItemState.NEEDS_REVIEW
         self.point.save()
@@ -379,21 +298,7 @@ class EditorStartedTests(EditorFlowTestBase):
         tasks.guarded_run_proposal_review(self.review.id)
 
         # Assert
-        mock_run.assert_not_called()
-        mock_recheck.assert_called_once_with(self.review.id)
-        self.review.refresh_from_db()
-        self.assertIsNotNone(self.review.proposal_edited_at)
-
-    @ON
-    def test_all_clear_counts_as_started(self, mock_run, _md):
-        # Arrange
-        self._post(self.editor, "finish")
-
-        # Act
-        tasks.guarded_run_proposal_review(self.review.id)
-
-        # Assert
-        mock_run.assert_not_called()
+        mock_run.assert_called_once()
 
     @ON
     def test_untouched_points_still_run(self, mock_run, _md):

@@ -70,26 +70,6 @@ class KeyInsightItemView(APIView):
         return Response(ProposalKeyInsightItemSerializer(item, context=context).data)
 
 
-class ProposalReviewFinishView(APIView):
-    """POST /api/ai_peer_review/proposal-review/<review_id>/finish/ ("All clear")."""
-
-    permission_classes = [IsAuthenticated]
-
-    def post(self, request, review_id):
-        EditorFlowService().finish(_review_or_404(review_id), request.user)
-        return Response(_review_payload(review_id, request))
-
-
-class ProposalReviewReopenView(APIView):
-    """POST /api/ai_peer_review/proposal-review/<review_id>/reopen/"""
-
-    permission_classes = [IsAuthenticated]
-
-    def post(self, request, review_id):
-        EditorFlowService().reopen(_review_or_404(review_id), request.user)
-        return Response(_review_payload(review_id, request))
-
-
 class KeyInsightFactView(APIView):
     """
     PATCH /api/ai_peer_review/proposal-review/<review_id>/facts/

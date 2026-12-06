@@ -126,14 +126,6 @@ def apply_award_outcomes(outcomes: AwardOutcomes | None, user) -> None:
             "updated_date",
         ],
     )
-    key_insight = outcomes.items[0].key_insight
-    still_open = key_insight.items.filter(
-        state__in=(KeyInsightItemState.NEEDS_REVIEW, KeyInsightItemState.IN_REVIEW)
-    ).exists()
-    if not still_open:
-        key_insight.finished_by = user
-        key_insight.finished_at = now
-        key_insight.save(update_fields=["finished_by", "finished_at", "updated_date"])
 
 
 def queue_answer_summaries(bounty_id: int) -> None:

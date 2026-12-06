@@ -106,8 +106,8 @@ def open_review_bounty(
 
 def _load(raw_ids, raw_questions, review: ProposalReview | None) -> BountyPoints:
     """
-    The points, locked, checked: one AI review, the setting on, the check not
-    finished, each point active and ``clear`` or ``needs_review``.
+    The points, locked, checked: one AI review, the setting on, each point
+    active and ``clear`` or ``needs_review``.
     """
     ids = _parse_ids(raw_ids)
     questions = _parse_questions(raw_questions, ids)
@@ -130,8 +130,6 @@ def _load(raw_ids, raw_questions, review: ProposalReview | None) -> BountyPoints
     # at once would both see no open bounty and open two.
     ProposalReview.objects.select_for_update().filter(pk=found.id).first()
     require_flow(found)
-    if items[0].key_insight.finished_at is not None:
-        raise _error("The check is finished. Reopen it first.")
     for item in items:
         if not item.is_active or item.state not in _LINKABLE:
             raise _error(f"Point {item.id} cannot go on a bounty ({item.state}).")
