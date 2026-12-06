@@ -309,7 +309,7 @@ class AnswersAndAwardTests(AnswersTestBase):
 
     @ON
     @patch.object(tasks.summarize_awarded_answers, "delay")
-    def test_award_saves_outcomes_and_finishes_the_check(self, _summaries):
+    def test_award_saves_outcomes(self, _summaries):
         # Arrange
         bounty = self._open_bounty()
         comment_id = self._post_review(self.reviewer, self._full_review()).data["id"]
@@ -332,7 +332,6 @@ class AnswersAndAwardTests(AnswersTestBase):
         self.assertEqual(self.one.state, KeyInsightItemState.CONFIRMED)
         self.assertEqual(self.two.state, KeyInsightItemState.NOT_CONFIRMED)
         self.assertEqual(self.one.decided_by, self.foundation)
-        self.assertEqual(self.key_insight.finished_by, self.foundation)
 
     @ON
     def test_award_without_every_outcome_pays_nothing(self):
@@ -511,7 +510,6 @@ class DecidePointsTests(AnswersTestBase):
         self.assertEqual(self.one.state, KeyInsightItemState.CONFIRMED)
         self.assertEqual(self.one.decided_by, self.foundation)
         self.assertEqual(self.two.state, KeyInsightItemState.NEEDS_REVIEW)
-        self.assertIsNone(self.key_insight.finished_at)
 
     @ON
     @patch.object(tasks.summarize_decided_answers, "delay")
@@ -533,7 +531,6 @@ class DecidePointsTests(AnswersTestBase):
         bounty.refresh_from_db()
         self.key_insight.refresh_from_db()
         self.assertEqual(bounty.status, Bounty.OPEN)
-        self.assertIsNotNone(self.key_insight.finished_at)
 
     @ON
     def test_a_point_without_answers_cannot_be_decided(self):

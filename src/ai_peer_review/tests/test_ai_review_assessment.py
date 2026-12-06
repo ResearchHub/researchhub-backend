@@ -2,7 +2,6 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import override_settings
-from rest_framework import status
 
 from ai_peer_review.models import ProposalReview, Status
 from ai_peer_review.serializers import ProposalReviewSerializer
@@ -57,12 +56,6 @@ class AiReviewAssessmentTests(AnswersTestBase):
     def _payload_is_assessed(self):
         return ProposalReviewSerializer(self.review).data["is_assessed"]
 
-    def _finish(self):
-        self.client.force_authenticate(self.editor)
-        return self.client.post(
-            f"/api/ai_peer_review/proposal-review/{self.review.id}/finish/"
-        )
-
     def test_with_the_setting_off_the_ai_review_counts_at_once(self, _cache):
         # Act
         upsert_proposal_review_comment(self.review)
@@ -84,33 +77,6 @@ class AiReviewAssessmentTests(AnswersTestBase):
         self.assertTrue(assessed_review_queryset().filter(id=row.id).exists())
         self.assertTrue(self._payload_is_assessed())
         self.assertEqual(self._author_notices().count(), 1)
-
-    @ON
-    def test_all_clear_and_reopen_keep_it_counted(self, _cache):
-        # Arrange
-        upsert_proposal_review_comment(self.review)
-
-        # Act
-        finished = self._finish()
-        reopened = self.client.post(
-            f"/api/ai_peer_review/proposal-review/{self.review.id}/reopen/"
-        )
-
-        # Assert
-        self.assertEqual(finished.status_code, status.HTTP_200_OK)
-        self.assertEqual(reopened.status_code, status.HTTP_200_OK)
-        self.assertTrue(self._ai_review_row().is_assessed)
-        self.assertEqual(self._author_notices().count(), 1)
-
-    @ON
-    def test_finish_before_the_ai_comment_exists_does_nothing(self, _cache):
-        # Act
-        response = self._finish()
-
-        # Assert
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIsNone(response.data["is_assessed"])
-        self.assertFalse(Review.objects.filter(created_by=self.ai_user).exists())
 
     def test_before_the_ai_review_finishes_it_is_unknown(self, _cache):
         # Arrange

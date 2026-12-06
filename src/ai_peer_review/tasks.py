@@ -14,9 +14,7 @@ from ai_peer_review.services.auto_run_guards import (
     KEY_INSIGHTS,
     REVIEW,
     SKIP_DAILY_LIMIT,
-    SKIP_EDITOR_STARTED,
     SKIP_UNCHANGED,
-    WEAKNESS_RECHECK,
     AutoRunGuardsService,
 )
 from ai_peer_review.services.key_insight_check_summary_service import (
@@ -28,12 +26,10 @@ from ai_peer_review.services.proposal_key_insights_service import (
     ProposalKeyInsightsService,
 )
 from ai_peer_review.services.proposal_review_service import (
-    flag_proposal_edited,
     reset_proposal_review_for_rerun,
     run_proposal_review,
 )
 from ai_peer_review.services.rfp_summary_service import run_rfp_summary
-from ai_peer_review.services.weakness_recheck_service import WeaknessRecheckService
 from purchase.models import GrantApplication
 from researchhub.celery import app
 from researchhub_document.models import ResearchhubPost
@@ -219,10 +215,6 @@ def guarded_run_proposal_review(review_id: int, force: bool = False) -> None:
             )
             if reason == SKIP_UNCHANGED:
                 AutoRunGuardsService.set_recheck_status([review_id], RecheckStatus.DONE)
-            elif reason == SKIP_EDITOR_STARTED:
-                flag_proposal_edited(review)
-                # The list stays; fixed weaknesses are retired (plan 9.5).
-                recheck_weaknesses_after_update.delay(review_id)
             elif reason == SKIP_DAILY_LIMIT:
                 AutoRunGuardsService.set_recheck_status(
                     [review_id], RecheckStatus.SKIPPED_LIMIT
@@ -241,27 +233,6 @@ def guarded_run_proposal_review(review_id: int, force: bool = False) -> None:
         if AutoRunGuardsService.release_run_lock(REVIEW, review_id):
             guarded_run_proposal_review.apply_async(
                 args=[review_id, force], countdown=FOLLOW_UP_DELAY_SECONDS
-            )
-
-
-@app.task
-def recheck_weaknesses_after_update(review_id: int) -> None:
-    """
-    After a proposal update, once an editor has started: one AI call checks
-    which listed weaknesses the update fixes. One run per review at a time; a
-    save during a run asks for one follow-up.
-    """
-    if not AutoRunGuardsService.acquire_run_lock(WEAKNESS_RECHECK, review_id):
-        logger.info("recheck_weaknesses_after_update: follow-up %s", review_id)
-        return
-    try:
-        WeaknessRecheckService().run(review_id)
-    except ProposalReview.DoesNotExist:
-        logger.warning("recheck_weaknesses_after_update: no review %s", review_id)
-    finally:
-        if AutoRunGuardsService.release_run_lock(WEAKNESS_RECHECK, review_id):
-            recheck_weaknesses_after_update.apply_async(
-                args=[review_id], countdown=FOLLOW_UP_DELAY_SECONDS
             )
 
 

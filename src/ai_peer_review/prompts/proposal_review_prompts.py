@@ -25,21 +25,6 @@ def get_key_insight_check_summary_system_prompt() -> str:
     return _load_template("key_insight_check_summary_system.txt")
 
 
-def get_weakness_recheck_system_prompt() -> str:
-    return _load_template("weakness_recheck_system.txt")
-
-
-def build_weakness_recheck_user_prompt(proposal_text: str, weaknesses_text: str) -> str:
-    """User message for the weakness re-check after a proposal update."""
-    text = (proposal_text or "").strip()
-    if len(text) > 120000:
-        text = text[:120000] + _TRUNCATED_FOR_LENGTH_SUFFIX
-    return (
-        f"UPDATED PROPOSAL TEXT:\n{text}\n\n"
-        f"WEAKNESSES:\n{weaknesses_text.strip()[:12000]}\n"
-    )
-
-
 def build_proposal_key_insights_user_prompt(
     proposal_text: str,
     rfp_context: str | None = None,

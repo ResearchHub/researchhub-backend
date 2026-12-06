@@ -37,6 +37,7 @@ SECTION_MAX = 128
 QUESTION_MAX = 1000
 SUMMARY_SENTENCE_MAX = 400
 AI_NOTE_MAX = 400
+FIX_NOTE_MAX = 400
 
 KEEP = "keep"
 UPDATE = "update"
@@ -67,6 +68,8 @@ class RunOutput:
     updates: dict[int, PointText] = field(default_factory=dict)
     retires: dict[int, str] = field(default_factory=dict)
     notes: dict[int, str] = field(default_factory=dict)
+    # Why a retired locked point looks fixed, with a quote, for the editor.
+    fix_notes: dict[int, str] = field(default_factory=dict)
     new_strengths: list[PointText] = field(default_factory=list)
     new_weaknesses: list[PointText] = field(default_factory=list)
 
@@ -199,6 +202,9 @@ def parse_run_output(data: dict[str, Any], headings: Sequence[str]) -> RunOutput
                 if reason in KeyInsightInactiveReason.values
                 else KeyInsightInactiveReason.OUTDATED
             )
+            fix_note = _text(row, "fix_note", FIX_NOTE_MAX)
+            if fix_note:
+                out.fix_notes[item_id] = fix_note
 
     new_keys = (
         ("new_strengths", out.new_strengths),
@@ -309,6 +315,7 @@ def apply_run_output(
                 changed.append(item)
             elif item.fix_suggested_at is None:
                 item.fix_suggested_at = now
+                item.fix_note = output.fix_notes.get(item.id, "")
                 changed.append(item)
             continue
         text = output.updates.get(item.id)
@@ -330,6 +337,7 @@ def apply_run_output(
                 "inactive_reason",
                 "inactive_at",
                 "fix_suggested_at",
+                "fix_note",
                 "ai_note",
                 "updated_date",
             ],

@@ -57,7 +57,6 @@ class KeyInsightPayloadTests(TestCase):
             summary_first="First sentence.",
             summary_second="Second sentence.",
             facts=[{"label": "Runs", "value": "12 months"}],
-            finished_by=self.editor,
             recheck_status=RecheckStatus.DONE,
         )
         self.clear = self._item("Clear point")
@@ -159,7 +158,6 @@ class KeyInsightPayloadTests(TestCase):
                 }
             ],
         )
-        self.assertNotIn("finished_by_id", payload["key_insight"])
 
     def test_signed_in_stranger_gets_the_public_view(self):
         # Act
@@ -195,7 +193,6 @@ class KeyInsightPayloadTests(TestCase):
         check = self._item_by_label(payload, "In review point")["checks"][0]
         self.assertEqual(check["note"], "The full answer.")
         self.assertEqual(check["user_id"], self.reviewer.id)
-        self.assertEqual(payload["key_insight"]["finished_by_id"], self.editor.id)
 
     def test_author_sees_inactive_but_not_removed_or_marks(self):
         # Act
@@ -275,4 +272,3 @@ class KeyInsightPayloadTests(TestCase):
         # Assert
         self.assertEqual(payload["category_scores"]["overall_impact"], 4)
         self.assertIsNone(processing["category_scores"])
-        self.assertIsNone(payload["proposal_edited_since"])
