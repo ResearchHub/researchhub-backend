@@ -18,6 +18,7 @@ from ai_peer_review.services.key_insight_answers import sync_review_answers
 from ai_peer_review.services.review_bounty_points import (
     IDS_FIELD,
     QUESTIONS_FIELD,
+    add_points_to_bounty_text,
     link_new_bounty_points,
     prepare_new_bounty_points,
 )
@@ -422,6 +423,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
             points = prepare_new_bounty_points(
                 point_ids, point_questions, data.get("bounty_type")
             )
+            add_points_to_bounty_text(data, points)
 
             amount, fee_amount, rh_fee, dao_fee, current_bounty_fee = response
 

@@ -1,17 +1,18 @@
 """
 Key insight points on a review bounty, behind the editor flow setting.
 
-- The Foundation or a moderator opens a review bounty with points, or adds
-  points to the open one. The points go ``in_review`` and link to it.
+- The Foundation or a moderator opens a review bounty with points picked
+  from the key insights. The points go ``in_review`` and link to it, and the
+  bounty's text lists them with their questions. Points are fixed once the
+  bounty exists.
 - One open review bounty per proposal.
 - When the bounty expires or is cancelled, its points go back to
   ``needs_review`` and can go on the next bounty.
 """
 
+import json
 from dataclasses import dataclass, field
 
-from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -25,6 +26,10 @@ from ai_peer_review.services.editor_flow import (
     require_flow,
 )
 from reputation.models import Bounty
+from researchhub_comment.constants.rh_comment_content_types import (
+    QUILL_EDITOR,
+    TIPTAP,
+)
 
 IDS_FIELD = "key_insight_item_ids"
 QUESTIONS_FIELD = "key_insight_questions"
@@ -83,25 +88,18 @@ def _parse_questions(raw, ids: list[int]) -> dict[int, str | None]:
     return out
 
 
-def open_review_bounty(
-    unified_document_id: int, *, taking_reviews: bool = False
-) -> Bounty | None:
-    """
-    The proposal's open review bounty. With ``taking_reviews``, only while its
-    deadline is ahead: the expiry job moves a bounty to assessment some time
-    after the deadline, and a point added in between would get no reviews.
-    """
-    bounties = Bounty.objects.filter(
-        unified_document_id=unified_document_id,
-        bounty_type=Bounty.Type.REVIEW,
-        parent__isnull=True,
-        status=Bounty.OPEN,
-    )
-    if taking_reviews:
-        bounties = bounties.filter(
-            Q(expiration_date__isnull=True) | Q(expiration_date__gt=timezone.now())
+def open_review_bounty(unified_document_id: int) -> Bounty | None:
+    """The proposal's open review bounty."""
+    return (
+        Bounty.objects.filter(
+            unified_document_id=unified_document_id,
+            bounty_type=Bounty.Type.REVIEW,
+            parent__isnull=True,
+            status=Bounty.OPEN,
         )
-    return bounties.order_by("id").first()
+        .order_by("id")
+        .first()
+    )
 
 
 def _load(raw_ids, raw_questions, review: ProposalReview | None) -> BountyPoints:
@@ -159,6 +157,81 @@ def _link(points: BountyPoints, bounty: Bounty, user) -> None:
     )
 
 
+POINTS_INTRO = "Reviewers are asked to check these points:"
+
+
+def _point_lines(points: BountyPoints) -> list[tuple[str, str]]:
+    """Each point's title and the question reviewers are asked, in order."""
+    lines = []
+    for item in points.items:
+        question = points.questions.get(item.id, item.reviewer_question) or ""
+        lines.append((item.label or item.description, question.strip()))
+    return lines
+
+
+def add_points_to_bounty_text(data: dict, points: BountyPoints | None) -> None:
+    """
+    Append the points and their questions to the bounty's text in ``data``
+    (the request body that creates its comment), so every bounty card and
+    list shows what reviewers are asked to check.
+    """
+    if points is None:
+        return
+    content = data.get("comment_content_json")
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except ValueError:
+            return
+    lines = _point_lines(points)
+    content_type = data.get("comment_content_type")
+    if content_type == TIPTAP:
+        content = content if isinstance(content, dict) else {"type": "doc"}
+        nodes = list(content.get("content") or [])
+        nodes.append(_tiptap_paragraph([_tiptap_text(POINTS_INTRO)]))
+        nodes.append(
+            {
+                "type": "bulletList",
+                "content": [
+                    {
+                        "type": "listItem",
+                        "content": [
+                            _tiptap_paragraph(
+                                [_tiptap_text(title, bold=True)]
+                                + ([_tiptap_text(f": {question}")] if question else [])
+                            )
+                        ],
+                    }
+                    for title, question in lines
+                ],
+            }
+        )
+        data["comment_content_json"] = {**content, "type": "doc", "content": nodes}
+    elif content_type == QUILL_EDITOR:
+        content = content if isinstance(content, dict) else {}
+        ops = list(content.get("ops") or [])
+        if ops and not str(ops[-1].get("insert", "")).endswith("\n"):
+            ops.append({"insert": "\n"})
+        ops.append({"insert": f"{POINTS_INTRO}\n"})
+        for title, question in lines:
+            ops.append({"insert": title, "attributes": {"bold": True}})
+            if question:
+                ops.append({"insert": f": {question}"})
+            ops.append({"insert": "\n", "attributes": {"list": "bullet"}})
+        data["comment_content_json"] = {**content, "ops": ops}
+
+
+def _tiptap_text(text: str, bold: bool = False) -> dict:
+    node = {"type": "text", "text": text}
+    if bold:
+        node["marks"] = [{"type": "bold"}]
+    return node
+
+
+def _tiptap_paragraph(children: list[dict]) -> dict:
+    return {"type": "paragraph", "content": children}
+
+
 def prepare_new_bounty_points(
     raw_ids, raw_questions, bounty_type
 ) -> BountyPoints | None:
@@ -173,7 +246,7 @@ def prepare_new_bounty_points(
         raise _error("Points go only on a review bounty.")
     points = _load(raw_ids, raw_questions, review=None)
     if open_review_bounty(points.review.unified_document_id) is not None:
-        raise _error("A review bounty is open. Add the points to it instead.")
+        raise _error("A review bounty is already open on this proposal.")
     return points
 
 
@@ -187,18 +260,6 @@ def link_new_bounty_points(points: BountyPoints | None, bounty: Bounty, user) ->
     ):
         raise _error("The points are not on this bounty's proposal.")
     _link(points, bounty, user)
-
-
-def add_points_to_open_bounty(
-    review: ProposalReview, user, raw_ids, raw_questions
-) -> Bounty:
-    with transaction.atomic():
-        points = _load(raw_ids, raw_questions, review=review)
-        bounty = open_review_bounty(review.unified_document_id, taking_reviews=True)
-        if bounty is None:
-            raise _error("No review bounty is taking reviews on this proposal.")
-        _link(points, bounty, user)
-    return bounty
 
 
 def return_points_of_closed_bounty(bounty: Bounty) -> int:

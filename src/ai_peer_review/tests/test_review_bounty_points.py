@@ -1,9 +1,7 @@
 import time
-from datetime import timedelta
 from decimal import Decimal
 
 from django.test import override_settings
-from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -176,53 +174,65 @@ class ReviewBountyPointsTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(Bounty.objects.count(), 1)
 
+    def test_points_cannot_be_added_to_an_open_bounty(self):
+        # Act
+        response = self._add_points(
+            self.foundation, {"key_insight_item_ids": [self.clear.id]}
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
     @ON
-    def test_points_are_added_to_the_open_review_bounty(self):
+    def test_tiptap_bounty_text_lists_the_points_and_questions(self):
+        # Act
+        response = self._open_bounty(
+            comment_content_type="TIPTAP",
+            comment_content_json={"type": "doc", "content": []},
+            key_insight_item_ids=[self.marked.id, self.clear.id],
+            key_insight_questions={str(self.clear.id): "Is n justified?"},
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        nodes = RhCommentModel.objects.get().comment_content_json["content"]
+        self.assertEqual(
+            nodes[0]["content"][0]["text"], "Reviewers are asked to check these points:"
+        )
+        items = [i["content"][0]["content"] for i in nodes[1]["content"]]
+        self.assertEqual(nodes[1]["type"], "bulletList")
+        self.assertEqual([i[0]["text"] for i in items], ["Marked", "Clear"])
+        self.assertEqual(items[1][1]["text"], ": Is n justified?")
+
+    @ON
+    def test_quill_bounty_text_keeps_its_words_and_lists_the_points(self):
         # Arrange
-        self._open_bounty(key_insight_item_ids=[self.marked.id])
+        self.marked.reviewer_question = "Is the test named?"
+        self.marked.save()
 
         # Act
-        response = self._add_points(
-            self.foundation, {"key_insight_item_ids": [self.clear.id]}
+        response = self._open_bounty(
+            comment_content_type="QUILL_EDITOR",
+            key_insight_item_ids=[self.marked.id],
         )
 
         # Assert
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.clear.refresh_from_db()
-        self.assertEqual(self.clear.state, KeyInsightItemState.IN_REVIEW)
-        self.assertEqual(self.clear.bounty, self._bounty())
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        ops = RhCommentModel.objects.get().comment_content_json["ops"]
+        text = "".join(op["insert"] for op in ops)
+        self.assertTrue(text.startswith("Please check."))
+        self.assertIn("Marked: Is the test named?", text)
+        self.assertEqual(ops[-1], {"insert": "\n", "attributes": {"list": "bullet"}})
 
-    @ON
-    def test_points_cannot_be_added_after_the_bounty_deadline(self):
-        # Arrange: the deadline passed, the expiry job has not run yet
-        self._open_bounty(key_insight_item_ids=[self.marked.id])
-        Bounty.objects.filter(pk=self._bounty().pk).update(
-            expiration_date=timezone.now() - timedelta(minutes=1)
-        )
-
+    def test_bounty_without_points_keeps_its_text(self):
         # Act
-        response = self._add_points(
-            self.foundation, {"key_insight_item_ids": [self.clear.id]}
-        )
+        self._open_bounty(comment_content_type="QUILL_EDITOR")
 
         # Assert
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.clear.refresh_from_db()
-        self.assertEqual(self.clear.state, KeyInsightItemState.CLEAR)
-
-    @ON
-    def test_adding_points_needs_an_open_bounty_and_the_right_role(self):
-        # Act
-        no_bounty = self._add_points(
-            self.foundation, {"key_insight_item_ids": [self.clear.id]}
+        self.assertEqual(
+            RhCommentModel.objects.get().comment_content_json,
+            {"ops": [{"insert": "Please check."}]},
         )
-        stranger = self._add_points(
-            self.stranger, {"key_insight_item_ids": [self.clear.id]}
-        )
-
-        # Assert
-        self.assertEqual(no_bounty.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(stranger.status_code, status.HTTP_403_FORBIDDEN)
 
     @ON
     def test_cancelled_bounty_gives_its_points_back(self):

@@ -24,9 +24,10 @@ from ai_peer_review.services.report_access import (
     key_insight_view,
 )
 
+# Editors remove a point or restore it. Points for people to check are picked
+# when the review bounty is opened, not marked beforehand.
 EDITOR_STATES = (
     KeyInsightItemState.CLEAR,
-    KeyInsightItemState.NEEDS_REVIEW,
     KeyInsightItemState.REMOVED,
 )
 # A bounty or the award decides these; an editor cannot change them here.
@@ -117,9 +118,9 @@ def _clean_question(value) -> str | None:
 class EditorFlowService:
     def update_item(self, item_id: int, user, data: dict) -> ProposalKeyInsightItem:
         """
-        An editor's change to one point: ``state`` (clear, needs_review,
-        removed) and/or ``reviewer_question``. Setting ``clear`` or
-        ``needs_review`` on a removed or retired point restores it.
+        An editor's change to one point: ``state`` (clear or removed) and/or
+        ``reviewer_question``. Setting ``clear`` on a removed or retired point
+        restores it.
         ``fix`` (accept or dismiss) answers the AI's suggestion that an update
         fixes the point, on its own in the body.
         """

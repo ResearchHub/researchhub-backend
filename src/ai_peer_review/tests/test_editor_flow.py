@@ -130,21 +130,19 @@ class MarkPointTests(EditorFlowTestBase):
         self.assertEqual(self.point.state, KeyInsightItemState.CLEAR)
 
     @ON
-    def test_editor_marks_a_point_and_sets_its_question(self):
+    def test_editor_sets_a_question_but_cannot_mark_a_point(self):
         # Act
-        response = self._patch_item(
-            self.editor,
-            self.point,
-            {"state": "needs_review", "reviewer_question": " Is n justified? "},
+        question = self._patch_item(
+            self.editor, self.point, {"reviewer_question": " Is n justified? "}
         )
+        mark = self._patch_item(self.editor, self.point, {"state": "needs_review"})
 
         # Assert
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(question.status_code, status.HTTP_200_OK)
+        self.assertEqual(mark.status_code, status.HTTP_400_BAD_REQUEST)
         self.point.refresh_from_db()
-        self.assertEqual(self.point.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertEqual(self.point.state, KeyInsightItemState.CLEAR)
         self.assertEqual(self.point.reviewer_question, "Is n justified?")
-        self.assertEqual(self.point.state_changed_by, self.editor)
-        self.assertIsNotNone(self.point.state_changed_at)
 
     @ON
     def test_authors_and_others_cannot_mark(self):
@@ -200,14 +198,14 @@ class MarkPointTests(EditorFlowTestBase):
 
         # Act
         self._patch_item(self.editor, removed, {"state": "clear"})
-        self._patch_item(self.editor, retired, {"state": "needs_review"})
+        self._patch_item(self.editor, retired, {"state": "clear"})
 
         # Assert
         removed.refresh_from_db()
         retired.refresh_from_db()
         self.assertTrue(removed.is_active)
         self.assertTrue(retired.is_active)
-        self.assertEqual(retired.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertEqual(retired.state, KeyInsightItemState.CLEAR)
         self.assertIsNone(retired.inactive_at)
 
 
