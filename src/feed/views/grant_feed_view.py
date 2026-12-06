@@ -35,14 +35,14 @@ from feed.grant_feed_cache import (
 from feed.services.proposal_ranking_service import assessed_review_queryset
 from feed.views.feed_view_mixin import FeedViewMixin
 from feed.views.grant_cache_mixin import GrantCacheMixin
-from purchase.related_models.funding_pool_model import (
-    FundingPool,
-    get_contributors_summaries,
-)
+from purchase.related_models.funding_pool_model import FundingPool
 from purchase.related_models.fundraise_model import Fundraise
 from purchase.related_models.grant_model import Grant
 from purchase.serializers.funding_pool_serializer import (
     FUNDING_POOL_CONTRIBUTOR_FIELDS,
+)
+from purchase.services.funding_pool_contributors_service import (
+    FundingPoolContributorsService,
 )
 from researchhub_document.related_models.constants.document_type import GRANT
 from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
@@ -80,8 +80,10 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
             for grant in post.unified_document.grants.all()
             if (pool := getattr(grant, "funding_pool", None)) is not None
         ]
-        context[POOL_CONTRIBUTORS_CONTEXT_KEY] = get_contributors_summaries(
-            pool_ids, limit=self.POOL_CONTRIBUTORS_SHOWN
+        context[POOL_CONTRIBUTORS_CONTEXT_KEY] = (
+            FundingPoolContributorsService().get_summaries(
+                pool_ids, limit=self.POOL_CONTRIBUTORS_SHOWN
+            )
         )
         context["pch_dfps_get_contributors"] = FUNDING_POOL_CONTRIBUTOR_FIELDS
         return context

@@ -460,11 +460,14 @@ class GrantFeedViewTests(APITestCase):
         )
 
     def _pool_in(self, results, grant):
-        for result in results:
-            entry_grant = result["content_object"]["grant"]
-            if entry_grant and entry_grant["id"] == grant.id:
-                return entry_grant["funding_pool"]
-        self.fail(f"grant {grant.id} is not in the feed")
+        pools = [
+            entry_grant["funding_pool"]
+            for result in results
+            if (entry_grant := result["content_object"]["grant"])
+            and entry_grant["id"] == grant.id
+        ]
+        self.assertEqual(len(pools), 1, f"grant {grant.id} is not in the feed once")
+        return pools[0]
 
     def test_pools_ship_their_top_contributors(self):
         # Arrange

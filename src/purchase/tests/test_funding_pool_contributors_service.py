@@ -8,20 +8,23 @@ from django.test.utils import CaptureQueriesContext
 from purchase.models import FundingPool, Grant, Purchase
 from purchase.related_models.constants.currency import USD
 from purchase.related_models.constants.rsc_exchange_currency import COIN_GECKO
-from purchase.related_models.funding_pool_model import get_contributors_summaries
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.related_models.usd_fundraise_contribution_model import (
     UsdFundraiseContribution,
+)
+from purchase.services.funding_pool_contributors_service import (
+    FundingPoolContributorsService,
 )
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import GRANT
 from user.tests.helpers import create_random_authenticated_user
 
 
-class FundingPoolContributorsSummaryTests(TestCase):
-    """FundingPool.get_contributors_summary ranks paid pool contributions by user."""
+class FundingPoolContributorsServiceTests(TestCase):
+    """FundingPoolContributorsService ranks paid pool contributions by user."""
 
     def setUp(self):
+        self.service = FundingPoolContributorsService()
         self.creator = create_random_authenticated_user("pool_model_creator")
         self.pool_ct = ContentType.objects.get_for_model(FundingPool)
         self.pool = self._create_pool()
@@ -75,7 +78,7 @@ class FundingPoolContributorsSummaryTests(TestCase):
         self._contribute(big, 70)
 
         # Act
-        summary = self.pool.get_contributors_summary()
+        summary = self.service.get_summary(self.pool.id)
 
         # Assert
         self.assertEqual(summary["total"], 2)
@@ -93,7 +96,7 @@ class FundingPoolContributorsSummaryTests(TestCase):
         self._contribute(funders[0], 5, pool=other_pool)
 
         # Act
-        summaries = get_contributors_summaries(
+        summaries = self.service.get_summaries(
             [self.pool.id, other_pool.id, empty_pool.id], limit=3
         )
 
@@ -116,13 +119,33 @@ class FundingPoolContributorsSummaryTests(TestCase):
         self._give_daf(daf_funder, amount_cents=6000)
 
         # Act
-        summary = get_contributors_summaries([self.pool.id])[self.pool.id]
+        summary = self.service.get_summary(self.pool.id)
 
         # Assert
         self.assertEqual(summary["total"], 2)
         self.assertEqual([c["user"] for c in summary["top"]], [daf_funder, rsc_funder])
         self.assertEqual(summary["top"][0]["total_daf_usd_cents"], 6000)
         self.assertEqual(summary["top"][0]["total_rsc"], Decimal(0))
+
+    def test_summaries_leave_out_people_who_deleted_their_account(self):
+        # Arrange: the two largest funders, one of them also a DAF donor,
+        # deleted their account.
+        self._set_rate(0.5)
+        funders = [
+            create_random_authenticated_user(f"pool_deleted_{i}") for i in range(4)
+        ]
+        for funder, amount in zip(funders, (40, 30, 20, 10)):
+            self._contribute(funder, amount)
+        self._give_daf(funders[1], amount_cents=5000)
+        funders[0].delete()
+        funders[1].delete()
+
+        # Act
+        summary = self.service.get_summaries([self.pool.id], limit=3)[self.pool.id]
+
+        # Assert
+        self.assertEqual(summary["total"], 2)
+        self.assertEqual([c["user"] for c in summary["top"]], [funders[2], funders[3]])
 
     def test_summaries_take_the_same_queries_for_any_number_of_pools(self):
         # Arrange
@@ -137,7 +160,7 @@ class FundingPoolContributorsSummaryTests(TestCase):
 
         def count_queries(pool_ids):
             with CaptureQueriesContext(connection) as ctx:
-                get_contributors_summaries(pool_ids, limit=3)
+                self.service.get_summaries(pool_ids, limit=3)
             return len(ctx.captured_queries)
 
         count_queries([self.pool.id])  # warm the rate and content type caches

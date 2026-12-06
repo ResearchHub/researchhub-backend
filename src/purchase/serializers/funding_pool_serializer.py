@@ -7,8 +7,11 @@ from purchase.related_models.constants import (
     MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS,
 )
 from purchase.related_models.constants.currency import RSC, USD
-from purchase.related_models.funding_pool_model import FundingPoolContributorsSummary
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
+from purchase.services.funding_pool_contributors_service import (
+    FundingPoolContributorsService,
+    FundingPoolContributorsSummary,
+)
 from researchhub.serializers import DynamicModelFieldSerializer
 from user.serializers import DynamicUserSerializer
 
@@ -200,7 +203,7 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         Every contributor with their RSC/USD totals, largest first, plus the count.
         """
         return serialize_funding_pool_contributors(
-            pool.get_contributors_summary(), self.context
+            FundingPoolContributorsService().get_summary(pool.id), self.context
         )
 
 
