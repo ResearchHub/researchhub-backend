@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from django.contrib.contenttypes.models import ContentType
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -31,6 +32,7 @@ from purchase.models import Grant, GrantApplication, Purchase
 from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
 from reputation.models import Bounty, BountyFee
+from reputation.serializers import DynamicBountySerializer
 from researchhub_comment.models import RhCommentModel
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import (
@@ -38,7 +40,11 @@ from researchhub_document.related_models.constants.document_type import (
     PREREGISTRATION,
 )
 from user.related_models.user_model import FOUNDATION_EMAIL
-from user.tests.helpers import create_random_authenticated_user, create_user
+from user.tests.helpers import (
+    create_hub_editor,
+    create_random_authenticated_user,
+    create_user,
+)
 
 ON = override_settings(AI_REVIEW_EDITOR_FLOW="on")
 
@@ -379,6 +385,176 @@ class AnswersAndAwardTests(AnswersTestBase):
         self.one.refresh_from_db()
         self.assertEqual(self.one.state, KeyInsightItemState.NEEDS_REVIEW)
         self.assertIsNone(self.one.bounty)
+
+
+class ResolvedInReviewTests(AnswersTestBase):
+    """An editor accepts the AI's fix on a point while it is in review."""
+
+    def setUp(self):
+        super().setUp()
+        self.editor, _hub = create_hub_editor("raa_editor", "raa_hub")
+
+    def _resolve(self, item):
+        item.refresh_from_db()
+        item.fix_suggested_at = timezone.now()
+        item.fix_note = "The update names the test."
+        item.save()
+        self.client.force_authenticate(self.editor)
+        response = self.client.patch(
+            f"/api/ai_peer_review/key-insight-items/{item.id}/",
+            {"fix": "accept"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    @ON
+    @patch.object(tasks.summarize_awarded_answers, "delay")
+    def test_award_needs_no_outcome_for_the_resolved_point(self, _summaries):
+        # Arrange
+        bounty = self._open_bounty()
+        comment_id = self._post_review(self.reviewer, self._full_review()).data["id"]
+        self._resolve(self.one)
+
+        # Act
+        response = self._award(
+            bounty, comment_id, [{"item_id": self.two.id, "outcome": "confirmed"}]
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.one.refresh_from_db()
+        self.two.refresh_from_db()
+        self.assertEqual(self.one.state, KeyInsightItemState.CLEAR)
+        self.assertEqual(self.one.inactive_reason, "resolved")
+        self.assertEqual(self.two.state, KeyInsightItemState.CONFIRMED)
+
+    @ON
+    def test_award_naming_the_resolved_point_pays_nothing(self):
+        # Arrange: the award modal was opened before the fix was accepted
+        bounty = self._open_bounty()
+        comment_id = self._post_review(self.reviewer, self._full_review()).data["id"]
+        holding = bounty.escrow.amount_holding
+        self._resolve(self.one)
+
+        # Act
+        response = self._award(
+            bounty,
+            comment_id,
+            [
+                {"item_id": self.one.id, "outcome": "confirmed"},
+                {"item_id": self.two.id, "outcome": "confirmed"},
+            ],
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        bounty.escrow.refresh_from_db()
+        self.assertEqual(bounty.escrow.amount_holding, holding)
+        self.two.refresh_from_db()
+        self.assertEqual(self.two.state, KeyInsightItemState.IN_REVIEW)
+
+    @ON
+    def test_bounty_whose_points_were_all_resolved_awards_as_before(self):
+        # Arrange
+        bounty = self._open_bounty()
+        comment_id = self._post_review(
+            self.reviewer,
+            doc([{"type": "paragraph", "content": [{"type": "text", "text": "Ok"}]}]),
+        ).data["id"]
+        self._resolve(self.one)
+        self._resolve(self.two)
+
+        # Act
+        response = self._award(bounty, comment_id)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        bounty.refresh_from_db()
+        self.assertEqual(bounty.status, Bounty.CLOSED)
+        self.one.refresh_from_db()
+        self.assertEqual(self.one.state, KeyInsightItemState.CLEAR)
+        self.assertEqual(self.one.bounty_id, bounty.id)
+
+    @ON
+    def test_a_review_with_a_block_for_the_resolved_point_is_saved(self):
+        # Arrange
+        self._open_bounty()
+        self._resolve(self.one)
+
+        # Act
+        response = self._post_review(self.reviewer, self._full_review())
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            list(KeyInsightCheck.objects.values_list("item_id", flat=True)),
+            [self.two.id],
+        )
+
+    @ON
+    def test_a_review_needs_no_answer_for_the_resolved_point(self):
+        # Arrange
+        self._open_bounty()
+        self._resolve(self.one)
+
+        # Act
+        response = self._post_review(
+            self.reviewer, doc(block(self.two.id, "agree", "Justified."))
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    @ON
+    def test_the_bounty_lists_the_resolved_point(self):
+        # Arrange
+        bounty = self._open_bounty()
+        self._resolve(self.one)
+
+        # Act
+        data = DynamicBountySerializer(
+            bounty, _include_fields=["id", "resolved_key_insight_points"]
+        ).data
+
+        # Assert
+        self.assertEqual(
+            data["resolved_key_insight_points"], [{"id": self.one.id, "label": "One"}]
+        )
+
+    @ON
+    def test_the_resolved_point_cannot_be_decided_or_go_on_a_new_bounty(self):
+        # Arrange
+        bounty = self._open_bounty()
+        self._post_review(self.reviewer, self._full_review())
+        self._resolve(self.one)
+        bounty.status = Bounty.EXPIRED
+        bounty.save()
+
+        # Act
+        self.client.force_authenticate(self.foundation)
+        decide = self.client.post(
+            f"/api/ai_peer_review/proposal-review/{self.review.id}/decide/",
+            {
+                "key_insight_outcomes": [
+                    {"item_id": self.one.id, "outcome": "confirmed"}
+                ]
+            },
+            format="json",
+        )
+        reopen = self.client.post(
+            self._comments_url("create_comment_with_bounty"),
+            {
+                "comment_content_json": {"ops": [{"insert": "Again."}]},
+                "amount": 100,
+                "bounty_type": Bounty.Type.REVIEW,
+                "key_insight_item_ids": [self.one.id],
+            },
+            format="json",
+        )
+
+        # Assert
+        self.assertEqual(decide.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(reopen.status_code, status.HTTP_400_BAD_REQUEST)
 
 
 @patch("ai_peer_review.services.key_insight_check_summary_service.BedrockLLMService")

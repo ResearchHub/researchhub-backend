@@ -156,7 +156,9 @@ class EditorFlowService:
                     item.inactive_reason = ""
                     item.inactive_at = None
                     item.fix_note = ""
-                    fields += ["inactive_reason", "inactive_at", "fix_note"]
+                    # A point resolved while in review kept its bounty link.
+                    item.bounty = None
+                    fields += ["inactive_reason", "inactive_at", "fix_note", "bounty"]
                 if state != item.state:
                     item.state = state
                     item.state_changed_by = user
@@ -173,8 +175,10 @@ class EditorFlowService:
         The editor's answer to the AI's suggestion that an update fixes the
         point (``fix_note``). The AI never retires a point here by itself.
 
-        - ``accept``: the point is resolved and becomes inactive. Not while
-          it is in review: award or close the bounty first.
+        - ``accept``: the point is resolved and becomes inactive. A point in
+          review also leaves its bounty: it goes back to ``clear``, so the
+          award and the reviews no longer ask for it. It keeps the bounty
+          link, so the bounty card can say the point was resolved.
         - ``dismiss``: the point stays as it is.
         """
         action = data.get("fix")
@@ -193,10 +197,6 @@ class EditorFlowService:
             require_flow(item.key_insight.proposal_review)
             if item.fix_suggested_at is None or not item.is_active:
                 raise ValidationError({"fix": "No AI fix to answer on this point."})
-            if action == FIX_ACCEPT and item.state == KeyInsightItemState.IN_REVIEW:
-                raise ValidationError(
-                    {"fix": "The point is in review. Award or close the bounty first."}
-                )
             now = timezone.now()
             fields = ["fix_suggested_at", "updated_date"]
             item.fix_suggested_at = None
@@ -211,6 +211,9 @@ class EditorFlowService:
                     "state_changed_by",
                     "state_changed_at",
                 ]
+                if item.state == KeyInsightItemState.IN_REVIEW:
+                    item.state = KeyInsightItemState.CLEAR
+                    fields.append("state")
             else:
                 item.fix_note = ""
                 fields.append("fix_note")

@@ -275,6 +275,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                     "parent",
                     "expiration_date",
                     "solutions",
+                    "resolved_key_insight_points",
                 ]
             },
             "rep_dbs_get_solutions": {

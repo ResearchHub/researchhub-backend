@@ -8,6 +8,8 @@ Key insight points on a review bounty, behind the editor flow setting.
 - One open review bounty per proposal.
 - When the bounty expires or is cancelled, its points go back to
   ``needs_review`` and can go on the next bounty.
+- An editor who accepts the AI's fix on a point in review takes it off the
+  bounty; the bounty lists it as resolved.
 """
 
 import json
@@ -17,12 +19,15 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from ai_peer_review.models import (
+    KeyInsightInactiveReason,
     KeyInsightItemState,
     ProposalKeyInsightItem,
     ProposalReview,
 )
 from ai_peer_review.services.editor_flow import (
     QUESTION_MAX,
+    editor_flow_enabled,
+    editor_flow_off,
     require_flow,
 )
 from reputation.models import Bounty
@@ -278,3 +283,25 @@ def return_points_of_closed_bounty(bounty: Bounty) -> int:
         state_changed_at=now,
         updated_date=now,
     )
+
+
+def resolved_points_of_bounty(bounty: Bounty) -> list[dict]:
+    """
+    Points listed in a review bounty's text that the author's update resolved
+    while the bounty was open: an editor accepted the AI's fix, which took
+    them off the bounty. No query while the setting is off everywhere.
+    """
+    if bounty.bounty_type != Bounty.Type.REVIEW or editor_flow_off():
+        return []
+    items = list(
+        ProposalKeyInsightItem.objects.filter(
+            bounty_id=bounty.id,
+            inactive_reason=KeyInsightInactiveReason.RESOLVED,
+            state=KeyInsightItemState.CLEAR,
+        )
+        .select_related("key_insight__proposal_review")
+        .order_by("id")
+    )
+    if not items or not editor_flow_enabled(items[0].key_insight.proposal_review):
+        return []
+    return [{"id": item.id, "label": item.label or item.description} for item in items]

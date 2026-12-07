@@ -59,10 +59,19 @@ class DynamicBountySerializer(DynamicModelFieldSerializer):
     journal = serializers.SerializerMethodField()
     user_vote = serializers.SerializerMethodField()
     metrics = serializers.SerializerMethodField()
+    resolved_key_insight_points = serializers.SerializerMethodField()
 
     class Meta:
         model = Bounty
         fields = "__all__"
+
+    def get_resolved_key_insight_points(self, bounty):
+        """Points listed on a review bounty that the author's update resolved."""
+        from ai_peer_review.services.review_bounty_points import (
+            resolved_points_of_bounty,
+        )
+
+        return resolved_points_of_bounty(bounty)
 
     def get_created_by(self, bounty):
         context = self.context
