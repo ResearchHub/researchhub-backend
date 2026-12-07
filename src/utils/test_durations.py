@@ -2,12 +2,13 @@
 
     python3 src/utils/test_durations.py summary DURATIONS
     python3 src/utils/test_durations.py comment DURATIONS [--baseline FILE]
-        [--baseline-ref SHA]
+        [--baseline-ref SHA] [--existing]
 
 DURATIONS is the JSON file `utils.test_runner` writes when TEST_DURATIONS_FILE
 is set: {"total": seconds, "ceiling": seconds, "tests": {test id: seconds}}.
-`summary` is the job summary; `comment` is the pull request comment, compared
-with the BASELINE file from `main` when there is one.
+`summary` is the job summary. `comment` is the pull request comment, compared
+with the BASELINE file from `main` when there is one; it prints nothing when
+there is nothing worth a comment (see `render_comment`).
 
 Standard library only, so CI can run it with the system Python.
 """
@@ -19,7 +20,8 @@ import sys
 # First line of the pull request comment; CI finds the comment to update by it.
 COMMENT_MARKER = "<!-- test-durations -->"
 SLOWEST_LIMIT = 25
-NEW_TESTS_LIMIT = 50
+# A new test is listed in the comment only when it takes longer than this.
+NEW_TEST_SECONDS = 1.0
 # A test counts as slower than the baseline only past both of these.
 SLOWER_BY_SECONDS = 1.0
 SLOWER_BY_FACTOR = 2.0
@@ -67,12 +69,23 @@ def slowest_table(report, limit=SLOWEST_LIMIT):
 
 
 def over_ceiling(report):
-    """Lines naming how many tests are over the ceiling; none when none are."""
+    """Tests over the report's ceiling, slowest first; none when it is off."""
     ceiling = report.get("ceiling") or 0
-    count = sum(time > ceiling for time in report["tests"].values()) if ceiling else 0
+    if not ceiling:
+        return []
+    over = {t: time for t, time in report["tests"].items() if time > ceiling}
+    return slowest(over, len(over))
+
+
+def ceiling_line(report):
+    """Lines saying how many tests are over the ceiling; none when none are."""
+    count = len(over_ceiling(report))
     if not count:
         return []
-    return [f"**{count} test(s) over the {ceiling:g} s ceiling fail this run.**", ""]
+    return [
+        f"**{count} test(s) over the {report['ceiling']:g} s ceiling fail this run.**",
+        "",
+    ]
 
 
 def render_summary(report, limit=SLOWEST_LIMIT):
@@ -86,7 +99,7 @@ def render_summary(report, limit=SLOWEST_LIMIT):
         f"{len(tests):,} tests, {seconds(report['total'])} in total "
         "(the sum of every test's own time, not the time on the clock).",
         "",
-        *over_ceiling(report),
+        *ceiling_line(report),
         f"Slowest {min(limit, len(tests))}:",
         "",
         *slowest_table(report, limit),
@@ -116,58 +129,75 @@ def slower_tests(report, baseline):
     return sorted(slower, key=lambda item: (item[1] - item[2], item[0]))
 
 
-def render_comment(report, baseline, baseline_ref=None):
-    """The pull request comment: what changed against the baseline from main."""
-    lines = [COMMENT_MARKER, "### Test durations", ""]
-    if report is None:
-        lines.append("No test durations were recorded for this run.")
-        return "\n".join(lines) + "\n"
+def render_comment(report, baseline, baseline_ref=None, existing=False):
+    """The pull request comment, or "" when there is nothing to post.
 
-    lines += over_ceiling(report)
+    With a baseline from main the comment is posted only when something needs
+    attention: a new test over ``NEW_TEST_SECONDS``, a test well past its
+    baseline (``slower_tests``) or a test over the ceiling. Otherwise nothing
+    is posted, unless the pull request already has the comment (``existing``):
+    then it becomes one line, so numbers from an earlier push do not stay up.
+
+    Without a baseline there is nothing to compare with, so the comment lists
+    the slowest tests instead. Without a report nothing is posted.
+    """
+    if report is None:
+        return ""
+    lines = [COMMENT_MARKER, "### Test durations", ""]
+    too_slow = over_ceiling(report)
+    if too_slow:
+        lines += [
+            f"**Over the {report['ceiling']:g} s ceiling ({len(too_slow):,}):** "
+            "these fail the run",
+            "",
+            *table(
+                ["Test", "Time"],
+                [[f"`{test_id}`", seconds(time)] for test_id, time in too_slow],
+            ),
+            "",
+        ]
 
     if baseline is None:
         lines += [
             "No baseline from `main` was found, so there is nothing to compare "
-            f"with. This run: {len(report['tests']):,} tests, "
-            f"{seconds(report['total'])} in total.",
-            "",
-            f"Slowest {min(SLOWEST_LIMIT, len(report['tests']))}:",
+            f"with. Slowest {min(SLOWEST_LIMIT, len(report['tests']))} of "
+            f"{len(report['tests']):,} tests in this run:",
             "",
             *slowest_table(report),
         ]
         return "\n".join(lines) + "\n"
 
-    against = "`main`" + (f" at {baseline_ref[:7]}" if baseline_ref else "")
-    change = report["total"] - baseline["total"]
-    percent = f" ({change / baseline['total']:+.1%})" if baseline["total"] else ""
-    lines += [
-        f"Total: {seconds(report['total'])}, {change:+.2f} s{percent} against "
-        f"{against} ({seconds(baseline['total'])}). The total is the sum of every "
-        "test's own time, not the time on the clock.",
-        "",
-    ]
-
     added = added_tests(report, baseline)
-    if added:
+    slow_added = [(test_id, time) for test_id, time in added if time > NEW_TEST_SECONDS]
+    slower = slower_tests(report, baseline)
+    if not (too_slow or slow_added or slower):
+        if not existing:
+            return ""
+        return (
+            f"{COMMENT_MARKER}\n**Test durations:** the latest run has no new test "
+            f"over {NEW_TEST_SECONDS:g} s and no test slower than on `main`.\n"
+        )
+
+    quick_added = len(added) - len(slow_added)
+    if slow_added:
         lines += [
-            f"**New tests ({len(added):,}):** "
-            f"{seconds(sum(time for _, time in added))} in total",
+            f"**New tests over {NEW_TEST_SECONDS:g} s ({len(slow_added):,}):**",
             "",
             *table(
                 ["Test", "Time"],
-                [
-                    [f"`{test_id}`", seconds(time)]
-                    for test_id, time in added[:NEW_TESTS_LIMIT]
-                ],
+                [[f"`{test_id}`", seconds(time)] for test_id, time in slow_added],
             ),
         ]
-        if len(added) > NEW_TESTS_LIMIT:
-            lines += ["", f"…and {len(added) - NEW_TESTS_LIMIT:,} faster ones."]
+        if quick_added:
+            lines += ["", f"…and {quick_added:,} more under {NEW_TEST_SECONDS:g} s."]
+    elif quick_added:
+        lines.append(
+            f"**New tests:** {quick_added:,}, none over {NEW_TEST_SECONDS:g} s"
+        )
     else:
         lines.append("**New tests:** none")
     lines.append("")
 
-    slower = slower_tests(report, baseline)
     threshold = f"more than {SLOWER_BY_SECONDS:g} s and {SLOWER_BY_FACTOR:g}x slower"
     if slower:
         lines += [
@@ -180,16 +210,16 @@ def render_comment(report, baseline, baseline_ref=None):
                         f"`{test_id}`",
                         seconds(before),
                         seconds(time),
-                        f"{time / before:.1f}x",
+                        f"{time / before:.1f}x" if before else "n/a",
                     ]
-                    if before
-                    else [f"`{test_id}`", seconds(before), seconds(time), "n/a"]
                     for test_id, before, time in slower
                 ],
             ),
         ]
     else:
         lines.append(f"**Slower tests:** none ({threshold} than on `main`)")
+    if baseline_ref:
+        lines += ["", f"Compared with `main` at {baseline_ref[:7]}."]
     return "\n".join(lines) + "\n"
 
 
@@ -202,6 +232,11 @@ def main(argv=None):
     comment.add_argument("durations")
     comment.add_argument("--baseline", help="durations file from main")
     comment.add_argument("--baseline-ref", help="commit the baseline came from")
+    comment.add_argument(
+        "--existing",
+        action="store_true",
+        help="the pull request already has the comment",
+    )
     args = parser.parse_args(argv)
 
     report = load(args.durations)
@@ -209,7 +244,9 @@ def main(argv=None):
         sys.stdout.write(render_summary(report))
     else:
         baseline = load(args.baseline) if args.baseline else None
-        sys.stdout.write(render_comment(report, baseline, args.baseline_ref))
+        sys.stdout.write(
+            render_comment(report, baseline, args.baseline_ref, args.existing)
+        )
 
 
 if __name__ == "__main__":

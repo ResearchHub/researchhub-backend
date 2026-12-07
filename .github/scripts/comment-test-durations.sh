@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Post the test durations comment on a pull request, or update the one this
 # script posted before. The comment compares the run with the durations
-# artifact of the newest push to main that has one.
+# artifact of the newest push to main that has one, and is posted only when
+# there is something to act on (see render_comment in
+# src/utils/test_durations.py). An earlier comment is always brought up to date.
 #
 #   GH_TOKEN=... GITHUB_REPOSITORY=owner/name \
 #     .github/scripts/comment-test-durations.sh PR_NUMBER DURATIONS_FILE
@@ -33,16 +35,21 @@ done < <(gh run list --repo "$repo" --workflow tests.yml --branch main \
   --event push --status completed --limit 10 --json databaseId,headSha \
   --jq '.[] | "\(.databaseId) \(.headSha)"')
 
-python3 "$root/src/utils/test_durations.py" comment "$durations" \
-  ${baseline[@]+"${baseline[@]}"} > "$work/comment.md"
-
 # The marker is COMMENT_MARKER in src/utils/test_durations.py.
 comment="$(gh api "repos/$repo/issues/$pr/comments" --paginate --jq '.[]
   | select(.user.login == "github-actions[bot]")
   | select(.body | startswith("<!-- test-durations -->"))
   | .id' | head -n 1)"
+existing=()
+[ -z "$comment" ] || existing=(--existing)
 
-if [ -n "$comment" ]; then
+python3 "$root/src/utils/test_durations.py" comment "$durations" \
+  ${baseline[@]+"${baseline[@]}"} ${existing[@]+"${existing[@]}"} \
+  > "$work/comment.md"
+
+if [ ! -s "$work/comment.md" ]; then
+  echo "Nothing to report; not commenting."
+elif [ -n "$comment" ]; then
   gh api --method PATCH "repos/$repo/issues/comments/$comment" \
     -F "body=@$work/comment.md" --jq .html_url
 else
