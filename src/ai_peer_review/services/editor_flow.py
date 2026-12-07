@@ -24,8 +24,6 @@ from ai_peer_review.services.report_access import (
     key_insight_view,
 )
 
-# Editors remove a point or restore it. Points for people to check are picked
-# when the review bounty is opened, not marked beforehand.
 EDITOR_STATES = (
     KeyInsightItemState.CLEAR,
     KeyInsightItemState.REMOVED,
@@ -156,7 +154,6 @@ class EditorFlowService:
                     item.inactive_reason = ""
                     item.inactive_at = None
                     item.fix_note = ""
-                    # A point resolved while in review kept its bounty link.
                     item.bounty = None
                     fields += ["inactive_reason", "inactive_at", "fix_note", "bounty"]
                 if state != item.state:
