@@ -201,6 +201,18 @@ class UserViewSet(FollowViewActionMixin, viewsets.ModelViewSet):
             {"message": "User flagged as probable spammer"}, status=status.HTTP_200_OK
         )
 
+    @action(detail=False, methods=["POST"], permission_classes=[IsAuthenticated])
+    def complete_onboarding(self, request):
+        """
+        Record that the signed-in user has been shown the welcome (onboarding)
+        flow, so clients do not show it again. Safe to call more than once.
+        """
+        user = request.user
+        if not user.has_completed_onboarding:
+            user.has_completed_onboarding = True
+            user.save(update_fields=["has_completed_onboarding"])
+        return Response({"has_completed_onboarding": True}, status=status.HTTP_200_OK)
+
     @action(
         detail=False,
         methods=["PATCH"],
