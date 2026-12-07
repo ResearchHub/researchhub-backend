@@ -252,6 +252,11 @@ def serialize_slim_grant_applications(grant, context):
                 if application.preregistration_post
                 else None
             ),
+            "preregistration_post_slug": (
+                application.preregistration_post.slug
+                if application.preregistration_post
+                else None
+            ),
             "fundraise": _serialize_slim_application_fundraise(application, grant),
         }
         if include_key_insights:

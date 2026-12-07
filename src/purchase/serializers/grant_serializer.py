@@ -178,6 +178,11 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
                         if application.preregistration_post
                         else None
                     ),
+                    "preregistration_post_slug": (
+                        application.preregistration_post.slug
+                        if application.preregistration_post
+                        else None
+                    ),
                     "fundraise": self._serialize_application_fundraise(
                         application, grant
                     ),
