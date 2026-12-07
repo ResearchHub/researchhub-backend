@@ -126,6 +126,20 @@ class GrantFeedViewTests(APITestCase):
         response = self.client.get("/api/grant_feed/")
         self.assertEqual(response.status_code, 200)
 
+    def test_last_page_has_no_next_link(self):
+        # Arrange
+        self.client.force_authenticate(self.user)
+
+        # Act
+        first = self.client.get("/api/grant_feed/", {"page_size": 2})
+        last = self.client.get("/api/grant_feed/", {"page": 2, "page_size": 2})
+
+        # Assert
+        self.assertEqual(len(first.data["results"]), 2)
+        self.assertIsNotNone(first.data["next"])
+        self.assertEqual(len(last.data["results"]), 1)
+        self.assertIsNone(last.data["next"])
+
     def test_grant_feed_returns_all_grants(self):
         """
         Test that grant feed returns all grants (no filtering by status/organization)
