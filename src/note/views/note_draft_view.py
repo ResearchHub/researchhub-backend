@@ -8,12 +8,15 @@ from rest_framework.viewsets import GenericViewSet
 from note.models import Note, NoteContent
 from note.serializers.note_draft_serializer import (
     DRAFT_TYPES,
+    PROPOSAL,
+    RFP,
     DraftCreateSerializer,
     DraftEditSerializer,
     DraftListSerializer,
     DraftReadSerializer,
     DraftTitleSerializer,
     NoteDraftSerializer,
+    draft_type,
     draft_url,
     is_published,
     live_rfp,
@@ -33,9 +36,14 @@ from note.services.note_block_service import (
     VersionRequiredError,
 )
 from note.services.note_creation_service import NoteCreationService
+from note.services.proposal_details_service import (
+    ProposalDetailsError,
+    ProposalPublishedError,
+    read_proposal_details,
+    update_proposal_details,
+)
 from note.throttles import NoteDraftThrottle
 from oauth.authentication import DelegatedTokenAuthentication
-from researchhub_document.related_models.constants.document_type import GRANT
 
 
 class NoteDraftPagination(PageNumberPagination):
@@ -89,10 +97,10 @@ class NoteDraftViewSet(GenericViewSet):
         return Response(NoteDraftSerializer(note).data, status=status.HTTP_201_CREATED)
 
     def list(self, request):
-        draft_type = _validated(DraftListSerializer, request.query_params)["type"]
+        requested = _validated(DraftListSerializer, request.query_params)["type"]
         queryset = self.get_queryset()
-        if draft_type in DRAFT_TYPES:
-            queryset = queryset.filter(document_type=DRAFT_TYPES[draft_type])
+        if requested in DRAFT_TYPES:
+            queryset = queryset.filter(document_type=DRAFT_TYPES[requested])
         page = self.paginate_queryset(queryset)
         return self.get_paginated_response(NoteDraftSerializer(page, many=True).data)
 
@@ -178,7 +186,7 @@ class NoteDraftViewSet(GenericViewSet):
     @action(detail=True, methods=["get"])
     def grant_settings(self, request, pk=None):
         note = self.get_object()
-        if refusal := _not_rfp_refusal(note):
+        if refusal := _type_refusal(note, RFP):
             return refusal
         details = read_grant_details(note, request.user)
         return Response({**details, **_state(note)})
@@ -186,13 +194,34 @@ class NoteDraftViewSet(GenericViewSet):
     @grant_settings.mapping.patch
     def patch_grant_settings(self, request, pk=None):
         note = self.get_object()
-        if refusal := _not_rfp_refusal(note) or _edit_refusal(note, request.user):
+        if refusal := _type_refusal(note, RFP) or _edit_refusal(note, request.user):
             return refusal
         try:
             details = update_grant_details(note, request.user, request.data)
         except DetailsPublishedError:
             return _published(note)
         except DraftDetailsError as exc:
+            return _error(str(exc))
+        return Response({**details, **_state(note)})
+
+    @action(detail=True, methods=["get"])
+    def proposal_settings(self, request, pk=None):
+        note = self.get_object()
+        if refusal := _type_refusal(note, PROPOSAL):
+            return refusal
+        return Response({**read_proposal_details(note), **_state(note)})
+
+    @proposal_settings.mapping.patch
+    def patch_proposal_settings(self, request, pk=None):
+        note = self.get_object()
+        refusal = _type_refusal(note, PROPOSAL) or _edit_refusal(note, request.user)
+        if refusal:
+            return refusal
+        try:
+            details = update_proposal_details(note, request.user, request.data)
+        except ProposalPublishedError:
+            return _published(note)
+        except ProposalDetailsError as exc:
             return _error(str(exc))
         return Response({**details, **_state(note)})
 
@@ -225,11 +254,21 @@ def _edit_refusal(note: Note, user) -> Response | None:
     return None
 
 
-def _not_rfp_refusal(note: Note) -> Response | None:
-    """The response refusing RFP details for a draft that isn't an RFP."""
-    if note.document_type == GRANT:
+_DRAFT_NAMES = {
+    RFP: ("an RFP draft", "RFP"),
+    PROPOSAL: ("a proposal draft", "proposal"),
+}
+
+
+def _type_refusal(note: Note, expected: str) -> Response | None:
+    """The response refusing one type's details for a draft of another type."""
+    actual = draft_type(note)
+    if actual == expected:
         return None
-    return _error(f"draft {note.id} is a proposal draft, which has no RFP details")
+    return _error(
+        f"draft {note.id} is {_DRAFT_NAMES[actual][0]}, "
+        f"which has no {_DRAFT_NAMES[expected][1]} details"
+    )
 
 
 def _published(note: Note) -> Response:

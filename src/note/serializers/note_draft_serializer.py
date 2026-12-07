@@ -2,12 +2,12 @@ from django.conf import settings
 from rest_framework import serializers
 
 from note.models import Note
-from note.services.grant_selection_service import (
-    GrantSelectionError,
-    selectable_grants,
-    validate_selection,
-)
 from note.services.note_block_service import MAX_BLOCKS_PER_READ, normalize_title
+from note.services.proposal_details_service import (
+    ProposalDetailsError,
+    find_rfp,
+    rfp_reference,
+)
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
@@ -58,17 +58,7 @@ def applies_to(note: Note) -> dict | None:
     The RFP a proposal draft applies to, or None: its id, title and the post
     that its page is at. Submitting the proposal applies to this RFP.
     """
-    grant = note.selected_grant
-    if grant is None:
-        return None
-    # Iterating uses a prefetch of the posts, which `first()` would bypass.
-    post = next(iter(grant.unified_document.posts.all()), None)
-    return {
-        "id": grant.id,
-        "title": post.title if post else None,
-        "post_id": post.id if post else None,
-        "slug": post.slug if post else None,
-    }
+    return rfp_reference(note.selected_grant)
 
 
 def live_proposal(note: Note) -> dict | None:
@@ -165,7 +155,10 @@ class DraftCreateSerializer(DraftTitleSerializer):
             raise serializers.ValidationError(
                 {"rfp_id": "a proposal draft needs the rfp_id of the RFP it applies to"}
             )
-        attrs["grant"] = _selectable_grant(self.context["user"], rfp_id)
+        try:
+            attrs["grant"] = find_rfp(self.context["user"], rfp_id)
+        except ProposalDetailsError as exc:
+            raise serializers.ValidationError({"rfp_id": str(exc)}) from exc
         return attrs
 
 
@@ -198,21 +191,3 @@ class DraftEditSerializer(serializers.Serializer):
     # Required but nullable: a draft without content has no version yet.
     expected_version_id = serializers.IntegerField(allow_null=True)
     edits = serializers.JSONField()
-
-
-def _selectable_grant(user, rfp_id: int):
-    """The RFP ``user`` may apply to as ``rfp_id``, or a validation error."""
-    # Delegated access never gets the moderator and editor powers that would
-    # reveal RFPs awaiting moderation.
-    grant = selectable_grants(user, privileged=False).filter(id=rfp_id).first()
-    if grant is None:
-        raise serializers.ValidationError(
-            {"rfp_id": f"{rfp_id} isn't the rfp_id of an RFP you can see"}
-        )
-    try:
-        validate_selection(document_type=PREREGISTRATION, grant=grant)
-    except GrantSelectionError as exc:
-        raise serializers.ValidationError(
-            {"rfp_id": f"RFP {rfp_id} no longer accepts applications"}
-        ) from exc
-    return grant
