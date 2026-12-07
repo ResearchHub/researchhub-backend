@@ -115,7 +115,12 @@ class ParseTests(PlainTestCase):
                 "current": [
                     {"id": 1, "action": "keep"},
                     {"id": 2, "action": "update", "label": "New", "section": "Aims"},
-                    {"id": 3, "action": "retire", "reason": "resolved"},
+                    {
+                        "id": 3,
+                        "action": "retire",
+                        "reason": "resolved",
+                        "fix_note": ' Adds "a power calculation". ',
+                    },
                     {"id": 4, "action": "retire", "reason": "made up"},
                     {"id": "5", "action": "retire"},
                     {"id": 6, "action": "update", "label": ""},
@@ -130,6 +135,7 @@ class ParseTests(PlainTestCase):
         self.assertEqual(list(output.updates), [2])
         self.assertIsNone(output.updates[2].section)
         self.assertEqual(output.retires, {3: "resolved", 4: "outdated"})
+        self.assertEqual(output.fix_notes, {3: 'Adds "a power calculation".'})
         self.assertEqual([p.label for p in output.new_weaknesses], ["W"])
         self.assertEqual(output.new_weaknesses[0].section, "Methods")
 
@@ -272,6 +278,23 @@ class ApplyRunOutputTests(TestCase):
         self.assertTrue(item.is_active)
         self.assertEqual(item.inactive_reason, "")
         self.assertEqual(item.fix_suggested_at, self.now)
+
+    def test_a_suggested_fix_keeps_the_ai_evidence(self):
+        # Arrange
+        item = self._item("Old", state=KeyInsightItemState.NEEDS_REVIEW)
+        note = 'The update adds "90% power at alpha 0.05".'
+
+        # Act
+        self._apply(
+            retires={item.id: KeyInsightInactiveReason.RESOLVED},
+            fix_notes={item.id: note},
+        )
+
+        # Assert
+        item.refresh_from_db()
+        self.assertTrue(item.is_active)
+        self.assertEqual(item.fix_suggested_at, self.now)
+        self.assertEqual(item.fix_note, note)
 
     def test_a_strength_is_never_resolved(self):
         # Arrange

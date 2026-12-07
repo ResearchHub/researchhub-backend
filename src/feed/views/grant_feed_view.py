@@ -22,7 +22,10 @@ from feed.cache_segment import (
     apply_visibility_for_segment,
     get_feed_cache_segment,
 )
-from feed.feed_list_dto import GrantFeedListEntrySerializer
+from feed.feed_list_dto import (
+    POOL_CONTRIBUTORS_CONTEXT_KEY,
+    GrantFeedListEntrySerializer,
+)
 from feed.filters import FundOrderingFilter
 from feed.grant_feed_cache import (
     GRANT_FEED_WARM_ORDERINGS,
@@ -35,6 +38,12 @@ from feed.views.grant_cache_mixin import GrantCacheMixin
 from purchase.related_models.funding_pool_model import FundingPool
 from purchase.related_models.fundraise_model import Fundraise
 from purchase.related_models.grant_model import Grant
+from purchase.serializers.funding_pool_serializer import (
+    FUNDING_POOL_CONTRIBUTOR_FIELDS,
+)
+from purchase.services.funding_pool_contributors_service import (
+    FundingPoolContributorsService,
+)
 from researchhub_document.related_models.constants.document_type import GRANT
 from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
 from user.models import User
@@ -51,11 +60,32 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
     DEFAULT_CACHE_TIMEOUT = FEED_CACHE_TIMEOUT
     ordering_fields = ["newest", "upvotes", "most_applicants", "amount_raised"]
     ordering = "newest"  # Default ordering
+    # A card shows a row of up to three funders' faces, so each pool ships its
+    # top three contributors along with the count of everyone who gave.
+    POOL_CONTRIBUTORS_SHOWN = 3
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
         context.update(self.get_common_serializer_context())
         context["include_key_insights"] = self._include_key_insights()
+        return context
+
+    def get_page_serializer_context(self, posts) -> dict:
+        """The serializer context for one page of grant posts, with the top
+        contributors of every pool on the page ranked in a single batch."""
+        context = self.get_serializer_context()
+        pool_ids = [
+            pool.id
+            for post in posts
+            for grant in post.unified_document.grants.all()
+            if (pool := getattr(grant, "funding_pool", None)) is not None
+        ]
+        context[POOL_CONTRIBUTORS_CONTEXT_KEY] = (
+            FundingPoolContributorsService().get_summaries(
+                pool_ids, limit=self.POOL_CONTRIBUTORS_SHOWN
+            )
+        )
+        context["pch_dfps_get_contributors"] = FUNDING_POOL_CONTRIBUTOR_FIELDS
         return context
 
     @staticmethod
@@ -89,7 +119,7 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
         ]
 
         serializer = GrantFeedListEntrySerializer(
-            feed_entries, many=True, context=self.get_serializer_context()
+            feed_entries, many=True, context=self.get_page_serializer_context(page)
         )
         response_data = self.get_paginated_response(serializer.data).data
 
@@ -245,7 +275,9 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
             for post in page_items
         ]
         serializer = GrantFeedListEntrySerializer(
-            feed_entries, many=True, context=view.get_serializer_context()
+            feed_entries,
+            many=True,
+            context=view.get_page_serializer_context(page_items),
         )
         return view.get_paginated_response(serializer.data).data
 

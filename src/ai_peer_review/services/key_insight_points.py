@@ -36,6 +36,8 @@ LABEL_MAX = 200
 SECTION_MAX = 128
 QUESTION_MAX = 1000
 SUMMARY_SENTENCE_MAX = 400
+AI_NOTE_MAX = 400
+FIX_NOTE_MAX = 400
 
 KEEP = "keep"
 UPDATE = "update"
@@ -65,6 +67,9 @@ class RunOutput:
     facts: list[dict[str, str]] = field(default_factory=list)
     updates: dict[int, PointText] = field(default_factory=dict)
     retires: dict[int, str] = field(default_factory=dict)
+    notes: dict[int, str] = field(default_factory=dict)
+    # Why a retired locked point looks fixed, with a quote, for the editor.
+    fix_notes: dict[int, str] = field(default_factory=dict)
     new_strengths: list[PointText] = field(default_factory=list)
     new_weaknesses: list[PointText] = field(default_factory=list)
 
@@ -183,6 +188,9 @@ def parse_run_output(data: dict[str, Any], headings: Sequence[str]) -> RunOutput
         action = row.get("action")
         if item_id is None:
             continue
+        note = _text(row, "ai_note", AI_NOTE_MAX)
+        if note:
+            out.notes[item_id] = note
         if action == UPDATE:
             text = _point_text(row, headings)
             if text is not None:
@@ -194,6 +202,9 @@ def parse_run_output(data: dict[str, Any], headings: Sequence[str]) -> RunOutput
                 if reason in KeyInsightInactiveReason.values
                 else KeyInsightInactiveReason.OUTDATED
             )
+            fix_note = _text(row, "fix_note", FIX_NOTE_MAX)
+            if fix_note:
+                out.fix_notes[item_id] = fix_note
 
     new_keys = (
         ("new_strengths", out.new_strengths),
@@ -222,6 +233,9 @@ def parse_run_output(data: dict[str, Any], headings: Sequence[str]) -> RunOutput
 # The points sent to the model
 
 
+DECIDED_STATES = (KeyInsightItemState.CONFIRMED, KeyInsightItemState.NOT_CONFIRMED)
+
+
 def is_open(item: ProposalKeyInsightItem) -> bool:
     """Nobody acted on the point yet, so the AI may reword or retire it."""
     return item.state == KeyInsightItemState.CLEAR and not item.checks.all()
@@ -230,7 +244,9 @@ def is_open(item: ProposalKeyInsightItem) -> bool:
 def current_points_prompt_text(items: Iterable[ProposalKeyInsightItem]) -> str:
     lines = []
     for item in items:
-        if not is_open(item):
+        if item.state in DECIDED_STATES:
+            lock = f"decided ({item.state.replace('_', ' ')})"
+        elif not is_open(item):
             lock = "locked"
         elif not item.reviewer_question:
             # Written before points had a question and a section.
@@ -280,6 +296,11 @@ def apply_run_output(
     } | {(KeyInsightItemType.WEAKNESS, _words(t.label)) for t in output.new_weaknesses}
 
     for item in active:
+        note = output.notes.get(item.id)
+        if note and item.state in DECIDED_STATES and note != item.ai_note:
+            # A decided point's text never changes; the AI adds a note.
+            item.ai_note = note
+            changed.append(item)
         reason = output.retires.get(item.id)
         if (item.item_type, _words(item.label)) in new_labels:
             # Retired and added back as new in the same answer: keep the
@@ -294,6 +315,7 @@ def apply_run_output(
                 changed.append(item)
             elif item.fix_suggested_at is None:
                 item.fix_suggested_at = now
+                item.fix_note = output.fix_notes.get(item.id, "")
                 changed.append(item)
             continue
         text = output.updates.get(item.id)
@@ -301,6 +323,7 @@ def apply_run_output(
             _set_text(item, text)
             changed.append(item)
 
+    changed = list({item.id: item for item in changed}.values())
     if changed:
         for item in changed:
             item.updated_date = now
@@ -314,6 +337,8 @@ def apply_run_output(
                 "inactive_reason",
                 "inactive_at",
                 "fix_suggested_at",
+                "fix_note",
+                "ai_note",
                 "updated_date",
             ],
         )

@@ -1,6 +1,8 @@
 import logging
 
+from allauth.account.signals import email_confirmed, user_signed_up
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import F
 from django.db.models.signals import post_save
 from django.dispatch import receiver
@@ -63,6 +65,27 @@ def grant_one_off_pass(sender: object, payment, **kwargs) -> None:
     Runs inside the transaction recording the payment, like the receiver above.
     """
     RecruitingPassService().grant_for_one_off(payment)
+
+
+@receiver(user_signed_up, dispatch_uid="research_ai_claim_pass_invites_signup")
+def claim_pass_invites_on_signup(sender: object, user, **kwargs) -> None:
+    """Claim pass invites for the emails a social sign-up arrived verified."""
+    _claim_pass_invites(user)
+
+
+@receiver(email_confirmed, dispatch_uid="research_ai_claim_pass_invites_confirmed")
+def claim_pass_invites_on_confirmed(sender: object, email_address, **kwargs) -> None:
+    """Claim pass invites for an email the account has just confirmed."""
+    _claim_pass_invites(email_address.user)
+
+
+def _claim_pass_invites(user) -> None:
+    # A failed claim must not fail the sign-up; the invite stays to retry.
+    try:
+        with transaction.atomic():
+            RecruitingPassService().claim_invites(user)
+    except Exception:
+        logger.exception("could not claim recruiting pass invites (user=%s)", user.pk)
 
 
 @receiver(comment_submitted, dispatch_uid="research_ai_enqueue_comment_screening")

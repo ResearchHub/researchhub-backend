@@ -18,7 +18,11 @@ from ai_peer_review.serializers import (
     build_proposal_comparison_row,
 )
 from ai_peer_review.services.auto_run_guards import REVIEW, AutoRunGuardsService
-from ai_peer_review.services.proposal_review_service import validate_grant_application
+from ai_peer_review.services.editor_flow import editor_flow_enabled
+from ai_peer_review.services.proposal_review_service import (
+    reset_proposal_review_for_rerun,
+    validate_grant_application,
+)
 from ai_peer_review.services.rfp_summary_service import run_executive_comparison
 from ai_peer_review.tasks import process_proposal_review_task, process_rfp_summary_task
 from purchase.models import Grant, GrantApplication
@@ -98,6 +102,27 @@ class ProposalReviewCreateView(APIView):
         except IntegrityError:
             review = ProposalReview.objects.get(unified_document=ud, grant=grant)
             created = False
+        rerun = (
+            ser.validated_data.get("force")
+            and not created
+            and review.status == Status.COMPLETED
+            and editor_flow_enabled(review)
+        )
+        if rerun:
+            # The editor's "Re-run": the review runs again, and key insights
+            # follow it as after any completed run. Over the cap, the
+            # completed review stays as it is.
+            if not AutoRunGuardsService.take_daily_slot(REVIEW, ud.id):
+                return Response(
+                    {"detail": DAILY_LIMIT_MESSAGE},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+            reset_proposal_review_for_rerun(review)
+            process_proposal_review_task.delay(review.id)
+            return Response(
+                ProposalReviewSerializer(review, context={"request": request}).data,
+                status=status.HTTP_202_ACCEPTED,
+            )
         if not created:
             if review.status == Status.COMPLETED:
                 return Response(

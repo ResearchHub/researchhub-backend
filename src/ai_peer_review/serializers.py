@@ -7,13 +7,18 @@ from ai_peer_review.models import (
     EditorialFeedback,
     EditorialFeedbackCategory,
     ExpertDimensionScore,
+    KeyInsightInactiveReason,
     KeyInsightItemState,
+    KeyInsightItemType,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
     RFPSummary,
     Status,
 )
+from ai_peer_review.services.ai_review_assessment import ai_review_is_assessed
+from ai_peer_review.services.editor_flow import editor_flow_enabled
+from ai_peer_review.services.key_insight_award import suggested_outcome
 from ai_peer_review.services.proposal_review_scoring import category_scores
 from ai_peer_review.services.report_access import KeyInsightView, key_insight_view
 
@@ -101,6 +106,8 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
         "state_changed_by_id",
         "state_changed_at",
         "fix_suggested_at",
+        # Why the AI thinks an update fixes the point, with the quote.
+        "fix_note",
         "decided_by_id",
     )
 
@@ -116,6 +123,7 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
                 data[field] = (
                     value.isoformat() if hasattr(value, "isoformat") else value
                 )
+            data["suggested_outcome"] = suggested_outcome(instance.checks.all())
             return data
         if instance.state not in _PUBLIC_STATES:
             data["state"] = KeyInsightItemState.CLEAR
@@ -154,7 +162,6 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
             "summary_first",
             "summary_second",
             "facts",
-            "finished_at",
             "last_run_at",
             "rechecked_at",
             "recheck_status",
@@ -184,14 +191,54 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        if _view(self.context) == KeyInsightView.FULL:
-            data["finished_by_id"] = instance.finished_by_id
+        if _view(self.context) != KeyInsightView.PUBLIC:
+            data["weakness_counts"] = _weakness_counts(instance.items.all())
+            if _view(self.context) != KeyInsightView.FULL:
+                data["weakness_counts"].pop("fix_suggested")
+        full = _view(self.context) == KeyInsightView.FULL
+        data["facts"] = _visible_facts(instance.facts, full)
         return data
+
+
+def _weakness_counts(items) -> dict[str, int]:
+    """For the author's line: "2 resolved, 3 still open"."""
+    weaknesses = [i for i in items if i.item_type == KeyInsightItemType.WEAKNESS]
+    return {
+        "resolved": sum(
+            1
+            for i in weaknesses
+            if i.inactive_reason == KeyInsightInactiveReason.RESOLVED
+        ),
+        "open": sum(1 for i in weaknesses if i.is_active),
+        # Editors: suggestions waiting for accept or dismiss.
+        "fix_suggested": sum(
+            1 for i in weaknesses if i.is_active and i.fix_suggested_at is not None
+        ),
+    }
+
+
+def _visible_facts(facts, full: bool) -> list[dict]:
+    """
+    Facts with a value. A fact a person edited also has ``edited_at``, and
+    for editors ``edited_by_id``.
+    """
+    out = []
+    for fact in facts or []:
+        if not isinstance(fact, dict) or not fact.get("value"):
+            continue
+        row = {"label": fact.get("label"), "value": fact["value"]}
+        if fact.get("edited_at"):
+            row["edited_at"] = fact["edited_at"]
+            if full:
+                row["edited_by_id"] = fact.get("edited_by_id")
+        out.append(row)
+    return out
 
 
 class ProposalReviewCreateSerializer(serializers.Serializer):
     unified_document_id = serializers.IntegerField()
     grant_id = serializers.IntegerField(required=False, allow_null=True)
+    force = serializers.BooleanField(required=False, default=False)
 
 
 class ProposalReviewSerializer(serializers.ModelSerializer):
@@ -205,9 +252,8 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
     editorial_feedback = serializers.SerializerMethodField()
     key_insight = serializers.SerializerMethodField()
     category_scores = serializers.SerializerMethodField()
-    proposal_edited_since = serializers.DateTimeField(
-        source="proposal_edited_at", read_only=True
-    )
+    editor_flow_enabled = serializers.SerializerMethodField()
+    is_assessed = serializers.SerializerMethodField()
 
     class Meta:
         model = ProposalReview
@@ -231,9 +277,17 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
             "editorial_feedback",
             "key_insight",
             "category_scores",
-            "proposal_edited_since",
+            "editor_flow_enabled",
+            "is_assessed",
         ]
         read_only_fields = fields
+
+    def get_editor_flow_enabled(self, obj) -> bool:
+        return editor_flow_enabled(obj)
+
+    def get_is_assessed(self, obj) -> bool | None:
+        """Whether the AI review's score counts in ranking (``Review.is_assessed``)."""
+        return ai_review_is_assessed(obj)
 
     def get_editorial_feedback(self, obj):
         try:

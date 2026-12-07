@@ -13,7 +13,10 @@
   cancelling, the card, invoices. A cancelled subscription runs to the end of
   the period already paid for.
 - **Granting by hand**: ``grant_manual`` adds ``MANUAL_PASS_DAYS`` from where
-  the account's current cover ends (``active_until``). ``grant_for_one_off`` does
+  the account's current cover ends (``active_until``). For someone without an
+  account yet, ``invite`` leaves a ``RecruitingPassInvite`` that
+  ``claim_invites`` turns into a hand grant once an account has that email
+  verified (wired in ``research_ai.signals``). ``grant_for_one_off`` does
   the same for a checkout paid from before passes were subscriptions.
 - **Effect**: while a pass gives access the account resolves to the
   ``invited`` Research AI tier (``resolve_ai_tier``). Nothing runs when it
@@ -31,6 +34,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
+from allauth.account.models import EmailAddress
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -43,7 +47,7 @@ from purchase.services.subscription_service import (
     NoStripeCustomerError,
     SubscriptionService,
 )
-from research_ai.models import RecruitingPass
+from research_ai.models import RecruitingPass, RecruitingPassInvite
 from research_ai.services.usage_budget import resolve_ai_tier
 from research_ai.services.usage_budget.config import EXTENDED_TIERS
 
@@ -306,19 +310,98 @@ class RecruitingPassService:
         self._log_granted(recruiting_pass)
         return recruiting_pass
 
-    def grant_manual(self, user, *, days: int = MANUAL_PASS_DAYS) -> RecruitingPass:
+    def grant_manual(
+        self, user, *, days: int = MANUAL_PASS_DAYS, granted_by=None
+    ) -> RecruitingPass:
         """Grant ``user`` a pass of ``days`` by hand, extending any they have."""
         with transaction.atomic():
-            locked = self._locked_user(user.pk)
-            starts_at = self.active_until(locked) or self._now()
-            recruiting_pass = RecruitingPass.objects.create(
-                user=locked,
-                starts_at=starts_at,
-                expires_at=starts_at + timedelta(days=days),
-                source=RecruitingPass.Source.MANUAL,
+            recruiting_pass = self._add_manual(
+                self._locked_user(user.pk), days, granted_by
             )
         self._log_granted(recruiting_pass)
         return recruiting_pass
+
+    def invite(
+        self, email: str, *, days: int = MANUAL_PASS_DAYS, created_by=None
+    ) -> RecruitingPassInvite:
+        """Leave a grant of ``days`` for whoever verifies ``email`` first.
+
+        For someone without an account; grant an existing one with
+        ``grant_manual``.
+        """
+        return RecruitingPassInvite.objects.create(
+            email=email, days=days, created_by=created_by
+        )
+
+    def revoke_manual(self, user) -> int:
+        """End ``user``'s hand-granted passes now; how many it changed.
+
+        Purchased passes are left alone: those end by cancelling the
+        subscription in Stripe.
+        """
+        now = self._now()
+        with transaction.atomic():
+            self._locked_user(user.pk)
+            passes = RecruitingPass.objects.filter(
+                user_id=user.pk,
+                source=RecruitingPass.Source.MANUAL,
+                expires_at__gt=now,
+            )
+            not_started = passes.filter(starts_at__gt=now).update(
+                starts_at=now, expires_at=now
+            )
+            ended = passes.filter(starts_at__lte=now).update(expires_at=now)
+        if ended or not_started:
+            logger.info(
+                "recruiting passes revoked (user=%s, count=%s)",
+                user.pk,
+                ended + not_started,
+            )
+        return ended + not_started
+
+    def claim_invites(self, user) -> list[RecruitingPass]:
+        """Turn the unclaimed invites for ``user``'s verified emails into passes.
+
+        Each starts where the cover so far ends, so two invites add up.
+        Idempotent: a claimed invite is never claimed again.
+        """
+        emails = {
+            email.lower()
+            for email in EmailAddress.objects.filter(
+                user_id=user.pk, verified=True
+            ).values_list("email", flat=True)
+        }
+        if not emails:
+            return []
+        granted = []
+        with transaction.atomic():
+            locked = self._locked_user(user.pk)
+            invites = (
+                RecruitingPassInvite.objects.select_for_update()
+                .filter(email__in=emails, claimed_at__isnull=True)
+                .order_by("id")
+            )
+            for invite in invites:
+                recruiting_pass = self._add_manual(
+                    locked, invite.days, invite.created_by_id
+                )
+                invite.claimed_at = self._now()
+                invite.recruiting_pass = recruiting_pass
+                invite.save(update_fields=["claimed_at", "recruiting_pass"])
+                granted.append(recruiting_pass)
+        for recruiting_pass in granted:
+            self._log_granted(recruiting_pass)
+        return granted
+
+    def _add_manual(self, locked_user, days: int, granted_by) -> RecruitingPass:
+        starts_at = self.active_until(locked_user) or self._now()
+        return RecruitingPass.objects.create(
+            user=locked_user,
+            starts_at=starts_at,
+            expires_at=starts_at + timedelta(days=days),
+            source=RecruitingPass.Source.MANUAL,
+            granted_by_id=getattr(granted_by, "pk", granted_by),
+        )
 
     @staticmethod
     def _log_granted(recruiting_pass: RecruitingPass) -> None:

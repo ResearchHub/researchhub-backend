@@ -498,6 +498,14 @@ class RecruitingPass(DefaultModel):
         related_name="recruiting_passes",
         db_comment="The subscription it is a period of; null when granted by hand.",
     )
+    granted_by = models.ForeignKey(
+        USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+        db_comment="Staff member who granted it by hand; null for purchases.",
+    )
 
     objects = RecruitingPassQuerySet.as_manager()
 
@@ -511,3 +519,44 @@ class RecruitingPass(DefaultModel):
 
     def __str__(self):
         return f"Recruiting pass {self.id} for user {self.user_id}"
+
+
+class RecruitingPassInvite(DefaultModel):
+    """A hand grant waiting for the account of ``email`` to exist.
+
+    Staff add one for someone who has not signed up. The first time an account
+    has ``email`` as a verified address (email confirmed, or a social sign-up
+    whose provider vouches for it) the invite becomes a ``RecruitingPass`` of
+    ``days``, starting then. Deleting an unclaimed invite withdraws it.
+    """
+
+    email = models.EmailField(db_comment="Lowercased; matched to a verified address.")
+    days = models.PositiveSmallIntegerField()
+    created_by = models.ForeignKey(
+        USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+        db_comment="Staff member who left the invite; copied to the pass.",
+    )
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    recruiting_pass = models.OneToOneField(
+        RecruitingPass,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="invite",
+        db_comment="The pass the invite became; null until claimed.",
+    )
+
+    class Meta:
+        db_table = "research_ai_recruiting_pass_invite"
+        indexes = [models.Index(fields=["email"], name="ra_recruiting_invite_email")]
+
+    def save(self, *args, **kwargs):
+        self.email = self.email.strip().lower()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"Recruiting pass invite {self.id} for {self.email}"
