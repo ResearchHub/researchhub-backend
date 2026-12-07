@@ -296,6 +296,52 @@ class ApplyRunOutputTests(TestCase):
         self.assertEqual(item.fix_suggested_at, self.now)
         self.assertEqual(item.fix_note, note)
 
+    def test_confirmed_weakness_is_resolved_with_its_quote(self):
+        # Arrange
+        item = self._item("Old", state=KeyInsightItemState.CONFIRMED)
+        note = 'The update adds "90% power at alpha 0.05".'
+
+        # Act
+        self._apply(
+            retires={item.id: KeyInsightInactiveReason.RESOLVED},
+            fix_notes={item.id: note},
+        )
+
+        # Assert
+        item.refresh_from_db()
+        self.assertFalse(item.is_active)
+        self.assertEqual(item.state, KeyInsightItemState.CONFIRMED)
+        self.assertEqual(item.inactive_reason, KeyInsightInactiveReason.RESOLVED)
+        self.assertEqual(item.fix_note, note)
+        self.assertIsNone(item.fix_suggested_at)
+
+    def test_confirmed_weakness_without_a_quote_stays(self):
+        # Arrange
+        item = self._item("Old", state=KeyInsightItemState.CONFIRMED)
+
+        # Act
+        self._apply(retires={item.id: KeyInsightInactiveReason.RESOLVED})
+
+        # Assert
+        item.refresh_from_db()
+        self.assertTrue(item.is_active)
+        self.assertIsNone(item.fix_suggested_at)
+
+    def test_not_confirmed_weakness_only_gets_a_suggestion(self):
+        # Arrange
+        item = self._item("Old", state=KeyInsightItemState.NOT_CONFIRMED)
+
+        # Act
+        self._apply(
+            retires={item.id: KeyInsightInactiveReason.RESOLVED},
+            fix_notes={item.id: "Quote."},
+        )
+
+        # Assert
+        item.refresh_from_db()
+        self.assertTrue(item.is_active)
+        self.assertEqual(item.fix_suggested_at, self.now)
+
     def test_a_strength_is_never_resolved(self):
         # Arrange
         item = self._item("Old", item_type=KeyInsightItemType.STRENGTH)
