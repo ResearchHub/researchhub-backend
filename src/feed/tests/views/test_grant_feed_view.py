@@ -716,6 +716,9 @@ class GrantFeedViewTests(APITestCase):
             title="Preregistration 2",
         )
 
+        preregistration1.slug = "preregistration-1"
+        preregistration1.save(update_fields=["slug"])
+
         # Create a fundraise on preregistration1's unified document
         fundraise = Fundraise.objects.create(
             created_by=applicant1,
@@ -763,6 +766,7 @@ class GrantFeedViewTests(APITestCase):
         for app in applications:
             self.assertIn("applicant", app)
             self.assertIn("preregistration_post_id", app)
+            self.assertIn("preregistration_post_slug", app)
             self.assertIn("fundraise", app)
             self.assertNotIn("created_date", app)
             self.assertNotIn("key_insight", app)
@@ -786,6 +790,9 @@ class GrantFeedViewTests(APITestCase):
             app
             for app in applications
             if app["preregistration_post_id"] == preregistration1.id
+        )
+        self.assertEqual(
+            app_with_fundraise["preregistration_post_slug"], "preregistration-1"
         )
         self.assertIsNotNone(app_with_fundraise["fundraise"])
         fr = app_with_fundraise["fundraise"]
