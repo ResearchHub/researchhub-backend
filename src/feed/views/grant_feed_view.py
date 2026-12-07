@@ -6,7 +6,7 @@ and research grant postings.
 
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
-from django.db.models import Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.request import Request
@@ -181,6 +181,15 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
         )
         queryset = queryset.exclude(
             unified_document__grants__status__in=[Grant.PENDING, Grant.DECLINED]
+        )
+        # A grant-type post with no Grant row has nothing to fund or apply to,
+        # and the feed would ship it with `grant: null`.
+        queryset = queryset.filter(
+            Exists(
+                Grant.objects.filter(
+                    unified_document_id=OuterRef("unified_document_id")
+                )
+            )
         )
 
         # Organization is uncached and personalized; created_by stays uncached.

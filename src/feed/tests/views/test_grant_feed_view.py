@@ -1118,6 +1118,22 @@ class GrantFeedViewTests(APITestCase):
         self.assertNotIn("Declined Grant", titles)
         self.assertEqual(len(titles), 3)
 
+    def test_grant_posts_without_a_grant_excluded_from_feed(self):
+        """A grant-type post with no Grant row stays out of the feed."""
+        # Arrange
+        create_post(
+            created_by=self.moderator, document_type=GRANT, title="Grant-less RFP"
+        )
+        self.client.force_authenticate(self.user)
+
+        # Act
+        response = self.client.get("/api/grant_feed/")
+
+        # Assert
+        titles = [r["content_object"]["title"] for r in response.data["results"]]
+        self.assertNotIn("Grant-less RFP", titles)
+        self.assertEqual(len(titles), 3)
+
     def test_created_by_cache_key_isolates_per_user(self):
         """
         Cache key must differ by created_by so different users don't share results.
