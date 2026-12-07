@@ -162,7 +162,6 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
             "summary_first",
             "summary_second",
             "facts",
-            "finished_at",
             "last_run_at",
             "rechecked_at",
             "recheck_status",
@@ -198,8 +197,6 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
                 data["weakness_counts"].pop("fix_suggested")
         full = _view(self.context) == KeyInsightView.FULL
         data["facts"] = _visible_facts(instance.facts, full)
-        if full:
-            data["finished_by_id"] = instance.finished_by_id
         return data
 
 
@@ -255,9 +252,6 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
     editorial_feedback = serializers.SerializerMethodField()
     key_insight = serializers.SerializerMethodField()
     category_scores = serializers.SerializerMethodField()
-    proposal_edited_since = serializers.DateTimeField(
-        source="proposal_edited_at", read_only=True
-    )
     editor_flow_enabled = serializers.SerializerMethodField()
     is_assessed = serializers.SerializerMethodField()
 
@@ -283,7 +277,6 @@ class ProposalReviewSerializer(serializers.ModelSerializer):
             "editorial_feedback",
             "key_insight",
             "category_scores",
-            "proposal_edited_since",
             "editor_flow_enabled",
             "is_assessed",
         ]

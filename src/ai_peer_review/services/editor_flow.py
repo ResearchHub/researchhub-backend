@@ -1,8 +1,7 @@
 """
-The editor flow on key insights: editors mark points, finish the check
-("All clear"), and edit facts. Everything here is behind the
-``AI_REVIEW_EDITOR_FLOW`` setting: ``off``, ``on``, or a comma-separated
-list of grant (RFP) ids to pilot on.
+The editor flow on key insights: editors mark points and edit facts.
+Everything here is behind the ``AI_REVIEW_EDITOR_FLOW`` setting: ``off``,
+``on``, or a comma-separated list of grant (RFP) ids to pilot on.
 """
 
 from django.conf import settings
@@ -24,7 +23,6 @@ from ai_peer_review.services.report_access import (
     is_editor_or_moderator,
     key_insight_view,
 )
-from reputation.models import Bounty
 
 EDITOR_STATES = (
     KeyInsightItemState.CLEAR,
@@ -77,29 +75,6 @@ def review_notices_wait_for_award(unified_document_id: int | None) -> bool:
             unified_document_id=unified_document_id
         ).only("id", "grant_id")
     )
-
-
-def editor_has_started(review: ProposalReview) -> bool:
-    """
-    An editor acted on this proposal: a point is no longer ``clear``, the
-    check was finished ("All clear"), or a review bounty is open or being
-    assessed. From then on proposal saves do not re-run the AI on their own.
-    """
-    if ProposalKeyInsight.objects.filter(
-        proposal_review=review, finished_at__isnull=False
-    ).exists():
-        return True
-    if (
-        ProposalKeyInsightItem.objects.filter(key_insight__proposal_review=review)
-        .exclude(state=KeyInsightItemState.CLEAR)
-        .exists()
-    ):
-        return True
-    return Bounty.objects.filter(
-        unified_document_id=review.unified_document_id,
-        bounty_type=Bounty.Type.REVIEW,
-        status__in=(Bounty.OPEN, Bounty.ASSESSMENT),
-    ).exists()
 
 
 def require_flow(review: ProposalReview) -> None:
@@ -167,10 +142,6 @@ class EditorFlowService:
                 raise ValidationError(
                     {"detail": f"The point is {item.state} and cannot be changed."}
                 )
-            if item.key_insight.finished_at is not None:
-                raise ValidationError(
-                    {"detail": "The check is finished. Reopen it first."}
-                )
 
             now = timezone.now()
             fields = ["updated_date"]
@@ -204,9 +175,6 @@ class EditorFlowService:
         - ``accept``: the point is resolved and becomes inactive. Not while
           it is in review: award or close the bounty first.
         - ``dismiss``: the point stays as it is.
-
-        Works after "All clear" too, as the suggestion comes from an update
-        made after the editor finished.
         """
         action = data.get("fix")
         if action not in FIX_ACTIONS or len(data) != 1:
@@ -247,52 +215,6 @@ class EditorFlowService:
                 fields.append("fix_note")
             item.save(update_fields=fields)
         return item
-
-    def finish(self, review: ProposalReview, user) -> ProposalKeyInsight:
-        """
-        "All clear": marked points go back to ``clear`` and the check is
-        finished. Refused while a point is in review.
-        """
-        _require_editor(user)
-        require_flow(review)
-        with transaction.atomic():
-            key_insight = _completed_key_insight(review)
-            items = key_insight.items.select_for_update()
-            if items.filter(state=KeyInsightItemState.IN_REVIEW).exists():
-                raise ValidationError(
-                    {"detail": "Points are in review. Award or close the bounty first."}
-                )
-            now = timezone.now()
-            items.filter(state=KeyInsightItemState.NEEDS_REVIEW).update(
-                state=KeyInsightItemState.CLEAR,
-                state_changed_by=user,
-                state_changed_at=now,
-                updated_date=now,
-            )
-            key_insight.finished_by = user
-            key_insight.finished_at = now
-            key_insight.save(
-                update_fields=["finished_by", "finished_at", "updated_date"]
-            )
-            from ai_peer_review.services.ai_review_assessment import (
-                assess_ai_review,
-            )
-
-            assess_ai_review(review)
-        return key_insight
-
-    def reopen(self, review: ProposalReview, user) -> ProposalKeyInsight:
-        """Undo "All clear". Points stay as they are."""
-        _require_editor(user)
-        require_flow(review)
-        with transaction.atomic():
-            key_insight = _completed_key_insight(review)
-            key_insight.finished_by = None
-            key_insight.finished_at = None
-            key_insight.save(
-                update_fields=["finished_by", "finished_at", "updated_date"]
-            )
-        return key_insight
 
     def edit_fact(self, review: ProposalReview, user, data: dict) -> ProposalKeyInsight:
         """

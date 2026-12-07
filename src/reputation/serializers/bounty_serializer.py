@@ -15,6 +15,10 @@ from utils.http import get_user_from_request
 
 logger = logging.getLogger(__name__)
 
+# Set in the serializer context while a bounty is being serialized, so a bounty
+# reached from inside that payload can tell it is nested.
+SERIALIZING_BOUNTY_CONTEXT_KEY = "_rep_dbs_serializing_bounty"
+
 
 class SimpleHubSerializer(serializers.ModelSerializer):
     """Minimal hub serializer with just essential fields"""
@@ -63,6 +67,25 @@ class DynamicBountySerializer(DynamicModelFieldSerializer):
     class Meta:
         model = Bounty
         fields = "__all__"
+
+    def to_representation(self, bounty):
+        """Serialize a bounty, and any bounty inside its own payload by id only.
+
+        Several fields lead back to a bounty on the same context: the unified
+        document and the item list their bounties, the parent is a bounty, a
+        solution names its bounty, and the escrow's item is the document again.
+        With no context entry narrowing those fields the serializers call each
+        other until the interpreter runs out of stack. So a bounty reached
+        while another one is being serialized is only its id.
+        """
+        context = self.context
+        if context.get(SERIALIZING_BOUNTY_CONTEXT_KEY, False):
+            return {"id": bounty.id}
+        context[SERIALIZING_BOUNTY_CONTEXT_KEY] = True
+        try:
+            return super().to_representation(bounty)
+        finally:
+            context.pop(SERIALIZING_BOUNTY_CONTEXT_KEY, None)
 
     def get_created_by(self, bounty):
         context = self.context

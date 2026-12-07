@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -9,7 +10,7 @@ from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory, APITestCase
 
 from feed.views.grant_feed_view import GrantFeedViewSet
-from purchase.models import Fundraise, Grant, GrantApplication
+from purchase.models import Fundraise, Grant, GrantApplication, Purchase
 from purchase.related_models.constants.currency import USD
 from purchase.related_models.constants.rsc_exchange_currency import COIN_GECKO
 from purchase.related_models.funding_pool_model import FundingPool
@@ -124,6 +125,20 @@ class GrantFeedViewTests(APITestCase):
         """Test that unauthenticated users can access the grant feed (public access)"""
         response = self.client.get("/api/grant_feed/")
         self.assertEqual(response.status_code, 200)
+
+    def test_last_page_has_no_next_link(self):
+        # Arrange
+        self.client.force_authenticate(self.user)
+
+        # Act
+        first = self.client.get("/api/grant_feed/", {"page_size": 2})
+        last = self.client.get("/api/grant_feed/", {"page": 2, "page_size": 2})
+
+        # Assert
+        self.assertEqual(len(first.data["results"]), 2)
+        self.assertIsNotNone(first.data["next"])
+        self.assertEqual(len(last.data["results"]), 1)
+        self.assertIsNone(last.data["next"])
 
     def test_grant_feed_returns_all_grants(self):
         """
@@ -446,6 +461,127 @@ class GrantFeedViewTests(APITestCase):
         # Assert
         self.assertEqual(many_rows_overhead, few_rows_overhead)
         self.assertLessEqual(many_rows_overhead, 1)  # at most the rate lookup
+
+    def _give_rsc_to_pool(self, pool, user, amount):
+        return Purchase.objects.create(
+            user=user,
+            content_type=ContentType.objects.get_for_model(FundingPool),
+            object_id=pool.id,
+            purchase_method=Purchase.OFF_CHAIN,
+            purchase_type=Purchase.FUNDING_POOL_CONTRIBUTION,
+            paid_status=Purchase.PAID,
+            amount=str(amount),
+        )
+
+    def _pool_in(self, results, grant):
+        pools = [
+            entry_grant["funding_pool"]
+            for result in results
+            if (entry_grant := result["content_object"]["grant"])
+            and entry_grant["id"] == grant.id
+        ]
+        self.assertEqual(len(pools), 1, f"grant {grant.id} is not in the feed once")
+        return pools[0]
+
+    def test_pools_ship_their_top_contributors(self):
+        # Arrange
+        RscExchangeRate.objects.create(
+            price_source=COIN_GECKO, rate=0.5, real_rate=0.5, target_currency=USD
+        )
+        pool = self._create_pool(self.open_grant, holding="100")
+        funders = [
+            create_random_authenticated_user(f"grant_feed_funder_{i}") for i in range(4)
+        ]
+        for funder, amount in zip(funders, (10, 40, 30, 20)):
+            self._give_rsc_to_pool(pool, funder, amount)
+        self.client.force_authenticate(self.user)
+
+        # Act
+        response = self.client.get("/api/grant_feed/", {"status": "OPEN"})
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        contributors = self._pool_in(response.data["results"], self.open_grant)[
+            "contributors"
+        ]
+        self.assertEqual(contributors["total"], 4)
+        self.assertEqual(
+            [c["id"] for c in contributors["top"]],
+            [funders[1].id, funders[2].id, funders[3].id],
+        )
+        first = contributors["top"][0]
+        self.assertEqual(
+            set(first),
+            {"id", "first_name", "last_name", "author_profile", "total_contribution"},
+        )
+        self.assertEqual(first["author_profile"]["id"], funders[1].author_profile.id)
+        self.assertIn("profile_image", first["author_profile"])
+        self.assertEqual(first["total_contribution"], {"rsc": Decimal(40), "usd": 20})
+
+    def test_pool_without_contributors_ships_an_empty_list(self):
+        # Arrange
+        self._create_pool(self.open_grant)
+        self.client.force_authenticate(self.user)
+
+        # Act
+        response = self.client.get("/api/grant_feed/", {"status": "OPEN"})
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            self._pool_in(response.data["results"], self.open_grant)["contributors"],
+            {"total": 0, "top": []},
+        )
+
+    def test_pool_contributors_add_one_query_per_page(self):
+        # Arrange
+        RscExchangeRate.objects.create(
+            price_source=COIN_GECKO, rate=0.5, real_rate=0.5, target_currency=USD
+        )
+        self.client.force_authenticate(self.user)
+        pools = [
+            self._create_pool(
+                self._create_grant_post(f"Pooled {i}", "1000.00")[1], holding="10"
+            )
+            for i in range(5)
+        ]
+
+        def count_queries():
+            cache.clear()
+            with CaptureQueriesContext(connection) as ctx:
+                self.client.get("/api/grant_feed/", {"page_size": 100})
+            return len(ctx.captured_queries)
+
+        count_queries()  # warm per-process caches (content types)
+        without_contributors = count_queries()
+        for i, pool in enumerate(pools):
+            for j in range(4):
+                funder = create_random_authenticated_user(f"grant_feed_q_{i}_{j}")
+                self._give_rsc_to_pool(pool, funder, 10 + j)
+            self._give_daf_to_pool(pool, amount_cents=100)
+
+        # Act
+        with_contributors = count_queries()
+
+        # Assert: the funders' users come in one query, however many pools
+        # and funders the page holds.
+        self.assertEqual(with_contributors, without_contributors + 1)
+
+    def test_cache_warm_pages_ship_pool_contributors(self):
+        # Arrange
+        pool = self._create_pool(self.open_grant)
+        funder = create_random_authenticated_user("grant_feed_warm_funder")
+        self._give_rsc_to_pool(pool, funder, 10)
+
+        # Act
+        payload = GrantFeedViewSet.build_page_payload(1, segment=":public")
+
+        # Assert
+        contributors = self._pool_in(payload["results"], self.open_grant)[
+            "contributors"
+        ]
+        self.assertEqual(contributors["total"], 1)
+        self.assertEqual(contributors["top"][0]["id"], funder.id)
 
     def test_grant_feed_entry_serializer_fields(self):
         """Test that grant feed entries include the expected fields"""
@@ -980,6 +1116,22 @@ class GrantFeedViewTests(APITestCase):
         titles = [r["content_object"]["title"] for r in response.data["results"]]
         self.assertNotIn("Pending Grant", titles)
         self.assertNotIn("Declined Grant", titles)
+        self.assertEqual(len(titles), 3)
+
+    def test_grant_posts_without_a_grant_excluded_from_feed(self):
+        """A grant-type post with no Grant row stays out of the feed."""
+        # Arrange
+        create_post(
+            created_by=self.moderator, document_type=GRANT, title="Grant-less RFP"
+        )
+        self.client.force_authenticate(self.user)
+
+        # Act
+        response = self.client.get("/api/grant_feed/")
+
+        # Assert
+        titles = [r["content_object"]["title"] for r in response.data["results"]]
+        self.assertNotIn("Grant-less RFP", titles)
         self.assertEqual(len(titles), 3)
 
     def test_created_by_cache_key_isolates_per_user(self):

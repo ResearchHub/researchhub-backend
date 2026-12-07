@@ -16,17 +16,12 @@ from ai_peer_review.constants import (
     AI_REVIEW_SAVE_DELAY_SECONDS_DEFAULT,
     AI_RUN_LOCK_SECONDS,
     AI_RUN_STALE_SECONDS,
-    AI_WEAKNESS_RECHECK_DAILY_CAP_PER_PROPOSAL_DEFAULT,
 )
 from ai_peer_review.models import (
     ProposalKeyInsight,
     ProposalReview,
     RecheckStatus,
     Status,
-)
-from ai_peer_review.services.editor_flow import (
-    editor_flow_enabled,
-    editor_has_started,
 )
 from ai_peer_review.services.proposal_review_service import (
     get_proposal_markdown,
@@ -41,12 +36,10 @@ logger = logging.getLogger(__name__)
 # Run kinds, used in cache keys and caps.
 REVIEW = "pr"
 KEY_INSIGHTS = "ki"
-WEAKNESS_RECHECK = "rc"
 
 # Skip reasons.
 SKIP_DAILY_LIMIT = "daily_limit"
 SKIP_UNCHANGED = "unchanged"
-SKIP_EDITOR_STARTED = "editor_started"
 
 
 class AutoRunGuardsService:
@@ -168,11 +161,6 @@ class AutoRunGuardsService:
                 "AI_REVIEW_DAILY_CAP_PER_PROPOSAL",
                 AI_REVIEW_DAILY_CAP_PER_PROPOSAL_DEFAULT,
             )
-        elif kind == WEAKNESS_RECHECK:
-            cap = AutoRunGuardsService._setting(
-                "AI_WEAKNESS_RECHECK_DAILY_CAP_PER_PROPOSAL",
-                AI_WEAKNESS_RECHECK_DAILY_CAP_PER_PROPOSAL_DEFAULT,
-            )
         else:
             cap = AutoRunGuardsService._setting(
                 "AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL",
@@ -258,8 +246,6 @@ class AutoRunGuardsService:
         * Always skip if no grant (management / product rule).
         * Skip if a run is in flight (PROCESSING, not stale).
         * Unless ``force``: skip when the proposal text is unchanged.
-        * Unless ``force``, with the editor flow on: skip once an editor has
-          started (the caller notes that the proposal was edited).
         * Always: the proposal's daily cap.
         """
         if review.grant_id is None:
@@ -270,9 +256,6 @@ class AutoRunGuardsService:
 
         if not force and AutoRunGuardsService.is_unchanged(review):
             return True, SKIP_UNCHANGED
-
-        if not force and editor_flow_enabled(review) and editor_has_started(review):
-            return True, SKIP_EDITOR_STARTED
 
         if not AutoRunGuardsService.take_daily_slot(REVIEW, review.unified_document_id):
             return True, SKIP_DAILY_LIMIT
