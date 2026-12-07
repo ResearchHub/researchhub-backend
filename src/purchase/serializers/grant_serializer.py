@@ -324,3 +324,16 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             "last_name": author.last_name,
             "profile_image": profile_image,
         }
+
+
+class DynamicGrantDetailSerializer(DynamicGrantSerializer):
+    """A single grant with the full text of its RFP.
+
+    Feeds serialize many grants with ``DynamicGrantSerializer``, and reading
+    each body is a storage read, so only the detail view adds it.
+    """
+
+    body = serializers.SerializerMethodField()
+
+    def get_body(self, grant):
+        return grant.get_body()

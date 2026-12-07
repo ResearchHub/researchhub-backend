@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
+from django.core.files.base import ContentFile
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -76,6 +77,40 @@ class GrantViewTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["organization"], "National Science Foundation")
         self.assertEqual(response.data["amount"]["usd"], 50000.0)
+
+    def test_retrieve_grant_unauthenticated_includes_body(self):
+        """Anyone can read a public grant, with the full text of its RFP."""
+        # Arrange
+        self.post.discussion_src.save("rfp.md", ContentFile(b"# Call\nApply by May."))
+
+        # Act
+        response = self.client.get(f"/api/grant/{self.grant.id}/")
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["organization"], "National Science Foundation")
+        self.assertEqual(response.data["body"], "# Call\nApply by May.")
+
+    def test_retrieve_hidden_grant_unauthenticated(self):
+        """Anonymous requests can't read grants that aren't public."""
+        cases = [
+            ("pending", Grant.PENDING, True),
+            ("declined", Grant.DECLINED, True),
+            ("private", Grant.OPEN, False),
+        ]
+        for name, grant_status, is_public in cases:
+            with self.subTest(name):
+                # Arrange
+                self.grant.status = grant_status
+                self.grant.save(update_fields=["status"])
+                self.post.unified_document.is_public = is_public
+                self.post.unified_document.save(update_fields=["is_public"])
+
+                # Act
+                response = self.client.get(f"/api/grant/{self.grant.id}/")
+
+                # Assert
+                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_create_grant_as_moderator(self):
         """Test that moderators can create grants"""
