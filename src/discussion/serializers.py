@@ -23,6 +23,10 @@ ORDERING_SCORE_ANNOTATION = Count("id", filter=Q(votes__vote_type=Vote.UPVOTE)) 
     "id", filter=Q(votes__vote_type=Vote.DOWNVOTE)
 )
 
+# Set in the serializer context while a flag is being serialized, so a flag
+# reached from inside that payload can tell it is nested.
+SERIALIZING_FLAG_CONTEXT_KEY = "_dis_dfs_serializing_flag"
+
 
 class DynamicFlagSerializer(DynamicModelFieldSerializer):
     item = serializers.SerializerMethodField()
@@ -34,6 +38,23 @@ class DynamicFlagSerializer(DynamicModelFieldSerializer):
     class Meta:
         model = Flag
         fields = "__all__"
+
+    def to_representation(self, flag):
+        """Serialize a flag, and the flag inside its own payload by id only.
+
+        A flag embeds its verdict, and the verdict embeds its flag again on the
+        same context. With no context entry narrowing either field the two
+        serializers call each other until the interpreter runs out of stack.
+        So a flag reached while another one is being serialized is only its id.
+        """
+        context = self.context
+        if context.get(SERIALIZING_FLAG_CONTEXT_KEY, False):
+            return {"id": flag.id}
+        context[SERIALIZING_FLAG_CONTEXT_KEY] = True
+        try:
+            return super().to_representation(flag)
+        finally:
+            context.pop(SERIALIZING_FLAG_CONTEXT_KEY, None)
 
     def get_item(self, flag):
         context = self.context
