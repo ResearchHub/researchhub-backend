@@ -78,8 +78,8 @@ class GrantViewTests(APITestCase):
         self.assertEqual(response.data["organization"], "National Science Foundation")
         self.assertEqual(response.data["amount"]["usd"], 50000.0)
 
-    def test_retrieve_grant_unauthenticated_includes_body(self):
-        """Anyone can read a public grant, with the full text of its RFP."""
+    def test_retrieve_grant_unauthenticated_includes_title_and_body(self):
+        """Anyone can read a public grant, with the title and text of its RFP."""
         # Arrange
         self.post.discussion_src.save("rfp.md", ContentFile(b"# Call\nApply by May."))
 
@@ -89,6 +89,7 @@ class GrantViewTests(APITestCase):
         # Assert
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["organization"], "National Science Foundation")
+        self.assertEqual(response.data["title"], self.post.title)
         self.assertEqual(response.data["body"], "# Call\nApply by May.")
 
     def test_retrieve_hidden_grant_unauthenticated(self):
