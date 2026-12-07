@@ -179,9 +179,18 @@ class Grant(DefaultModel):
         if self.organization:
             parts.append(f"Organization: {self.organization}")
         parts.append(self.description or "")
-        post = self.unified_document.posts.first()
-        if post:
-            body = post.get_full_markdown() or post.renderable_text
-            if body:
-                parts.append(body)
+        parts.append(self.get_body() or "")
         return "\n\n".join(p for p in parts if p).strip()
+
+    def get_body(self):
+        """The full text of the `GRANT` post: its Markdown, or its plain text
+        for posts without a stored body. `None` without a post or text.
+
+        Reading the Markdown is a storage read, so call this for one grant at a
+        time rather than for every grant in a feed.
+        """
+        posts = self.unified_document.posts.all()
+        if not posts:
+            return None
+        post = posts[0]
+        return post.get_full_markdown() or post.renderable_text or None

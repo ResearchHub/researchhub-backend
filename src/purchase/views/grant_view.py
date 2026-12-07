@@ -12,7 +12,10 @@ from feed.views.grant_cache_mixin import GrantCacheMixin
 from purchase.models import Grant, GrantApplication
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.serializers.grant_create_serializer import GrantCreateSerializer
-from purchase.serializers.grant_serializer import DynamicGrantSerializer
+from purchase.serializers.grant_serializer import (
+    DynamicGrantDetailSerializer,
+    DynamicGrantSerializer,
+)
 from purchase.services.fundraise_service import FundraiseService
 from purchase.services.grant_application_service import GrantApplicationService
 from purchase.services.grant_service import GrantModerationService
@@ -52,10 +55,20 @@ class GrantViewSet(viewsets.ModelViewSet):
         return super().dispatch(request, *args, **kwargs)
 
     def get_permissions(self):
-        """Moderators only for update/delete; any authenticated user can create/view."""
+        """
+        Moderators only for update/delete; anyone can view one grant; any
+        authenticated user can create and list.
+        """
         if self.action in ["update", "partial_update", "destroy"]:
             return [IsModerator()]
+        if self.action == "retrieve":
+            return [AllowAny()]
         return super().get_permissions()
+
+    def get_serializer_class(self):
+        if self.action == "retrieve":
+            return DynamicGrantDetailSerializer
+        return super().get_serializer_class()
 
     def _invalidate_grant_feed_cache(self):
         GrantCacheMixin.invalidate_grant_feed_cache()
