@@ -1026,6 +1026,7 @@ class PostSerializerTests(AWSMockTestCase):
         )
         prereg_post = ResearchhubPost.objects.create(
             title="Proposal",
+            slug="proposal",
             created_by=applicant,
             document_type=document_type.PREREGISTRATION,
             unified_document=prereg_doc,
@@ -1059,6 +1060,7 @@ class PostSerializerTests(AWSMockTestCase):
         data = PostSerializer(grant_post, context=context).data
         app = data["grant"]["applications"][0]
         self.assertEqual(app["preregistration_post_id"], prereg_post.id)
+        self.assertEqual(app["preregistration_post_slug"], "proposal")
         self.assertIsNotNone(app["key_insight"])
         self.assertEqual(app["key_insight"]["tldr"], "Summary line.")
         self.assertEqual(len(app["key_insight"]["items"]), 1)
