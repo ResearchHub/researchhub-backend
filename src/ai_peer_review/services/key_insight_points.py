@@ -7,6 +7,8 @@ retire for each one, plus new points. Nothing is deleted:
 - Only an open point (``clear``, no reviewer answers) can be reworded.
 - The AI retires only open points. For a point a person acted on, a retire
   sets ``fix_suggested_at`` and the editor decides.
+- A confirmed weakness the AI finds fixed is resolved without an editor,
+  with a ``fix_note`` quoting the fix. Its state stays ``confirmed``.
 - At most ``MAX_ACTIVE_PER_TYPE`` active strengths and weaknesses; new points
   beyond that are dropped.
 """
@@ -309,13 +311,24 @@ def apply_run_output(
         if reason is not None:
             if item.item_type == KeyInsightItemType.STRENGTH:
                 reason = KeyInsightInactiveReason.OUTDATED
+            fix_note = output.fix_notes.get(item.id, "")
             if is_open(item):
                 item.inactive_reason = reason
                 item.inactive_at = now
                 changed.append(item)
+            elif (
+                item.state == KeyInsightItemState.CONFIRMED
+                and item.item_type == KeyInsightItemType.WEAKNESS
+            ):
+                if reason == KeyInsightInactiveReason.RESOLVED and fix_note:
+                    item.inactive_reason = reason
+                    item.inactive_at = now
+                    item.fix_note = fix_note
+                    item.fix_suggested_at = None
+                    changed.append(item)
             elif item.fix_suggested_at is None:
                 item.fix_suggested_at = now
-                item.fix_note = output.fix_notes.get(item.id, "")
+                item.fix_note = fix_note
                 changed.append(item)
             continue
         text = output.updates.get(item.id)

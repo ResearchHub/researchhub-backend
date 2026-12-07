@@ -26,7 +26,6 @@ from ai_peer_review.services.report_access import (
 
 EDITOR_STATES = (
     KeyInsightItemState.CLEAR,
-    KeyInsightItemState.NEEDS_REVIEW,
     KeyInsightItemState.REMOVED,
 )
 # A bounty or the award decides these; an editor cannot change them here.
@@ -117,9 +116,9 @@ def _clean_question(value) -> str | None:
 class EditorFlowService:
     def update_item(self, item_id: int, user, data: dict) -> ProposalKeyInsightItem:
         """
-        An editor's change to one point: ``state`` (clear, needs_review,
-        removed) and/or ``reviewer_question``. Setting ``clear`` or
-        ``needs_review`` on a removed or retired point restores it.
+        An editor's change to one point: ``state`` (clear or removed) and/or
+        ``reviewer_question``. Setting ``clear`` on a removed or retired point
+        restores it.
         ``fix`` (accept or dismiss) answers the AI's suggestion that an update
         fixes the point, on its own in the body.
         """
@@ -155,7 +154,8 @@ class EditorFlowService:
                     item.inactive_reason = ""
                     item.inactive_at = None
                     item.fix_note = ""
-                    fields += ["inactive_reason", "inactive_at", "fix_note"]
+                    item.bounty = None
+                    fields += ["inactive_reason", "inactive_at", "fix_note", "bounty"]
                 if state != item.state:
                     item.state = state
                     item.state_changed_by = user
@@ -172,8 +172,10 @@ class EditorFlowService:
         The editor's answer to the AI's suggestion that an update fixes the
         point (``fix_note``). The AI never retires a point here by itself.
 
-        - ``accept``: the point is resolved and becomes inactive. Not while
-          it is in review: award or close the bounty first.
+        - ``accept``: the point is resolved and becomes inactive. A point in
+          review also leaves its bounty: it goes back to ``clear``, so the
+          award and the reviews no longer ask for it. It keeps the bounty
+          link, so the bounty card can say the point was resolved.
         - ``dismiss``: the point stays as it is.
         """
         action = data.get("fix")
@@ -192,10 +194,6 @@ class EditorFlowService:
             require_flow(item.key_insight.proposal_review)
             if item.fix_suggested_at is None or not item.is_active:
                 raise ValidationError({"fix": "No AI fix to answer on this point."})
-            if action == FIX_ACCEPT and item.state == KeyInsightItemState.IN_REVIEW:
-                raise ValidationError(
-                    {"fix": "The point is in review. Award or close the bounty first."}
-                )
             now = timezone.now()
             fields = ["fix_suggested_at", "updated_date"]
             item.fix_suggested_at = None
@@ -210,6 +208,9 @@ class EditorFlowService:
                     "state_changed_by",
                     "state_changed_at",
                 ]
+                if item.state == KeyInsightItemState.IN_REVIEW:
+                    item.state = KeyInsightItemState.CLEAR
+                    fields.append("state")
             else:
                 item.fix_note = ""
                 fields.append("fix_note")

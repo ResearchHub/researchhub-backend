@@ -2,8 +2,10 @@ from decimal import Decimal
 from unittest import TestCase as PlainTestCase
 from unittest.mock import patch
 
+from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -19,7 +21,9 @@ from ai_peer_review.models import (
 )
 from ai_peer_review.services.editor_flow import editor_flow_enabled, merge_facts
 from ai_peer_review.services.proposal_review_service import proposal_input_hash
+from ai_peer_review.services.review_bounty_points import resolved_points_of_bounty
 from purchase.models import Grant, GrantApplication
+from reputation.models import Bounty, Escrow
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
@@ -130,21 +134,19 @@ class MarkPointTests(EditorFlowTestBase):
         self.assertEqual(self.point.state, KeyInsightItemState.CLEAR)
 
     @ON
-    def test_editor_marks_a_point_and_sets_its_question(self):
+    def test_editor_sets_a_question_but_cannot_mark_a_point(self):
         # Act
-        response = self._patch_item(
-            self.editor,
-            self.point,
-            {"state": "needs_review", "reviewer_question": " Is n justified? "},
+        question = self._patch_item(
+            self.editor, self.point, {"reviewer_question": " Is n justified? "}
         )
+        mark = self._patch_item(self.editor, self.point, {"state": "needs_review"})
 
         # Assert
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(question.status_code, status.HTTP_200_OK)
+        self.assertEqual(mark.status_code, status.HTTP_400_BAD_REQUEST)
         self.point.refresh_from_db()
-        self.assertEqual(self.point.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertEqual(self.point.state, KeyInsightItemState.CLEAR)
         self.assertEqual(self.point.reviewer_question, "Is n justified?")
-        self.assertEqual(self.point.state_changed_by, self.editor)
-        self.assertIsNotNone(self.point.state_changed_at)
 
     @ON
     def test_authors_and_others_cannot_mark(self):
@@ -200,15 +202,127 @@ class MarkPointTests(EditorFlowTestBase):
 
         # Act
         self._patch_item(self.editor, removed, {"state": "clear"})
-        self._patch_item(self.editor, retired, {"state": "needs_review"})
+        self._patch_item(self.editor, retired, {"state": "clear"})
 
         # Assert
         removed.refresh_from_db()
         retired.refresh_from_db()
         self.assertTrue(removed.is_active)
         self.assertTrue(retired.is_active)
-        self.assertEqual(retired.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertEqual(retired.state, KeyInsightItemState.CLEAR)
         self.assertIsNone(retired.inactive_at)
+
+
+class AcceptFixTests(EditorFlowTestBase):
+    def _fixed(self, label, **fields):
+        return self._item(
+            label, fix_suggested_at=timezone.now(), fix_note="Now justified.", **fields
+        )
+
+    @ON
+    def test_accepting_a_fix_in_review_takes_the_point_off_the_bounty(self):
+        # Arrange
+        bounty = _review_bounty(self.editor, self.post)
+        item = self._fixed("In review", state=KeyInsightItemState.IN_REVIEW)
+        item.bounty = bounty
+        item.save()
+
+        # Act
+        response = self._patch_item(self.editor, item, {"fix": "accept"})
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        item.refresh_from_db()
+        self.assertEqual(item.state, KeyInsightItemState.CLEAR)
+        self.assertEqual(item.inactive_reason, KeyInsightInactiveReason.RESOLVED)
+        self.assertIsNone(item.fix_suggested_at)
+        self.assertEqual(item.state_changed_by, self.editor)
+        # The link stays so the bounty card can say the point was resolved.
+        self.assertEqual(item.bounty_id, bounty.id)
+        self.assertEqual(
+            resolved_points_of_bounty(bounty), [{"id": item.id, "label": "In review"}]
+        )
+
+    @ON
+    def test_accepting_a_fix_on_a_decided_point_keeps_its_outcome(self):
+        # Arrange
+        item = self._fixed("Decided", state=KeyInsightItemState.CONFIRMED)
+
+        # Act
+        response = self._patch_item(self.editor, item, {"fix": "accept"})
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        item.refresh_from_db()
+        self.assertEqual(item.state, KeyInsightItemState.CONFIRMED)
+        self.assertEqual(item.inactive_reason, KeyInsightInactiveReason.RESOLVED)
+
+    @ON
+    def test_dismissing_a_fix_in_review_leaves_the_point_on_the_bounty(self):
+        # Arrange
+        item = self._fixed("In review", state=KeyInsightItemState.IN_REVIEW)
+
+        # Act
+        response = self._patch_item(self.editor, item, {"fix": "dismiss"})
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        item.refresh_from_db()
+        self.assertEqual(item.state, KeyInsightItemState.IN_REVIEW)
+        self.assertTrue(item.is_active)
+        self.assertEqual(item.fix_note, "")
+
+    @ON
+    def test_restoring_a_resolved_point_drops_the_bounty_link(self):
+        # Arrange
+        bounty = _review_bounty(self.editor, self.post)
+        item = self._fixed("In review", state=KeyInsightItemState.IN_REVIEW)
+        item.bounty = bounty
+        item.save()
+        self._patch_item(self.editor, item, {"fix": "accept"})
+
+        # Act
+        response = self._patch_item(self.editor, item, {"state": "clear"})
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        item.refresh_from_db()
+        self.assertTrue(item.is_active)
+        self.assertIsNone(item.bounty_id)
+        self.assertEqual(resolved_points_of_bounty(bounty), [])
+
+    def test_bounty_lists_no_resolved_points_while_the_setting_is_off(self):
+        # Arrange
+        bounty = _review_bounty(self.editor, self.post)
+        self._item(
+            "Resolved",
+            bounty=bounty,
+            inactive_reason=KeyInsightInactiveReason.RESOLVED,
+        )
+
+        # Act
+        with self.assertNumQueries(0):
+            points = resolved_points_of_bounty(bounty)
+
+        # Assert
+        self.assertEqual(points, [])
+
+
+def _review_bounty(user, post):
+    return Bounty.objects.create(
+        created_by=user,
+        amount=Decimal(100),
+        bounty_type=Bounty.Type.REVIEW,
+        unified_document=post.unified_document,
+        item_content_type=ContentType.objects.get_for_model(post),
+        item_object_id=post.id,
+        escrow=Escrow.objects.create(
+            created_by=user,
+            hold_type=Escrow.BOUNTY,
+            content_type=ContentType.objects.get_for_model(post),
+            object_id=post.id,
+        ),
+    )
 
 
 class FactTests(EditorFlowTestBase):
