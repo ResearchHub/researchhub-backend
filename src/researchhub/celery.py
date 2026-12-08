@@ -234,6 +234,28 @@ app.conf.beat_schedule = {
             "expires": 55,
         },
     },
+    # Prospect signals: X without Grok every 4 hours, and with Grok once a
+    # day, at 02:45 UTC, between two runs without (each takes under an hour).
+    "research-ai-prospect-signals": {
+        "task": "research_ai.tasks.run_prospect_signals_task",
+        "schedule": crontab(hour="*/4", minute=15),
+        "kwargs": {"include_grok": False},
+        "options": {
+            "priority": 5,
+            "queue": QUEUE_AGENTS,
+            "expires": 30 * 60,
+        },
+    },
+    "research-ai-prospect-signals-grok": {
+        "task": "research_ai.tasks.run_prospect_signals_task",
+        "schedule": crontab(hour=2, minute=45),
+        "kwargs": {"include_grok": True},
+        "options": {
+            "priority": 5,
+            "queue": QUEUE_AGENTS,
+            "expires": 30 * 60,
+        },
+    },
     "research-ai-purge-agent-files": {
         "task": "research_ai.tasks.purge_agent_files",
         "schedule": crontab(minute=20),
