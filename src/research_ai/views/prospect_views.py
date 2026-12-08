@@ -3,9 +3,10 @@ done.
 
 ``prospects/leads/`` lists the leads (``signal``, ``status``, ``source``,
 ``q``, ``sort``, ``page``) and ``prospects/leads/<id>/`` sets one's status;
-``prospects/watchlist/`` lists and adds the accounts every run reads, and
-``prospects/watchlist/<id>/`` removes one; ``prospects/runs/`` shows the run
-running and the last one finished, and starts a run.
+``prospects/watchlist/`` lists the accounts every run reads and adds a list
+of handles to them, and ``prospects/watchlist/<id>/`` removes one;
+``prospects/runs/`` shows the run running and the last one finished, and
+starts a run.
 """
 
 from django.conf import settings
@@ -17,9 +18,8 @@ from rest_framework.views import APIView
 
 from research_ai.models import ProspectLead, ProspectRun, ProspectWatchlistAccount
 from research_ai.services.prospect_signals.prospect_service import (
+    MAX_HANDLES_PER_ADD,
     SORTS,
-    AccountExistsError,
-    InvalidHandleError,
     ProspectService,
 )
 from research_ai.services.prospect_signals.run_service import ProspectRunService
@@ -114,8 +114,13 @@ class LeadStatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(ProspectLead.Status.choices)
 
 
-class AddAccountSerializer(serializers.Serializer):
-    handle = serializers.CharField(max_length=32)
+class AddAccountsSerializer(serializers.Serializer):
+    handles = serializers.ListField(
+        # A pasted list may hold blanks; they are skipped.
+        child=serializers.CharField(max_length=64, allow_blank=True),
+        allow_empty=False,
+        max_length=MAX_HANDLES_PER_ADD,
+    )
     note = serializers.CharField(required=False, allow_blank=True, default="")
 
 
@@ -168,25 +173,23 @@ class ProspectWatchlistView(APIView):
         return Response({"results": AccountSerializer(accounts, many=True).data})
 
     def post(self, request):
-        body = AddAccountSerializer(data=request.data)
+        """Add ``handles`` (with or without @). 200 with the accounts
+        ``added``, the handles ``already_listed`` and the ``invalid`` entries:
+        one bad handle does not stop the rest."""
+        body = AddAccountsSerializer(data=request.data)
         body.is_valid(raise_exception=True)
-        try:
-            account = self.service_class().add_account(
-                body.validated_data["handle"],
-                body.validated_data["note"],
-                request.user,
-            )
-        except InvalidHandleError:
-            return Response(
-                {"handle": ["Not an X handle: 1 to 15 letters, digits or _."]},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        except AccountExistsError as error:
-            return Response(
-                {"detail": f"@{error} is on the watchlist already."},
-                status=status.HTTP_409_CONFLICT,
-            )
-        return Response(AccountSerializer(account).data, status=status.HTTP_201_CREATED)
+        result = self.service_class().add_accounts(
+            body.validated_data["handles"],
+            body.validated_data["note"],
+            request.user,
+        )
+        return Response(
+            {
+                "added": AccountSerializer(result.added, many=True).data,
+                "already_listed": result.already_listed,
+                "invalid": result.invalid,
+            }
+        )
 
 
 class ProspectWatchlistAccountView(APIView):

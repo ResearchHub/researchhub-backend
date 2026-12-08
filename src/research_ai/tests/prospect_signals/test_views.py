@@ -212,13 +212,9 @@ class LeadTests(ModeratorTestCase):
 
 
 class WatchlistTests(ModeratorTestCase):
-    def setUp(self):
-        super().setUp()
-        ProspectWatchlistAccount.all_objects.all().delete()
-
     def test_lists_accounts_by_handle_ignoring_case(self):
         # Arrange
-        ProspectWatchlistAccount.objects.create(handle="beta", source="listed")
+        ProspectWatchlistAccount.objects.create(handle="beta", source="manual")
         ProspectWatchlistAccount.objects.create(
             handle="Alpha",
             source="found",
@@ -227,7 +223,7 @@ class WatchlistTests(ModeratorTestCase):
             why="Wants a trial.",
             post_url="https://x.com/Alpha/status/1",
         )
-        ProspectWatchlistAccount.objects.create(handle="gone", source="listed").delete()
+        ProspectWatchlistAccount.objects.create(handle="gone", source="manual").delete()
 
         # Act
         response = self.client.get(f"{BASE}/watchlist/")
@@ -253,45 +249,63 @@ class WatchlistTests(ModeratorTestCase):
         )
         self.assertEqual((rows[0]["found_by"], rows[1]["found_by"]), ("grok", ""))
 
-    def test_adds_a_handle_by_hand(self):
+    def test_adds_a_list_of_handles_by_hand(self):
         # Act
         response = self.client.post(
             f"{BASE}/watchlist/",
-            {"handle": " @ex_new ", "note": "Met at a conference."},
+            {"handles": [" @ex_new ", "ex_other"], "note": "Met at a conference."},
             format="json",
         )
 
         # Assert
-        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.status_code, 200)
+        added = response.data["added"]
+        self.assertEqual([a["handle"] for a in added], ["ex_new", "ex_other"])
         self.assertEqual(
-            (response.data["handle"], response.data["source"], response.data["why"]),
-            ("ex_new", "manual", "Met at a conference."),
+            (added[0]["source"], added[0]["why"]), ("manual", "Met at a conference.")
+        )
+        self.assertEqual(
+            (response.data["already_listed"], response.data["invalid"]), ([], [])
         )
         account = ProspectWatchlistAccount.objects.get(handle="ex_new")
         self.assertEqual(account.added_by, self.moderator)
 
-    def test_refuses_what_is_not_a_handle(self):
+    def test_adds_what_it_can_and_says_what_it_left_out(self):
+        # Arrange
+        ProspectWatchlistAccount.objects.create(handle="Ex_Funder", source="found")
+        handles = [
+            "ex_new",
+            "ex_funder",
+            "has space",
+            "@EX_NEW",
+            "a" * 16,
+            "dash-ed",
+            "@",
+            "",
+        ]
+
+        # Act
+        response = self.client.post(
+            f"{BASE}/watchlist/", {"handles": handles}, format="json"
+        )
+
+        # Assert: a handle given twice is added once, whatever its case.
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([a["handle"] for a in response.data["added"]], ["ex_new"])
+        self.assertEqual(response.data["already_listed"], ["Ex_Funder"])
+        self.assertEqual(response.data["invalid"], ["has space", "a" * 16, "dash-ed"])
+        self.assertEqual(ProspectWatchlistAccount.objects.count(), 2)
+
+    def test_refuses_a_body_without_handles(self):
         # Act
         responses = [
-            self.client.post(f"{BASE}/watchlist/", {"handle": h}, format="json")
-            for h in ("", "@", "has space", "a" * 16, "dash-ed")
+            self.client.post(f"{BASE}/watchlist/", body, format="json")
+            for body in ({}, {"handles": []}, {"handles": "ex_new"}, {"handle": "ex"})
         ]
 
         # Assert
         self.assertEqual({r.status_code for r in responses}, {400})
-
-    def test_refuses_a_handle_already_on_it_whatever_the_case(self):
-        # Arrange
-        ProspectWatchlistAccount.objects.create(handle="Ex_Funder", source="listed")
-
-        # Act
-        response = self.client.post(
-            f"{BASE}/watchlist/", {"handle": "ex_funder"}, format="json"
-        )
-
-        # Assert
-        self.assertEqual(response.status_code, 409)
-        self.assertIn("detail", response.data)
+        self.assertEqual(ProspectWatchlistAccount.objects.count(), 0)
 
     def test_removes_and_restores_an_account(self):
         # Arrange
@@ -304,15 +318,15 @@ class WatchlistTests(ModeratorTestCase):
         again = self.client.delete(f"{BASE}/watchlist/{account.id}/")
         listed = self.client.get(f"{BASE}/watchlist/")
         restored = self.client.post(
-            f"{BASE}/watchlist/", {"handle": "Ex_Funder"}, format="json"
+            f"{BASE}/watchlist/", {"handles": ["Ex_Funder"]}, format="json"
         )
 
         # Assert
         self.assertEqual((removed.status_code, again.status_code), (204, 404))
         self.assertEqual(listed.data["results"], [])
-        self.assertEqual(restored.status_code, 201)
-        self.assertEqual(restored.data["id"], account.id)
-        self.assertEqual(restored.data["source"], "manual")
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(restored.data["added"][0]["id"], account.id)
+        self.assertEqual(restored.data["added"][0]["source"], "manual")
         self.assertEqual(ProspectWatchlistAccount.all_objects.count(), 1)
 
     def test_delete_of_an_unknown_account_is_404(self):

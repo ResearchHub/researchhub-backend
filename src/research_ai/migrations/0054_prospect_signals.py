@@ -311,7 +311,6 @@ class Migration(migrations.Migration):
                     "source",
                     models.CharField(
                         choices=[
-                            ("listed", "Starting list"),
                             ("found", "Found by a run"),
                             ("manual", "Added by a moderator"),
                         ],

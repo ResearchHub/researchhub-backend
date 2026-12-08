@@ -29,8 +29,9 @@ class FakeX(XClient):
 
     A watchlist query (``from:``) returns the posts of the authors it names,
     an intent query the ``intent`` posts; only posts newer than ``since_id``,
-    on one page. ``lookup`` holds the posts read by id. ``refuse`` makes every
-    request fail with that error.
+    newest first, on one page unless ``page_size`` splits them. ``lookup``
+    holds the posts read by id. ``refuse`` makes every request fail with that
+    error.
     """
 
     def __init__(
@@ -41,6 +42,7 @@ class FakeX(XClient):
         intent: list[dict] = (),
         lookup: list[dict] = (),
         refuse: XError | None = None,
+        page_size: int | None = None,
     ):
         super().__init__("test-token")
         self.users = {user["id"]: user for user in users}
@@ -48,6 +50,7 @@ class FakeX(XClient):
         self.intent = list(intent)
         self.lookup = {post["id"]: post for post in lookup}
         self.refuse = refuse
+        self.page_size = page_size
         self.calls: list[tuple[str, dict]] = []
 
     def get(self, path: str, params: dict) -> dict:
@@ -77,10 +80,15 @@ class FakeX(XClient):
             key=lambda post: int(post["id"]),
             reverse=True,
         )
-        page = self._page(data)
-        page["meta"] = {"result_count": len(data)}
-        if data:
-            page["meta"]["newest_id"] = data[0]["id"]
+        start = int(params.get("next_token") or 0)
+        end = start + (self.page_size or len(data))
+        shown = data[start:end]
+        page = self._page(shown)
+        page["meta"] = {"result_count": len(shown)}
+        if shown:
+            page["meta"]["newest_id"] = shown[0]["id"]
+        if end < len(data):
+            page["meta"]["next_token"] = str(end)
         return page
 
     def _page(self, data: list[dict]) -> dict:
@@ -137,13 +145,16 @@ def verdict(post_id: str, **overrides) -> dict:
 
 
 class FakeClassifier:
-    """Claude, with a verdict ready per post id; others are judged "none"."""
+    """Claude, with a verdict ready per post id; others are judged "none".
+    The posts in ``skip`` get no verdict, as when their batch fails."""
 
-    def __init__(self, verdicts: dict[str, dict] | None = None):
+    def __init__(self, verdicts: dict[str, dict] | None = None, skip=()):
         self.verdicts = verdicts or {}
+        self.skip = set(skip)
         self.judged: list[str] = []
 
     def classify(self, posts: list[dict], *, until=None) -> dict[str, dict]:
+        posts = [post for post in posts if post["id"] not in self.skip]
         self.judged += [post["id"] for post in posts]
         return {
             post["id"]: self.verdicts.get(post["id"])

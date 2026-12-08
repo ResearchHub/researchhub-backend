@@ -28,9 +28,6 @@ from research_ai.services.prospect_signals.run_service import (
     ProspectRunService,
     run_in_parallel,
 )
-from research_ai.services.prospect_signals.starting_watchlist import (
-    STARTING_WATCHLIST,
-)
 from research_ai.tests.prospect_signals.fakes import (
     FakeClassifier,
     FakeGrok,
@@ -53,7 +50,7 @@ USERS = [
 
 def _account(handle, **fields):
     return ProspectWatchlistAccount.objects.create(
-        handle=handle, source=fields.pop("source", "listed"), **fields
+        handle=handle, source=fields.pop("source", "manual"), **fields
     )
 
 
@@ -78,19 +75,7 @@ def _seen():
 
 class ProspectRunTestCase(TestCase):
     def setUp(self):
-        # The migration's starting list would put 108 accounts in each query.
-        ProspectWatchlistAccount.all_objects.all().delete()
         _account("ex_funder")
-
-
-class StartingWatchlistTests(TestCase):
-    def test_the_migration_seeds_the_starting_list(self):
-        # Act
-        listed = ProspectWatchlistAccount.objects.filter(source="listed")
-
-        # Assert
-        self.assertEqual(listed.count(), len(STARTING_WATCHLIST))
-        self.assertTrue(listed.filter(handle=STARTING_WATCHLIST[0][0]).exists())
 
 
 class RunTests(ProspectRunTestCase):
@@ -202,6 +187,51 @@ class RunTests(ProspectRunTestCase):
         self.assertTrue(all("since_id" not in c for c in x.searches()))
         self.assertEqual(run.posts_read, 1)
         self.assertEqual(classifier.judged, ["101"])
+
+    def test_a_post_left_unjudged_is_read_and_judged_next_run(self):
+        # Arrange: Claude gives no verdict on 102, as when its batch fails.
+        x = FakeX(users=USERS, watchlist=[x_post("101", "u1"), x_post("102", "u1")])
+        service = _service(x, FakeClassifier(skip={"102"}))
+        _run(service)
+        cursors_after_first = ProspectQueryCursor.objects.count()
+        x.calls.clear()
+        classifier = FakeClassifier({"102": verdict("102")})
+
+        # Act
+        run = _run(_service(x, classifier))
+
+        # Assert: the query's cursor stayed, so X returns 102 again.
+        self.assertEqual(cursors_after_first, 0)
+        self.assertNotIn("since_id", x.searches()[0])
+        self.assertEqual(classifier.judged, ["102"])
+        self.assertEqual(run.leads_found, 1)
+        self.assertEqual(_seen(), {"101", "102"})
+        self.assertEqual(ProspectQueryCursor.objects.count(), 1)
+
+    def test_a_query_cut_short_by_the_budget_is_read_from_the_start_again(self):
+        # Arrange: three posts, two to a page, and a budget of two.
+        x = FakeX(
+            users=USERS,
+            watchlist=[x_post(i, "u1") for i in ("101", "102", "103")],
+            page_size=2,
+        )
+        first = FakeClassifier()
+        with patch.object(config, "MAX_POSTS_PER_RUN", 2):
+            _run(_service(x, first))
+        cursors_after_first = ProspectQueryCursor.objects.count()
+        x.calls.clear()
+        second = FakeClassifier()
+
+        # Act
+        _run(_service(x, second))
+
+        # Assert: X pages newest first, so 101 was left unread. A cursor at
+        # 103 would have hidden it for good.
+        self.assertCountEqual(first.judged, ["103", "102"])
+        self.assertEqual(cursors_after_first, 0)
+        self.assertNotIn("since_id", x.searches()[0])
+        self.assertEqual(second.judged, ["101"])
+        self.assertEqual(ProspectQueryCursor.objects.filter(newest_id="103").count(), 1)
 
     def test_found_people_are_read_as_watchlist_next_run(self):
         # Arrange
@@ -451,6 +481,26 @@ class GrokTests(ProspectRunTestCase):
         # Assert
         self.assertEqual(run.status, "done")
         self.assertIsNone(run.grok_cost_usd)
+
+    def test_the_long_look_back_waits_for_a_run_in_which_grok_searched(self):
+        # Arrange: one run without a key, one in which every topic fails.
+        x = self._x()
+        with override_settings(XAI_API_KEY=""):
+            keyless = ProspectRunService(
+                x_client=x, classifier=FakeClassifier(), run_parallel=sequential
+            )
+            _run(keyless, include_grok=True)
+        failed = _run(_service(x, FakeClassifier(), FakeGrok({})), include_grok=True)
+        grok = self._grok()
+
+        # Act
+        _run(_service(x, FakeClassifier(), grok), include_grok=True)
+
+        # Assert
+        self.assertEqual(failed.status, "done")
+        self.assertIsNone(failed.grok_cost_usd)
+        ninety_days_ago = (timezone.now() - timedelta(days=90)).date().isoformat()
+        self.assertEqual(grok.bodies[0]["tools"][0]["from_date"], ninety_days_ago)
 
 
 class RunInParallelTests(TestCase):

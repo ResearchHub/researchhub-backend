@@ -14,6 +14,9 @@
 
 Nothing is written until the end, in one transaction: a run that dies leaves
 cursors and seen posts as they were, so its posts are read again next time.
+A query's cursor moves only when the run read all of its new posts and Claude
+judged every one of them worth judging; otherwise the next run reads them
+again (seen posts are not judged twice).
 Only one run is running at a time, and a run past ``config.RUN_SECONDS``
 from when it was asked for has failed.
 """
@@ -74,10 +77,12 @@ class _Cursor:
 @dataclass
 class _Collected:
     """What a run read: X's replies, as ``{"source", "query", "response"}``,
-    the cursors they moved, and what Grok cost."""
+    the cursors they moved, how many posts the searches returned, and what
+    Grok cost (``None`` unless a Grok search succeeded)."""
 
     pages: list[dict] = field(default_factory=list)
     cursors: dict[str, _Cursor] = field(default_factory=dict)
+    read: int = 0
     grok_cost_usd: Decimal | None = None
 
 
@@ -246,6 +251,9 @@ class ProspectRunService:
             candidates, until=until - timedelta(seconds=config.CLOSING_SECONDS)
         )
         leads = posts.build_leads(candidates, verdicts)
+        self._hold_cursors(
+            collected, {post["id"] for post in candidates} - set(verdicts)
+        )
         # Only judged posts count as seen, so a skipped batch is retried.
         # Posts Grok named whose authors are too small count too: Grok would
         # name them again every run, and X charges for each look.
@@ -280,28 +288,14 @@ class ProspectRunService:
         collected = _Collected()
         errors: list[XError] = []
         now = timezone.now()
-        remaining = config.MAX_POSTS_PER_RUN
         for source, query in queries:
+            remaining = config.MAX_POSTS_PER_RUN - collected.read
             if remaining <= 0:
                 logger.info("prospect signals: post budget spent; skipped a query")
                 continue
-            key = posts.query_key(query)
-            cursor = stored.get(key)
-            fresh = cursor is not None and now - cursor.set_at < CURSOR_MAX_AGE
-            since_id = cursor.newest_id if fresh else None
+            cursor = stored.get(posts.query_key(query))
             try:
-                for page in x_client.search_recent(query, since_id, remaining):
-                    collected.pages.append(
-                        {"source": source, "query": query, "response": page}
-                    )
-                    meta = page.get("meta", {})
-                    remaining -= meta.get("result_count", 0)
-                    # Pages run newest first, so only the first page's
-                    # newest_id moves the cursor.
-                    newest = meta.get("newest_id")
-                    known = collected.cursors.get(key) or cursor
-                    if newest and int(newest) > int(known.newest_id if known else 0):
-                        collected.cursors[key] = _Cursor(newest, now)
+                self._search(x_client, source, query, cursor, now, remaining, collected)
             except XRateLimitedError as exc:
                 errors.append(exc)
                 logger.warning("prospect signals: stopping collection: %s", exc)
@@ -312,6 +306,56 @@ class ProspectRunService:
         if errors and not collected.pages:
             raise RunFailedError(f"X refused every query: {errors[-1]}"[:255])
         return collected
+
+    @staticmethod
+    def _search(
+        x_client: XClient,
+        source: str,
+        query: str,
+        cursor: ProspectQueryCursor | None,
+        now: datetime,
+        limit: int,
+        collected: _Collected,
+    ) -> None:
+        """Read one query's posts since its cursor into ``collected``.
+
+        The cursor moves only once the query is drained. X pages newest
+        first, so a query cut short by the post budget or by an error still
+        has older posts unread, and moving the cursor would skip them for good.
+        """
+        fresh = cursor is not None and now - cursor.set_at < CURSOR_MAX_AGE
+        newest = None
+        drained = False
+        pages = x_client.search_recent(
+            query, cursor.newest_id if fresh else None, limit
+        )
+        for page in pages:
+            collected.pages.append({"source": source, "query": query, "response": page})
+            meta = page.get("meta", {})
+            collected.read += meta.get("result_count", 0)
+            # The first page holds the query's newest post.
+            newest = newest or meta.get("newest_id")
+            drained = not meta.get("next_token")
+        if drained and newest and int(newest) > int(cursor.newest_id if cursor else 0):
+            collected.cursors[posts.query_key(query)] = _Cursor(newest, now)
+
+    @staticmethod
+    def _hold_cursors(collected: _Collected, unjudged: set[str]) -> None:
+        """Leave a query's cursor where it was when Claude gave no verdict on
+        one of its posts (a failed batch, a rate limit, no time left): the
+        next run reads the query again and judges what is not yet seen."""
+        if not unjudged:
+            return
+        for entry in collected.pages:
+            key = posts.query_key(entry["query"])
+            if key not in collected.cursors:
+                continue
+            read = {post["id"] for post in entry["response"].get("data", [])}
+            if read & unjudged:
+                del collected.cursors[key]
+                logger.warning(
+                    "prospect signals: a query's posts went unjudged; its cursor stays"
+                )
 
     def _collect_grok(
         self,
@@ -326,8 +370,13 @@ class ProspectRunService:
         Grok only points at posts. Their text, author and follower count come
         from X, so that nothing Grok misremembers or makes up reaches a lead.
         """
+        # Only a run in which Grok did search counts: one that asked for
+        # Grok before the key was set, or whose every topic failed, has no
+        # cost recorded and leaves the long first look-back still to do.
         earlier = (
-            ProspectRun.objects.filter(include_grok=True, status=_Status.DONE)
+            ProspectRun.objects.filter(
+                include_grok=True, status=_Status.DONE, grok_cost_usd__isnull=False
+            )
             .exclude(id=run.id)
             .exists()
         )
@@ -340,6 +389,7 @@ class ProspectRunService:
             [lambda body=body: grok.post(body) for body in bodies]
         )
         ticks = 0
+        searched = False
         named: list[tuple[str, list[str]]] = []
         for topic, outcome in zip(config.GROK_TOPICS, outcomes, strict=True):
             if isinstance(outcome, Exception):
@@ -347,12 +397,14 @@ class ProspectRunService:
                     "prospect signals: Grok search failed (%s): %s", outcome, topic
                 )
                 continue
+            searched = True
             ticks += (outcome.get("usage") or {}).get("cost_in_usd_ticks") or 0
             ids = posts.grok_post_ids(outcome, config.GROK_MAX_POSTS_PER_TOPIC)
             named.append((topic, ids))
-        collected.grok_cost_usd = (Decimal(ticks) / XAI_TICKS_PER_USD).quantize(
-            Decimal("0.01")
-        )
+        if searched:
+            collected.grok_cost_usd = (Decimal(ticks) / XAI_TICKS_PER_USD).quantize(
+                Decimal("0.01")
+            )
         asked = self._seen({post_id for _, ids in named for post_id in ids})
         for topic, ids in named:
             new = [post_id for post_id in ids if post_id not in asked]

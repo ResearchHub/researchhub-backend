@@ -12,7 +12,9 @@ from research_ai.models import ProspectLead, ProspectWatchlistAccount
 
 LEADS_PAGE_SIZE = 50
 # X's rule for a handle: 1 to 15 letters, digits and underscores.
-HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+HANDLE = re.compile(r"^\w{1,15}$", re.ASCII)
+# How many handles one request may add.
+MAX_HANDLES_PER_ADD = 500
 SORTS = {
     "score": ("-score", "-found_at", "-id"),
     "newest": ("-found_at", "-score", "-id"),
@@ -33,6 +35,16 @@ class LeadPage:
     page: int
     page_size: int
     leads: list[ProspectLead]
+
+
+@dataclass(frozen=True)
+class AddedAccounts:
+    """What adding a list of handles did: the accounts added, the handles on
+    the watchlist already, and the entries that are not X handles."""
+
+    added: list[ProspectWatchlistAccount]
+    already_listed: list[str]
+    invalid: list[str]
 
 
 def normalized_handle(handle: str) -> str:
@@ -94,6 +106,24 @@ class ProspectService:
 
     def watchlist(self) -> list[ProspectWatchlistAccount]:
         return list(ProspectWatchlistAccount.objects.order_by(Lower("handle"), "id"))
+
+    def add_accounts(self, handles: list[str], note: str, user) -> AddedAccounts:
+        """Add each handle by hand, in the order given, a repeated one once."""
+        result = AddedAccounts(added=[], already_listed=[], invalid=[])
+        tried: set[str] = set()
+        for raw in handles:
+            entry = raw.strip()
+            key = entry.removeprefix("@").lower()
+            if not key or key in tried:
+                continue
+            tried.add(key)
+            try:
+                result.added.append(self.add_account(entry, note, user))
+            except InvalidHandleError:
+                result.invalid.append(entry)
+            except AccountExistsError as error:
+                result.already_listed.append(str(error))
+        return result
 
     def add_account(self, handle: str, note: str, user) -> ProspectWatchlistAccount:
         """Add the handle by hand, or restore it if it was removed. Raises

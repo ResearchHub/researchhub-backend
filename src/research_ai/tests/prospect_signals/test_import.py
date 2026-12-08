@@ -73,7 +73,6 @@ STATE = {
 
 class ImportCommandTests(TestCase):
     def setUp(self):
-        ProspectWatchlistAccount.all_objects.all().delete()
         self.dir = Path(tempfile.mkdtemp())
         lines = [
             json.dumps(_lead("11", summary="First verdict.")),

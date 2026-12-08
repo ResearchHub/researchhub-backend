@@ -136,21 +136,7 @@ class ProspectImportService:
             if handle.lower() in known:
                 continue
             known.add(handle.lower())
-            found_by = entry.get("found_by") or ""
-            kind = entry.get("kind") or ""
-            accounts.append(
-                ProspectWatchlistAccount(
-                    handle=handle,
-                    name=entry.get("name") or "",
-                    followers=entry.get("followers") or 0,
-                    kind=kind if kind in _KINDS else "",
-                    source=ProspectWatchlistAccount.Source.FOUND,
-                    found_by=found_by if found_by in _FOUND_BY else "",
-                    why=entry.get("why") or "",
-                    post_url=entry.get("post") or "",
-                    added_at=_time(entry.get("found_at")) or timezone.now(),
-                )
-            )
+            accounts.append(_found_account(handle, entry))
         ProspectWatchlistAccount.objects.bulk_create(accounts)
         counts.accounts_added = len(accounts)
 
@@ -170,6 +156,22 @@ class ProspectImportService:
                 query_key=key, defaults={"newest_id": newest_id, "set_at": set_at}
             )
             counts.cursors_set += 1
+
+
+def _found_account(handle: str, entry: dict) -> ProspectWatchlistAccount:
+    found_by = entry.get("found_by") or ""
+    kind = entry.get("kind") or ""
+    return ProspectWatchlistAccount(
+        handle=handle,
+        name=entry.get("name") or "",
+        followers=entry.get("followers") or 0,
+        kind=kind if kind in _KINDS else "",
+        source=ProspectWatchlistAccount.Source.FOUND,
+        found_by=found_by if found_by in _FOUND_BY else "",
+        why=entry.get("why") or "",
+        post_url=entry.get("post") or "",
+        added_at=_time(entry.get("found_at")) or timezone.now(),
+    )
 
 
 def _time(value: str | None) -> datetime | None:

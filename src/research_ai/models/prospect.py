@@ -33,7 +33,6 @@ class ProspectWatchlistAccount(DefaultModel, SoftDeletableModel):
     """
 
     class Source(models.TextChoices):
-        LISTED = "listed", "Starting list"
         FOUND = "found", "Found by a run"
         MANUAL = "manual", "Added by a moderator"
 
