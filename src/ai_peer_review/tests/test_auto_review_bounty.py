@@ -3,8 +3,11 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.contrib.contenttypes.models import ContentType
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APITestCase
 
 from ai_peer_review.models import (
     KeyInsightInactiveReason,
@@ -19,10 +22,12 @@ from ai_peer_review.services.auto_review_bounty import open_auto_review_bounty
 from ai_peer_review.services.proposal_key_insights_service import (
     ProposalKeyInsightsService,
 )
+from purchase.models import Balance
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
 from reputation.models import Bounty, BountyFee
+from researchhub_comment.models import RhCommentModel, RhCommentThreadModel
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import PREREGISTRATION
 from user.related_models.user_model import FOUNDATION_EMAIL
@@ -32,7 +37,7 @@ ON = override_settings(AI_REVIEW_EDITOR_FLOW="on")
 
 
 @patch.object(RscExchangeRate, "usd_to_rsc", return_value=300.4)
-class AutoReviewBountyTests(TestCase):
+class AutoReviewBountyTests(APITestCase):
     def setUp(self):
         create_user(email="bank@researchhub.com")
         self.foundation = create_user(email=FOUNDATION_EMAIL)
@@ -98,6 +103,122 @@ class AutoReviewBountyTests(TestCase):
         self.assertIn("Small sample", text)
         self.assertIn("No control", text)
         self.assertEqual(bounty.item.thread.object_id, self.post.id)
+
+    @ON
+    def test_opens_without_charging_the_foundation(self, _rate):
+        # Arrange
+        before = self.foundation.get_balance()
+
+        # Act
+        bounty = open_auto_review_bounty(self.review.id)
+
+        # Assert
+        self.assertEqual(self.foundation.get_balance(), before)
+        self.assertEqual(bounty.escrow.amount_holding, Decimal(300))
+
+    def _review_comment(self):
+        reviewer = create_random_authenticated_user("arb_reviewer")
+        thread = RhCommentThreadModel.objects.create(
+            content_object=self.post, created_by=reviewer, updated_by=reviewer
+        )
+        return RhCommentModel.objects.create(
+            thread=thread,
+            created_by=reviewer,
+            updated_by=reviewer,
+            comment_content_json={"ops": [{"insert": "My review"}]},
+        )
+
+    def _award(self, bounty, comment, amount, decide=True):
+        self.client.force_authenticate(self.foundation)
+        outcomes = [
+            {"item_id": item.id, "outcome": "confirmed"}
+            for item in (self.first, self.second)
+        ]
+        return self.client.post(
+            f"/api/bounty/{bounty.id}/approve_bounty/",
+            {
+                "solutions": [
+                    {
+                        "content_type": "rhcommentmodel",
+                        "object_id": comment.id,
+                        "amount": amount,
+                    }
+                ],
+                "key_insight_outcomes": outcomes if decide else [],
+            },
+            format="json",
+        )
+
+    @ON
+    def test_the_first_award_pays_the_amount_and_fees_once(self, _rate):
+        # Arrange
+        bounty = open_auto_review_bounty(self.review.id)
+        before = self.foundation.get_balance()
+
+        # Act
+        first = self._award(bounty, self._review_comment(), 100)
+        second = self._award(bounty, self._review_comment(), 50, decide=False)
+
+        # Assert
+        self.assertEqual(first.status_code, status.HTTP_200_OK, first.data)
+        self.assertEqual(second.status_code, status.HTTP_200_OK, second.data)
+        # 300 RSC plus 9% fees, charged once.
+        self.assertEqual(before - self.foundation.get_balance(), Decimal(327))
+
+    @ON
+    def test_award_is_refused_when_the_foundation_cannot_pay(self, _rate):
+        # Arrange
+        bounty = open_auto_review_bounty(self.review.id)
+        Balance.objects.create(
+            user=self.foundation,
+            content_type=ContentType.objects.get_for_model(BountyFee),
+            object_id=1,
+            amount=f"-{self.foundation.get_balance() - 100}",
+        )
+        before = self.foundation.get_balance()
+        comment = self._review_comment()
+
+        # Act
+        response = self._award(bounty, comment, 100)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_402_PAYMENT_REQUIRED)
+        self.assertEqual(self.foundation.get_balance(), before)
+        bounty.escrow.refresh_from_db()
+        self.assertEqual(bounty.escrow.amount_holding, Decimal(300))
+        self.assertEqual(bounty.escrow.amount_paid, 0)
+
+    @ON
+    def test_an_unpaid_bounty_refunds_nothing_when_it_expires(self, _rate):
+        # Arrange
+        bounty = open_auto_review_bounty(self.review.id)
+        before = self.foundation.get_balance()
+
+        # Act
+        closed = bounty.close(Bounty.EXPIRED)
+
+        # Assert
+        self.assertTrue(closed)
+        self.assertEqual(self.foundation.get_balance(), before)
+        bounty.refresh_from_db()
+        bounty.escrow.refresh_from_db()
+        self.assertEqual(bounty.status, Bounty.EXPIRED)
+        self.assertEqual(bounty.escrow.amount_holding, 0)
+        self.assertEqual(bounty.escrow.status, bounty.escrow.EXPIRED)
+
+    @ON
+    def test_a_paid_bounty_refunds_what_is_left_when_it_expires(self, _rate):
+        # Arrange
+        bounty = open_auto_review_bounty(self.review.id)
+        self._award(bounty, self._review_comment(), 100)
+        before = self.foundation.get_balance()
+
+        # Act
+        bounty.refresh_from_db()
+        bounty.close(Bounty.EXPIRED)
+
+        # Assert
+        self.assertEqual(self.foundation.get_balance() - before, Decimal(200))
 
     def test_nothing_while_the_setting_is_off(self, _rate):
         # Act

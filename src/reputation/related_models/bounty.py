@@ -185,8 +185,10 @@ class Bounty(DefaultModel):
 
         Returns False, with nothing refunded, if any funder's refund fails.
         """
+        from reputation.services.pay_on_award_service import is_unpaid
         from user.models import User
 
+        unpaid = is_unpaid(self)
         proportions = self.get_bounty_proportions()
         escrow_status = None
         if status == self.EXPIRED:
@@ -208,6 +210,13 @@ class Bounty(DefaultModel):
                     bounty_amount,
                     self.escrow.amount_holding,
                 )
+                if unpaid and user_id == self.created_by_id:
+                    # Nobody paid this share in, so nobody gets it back.
+                    self.escrow.amount_holding -= refund_amount
+                    self.escrow.save(update_fields=["amount_holding", "updated_date"])
+                    if escrow_status == Escrow.EXPIRED:
+                        self.escrow.set_expired_status(should_save=True)
+                    continue
                 user = User.objects.get(id=user_id)
                 refunded = self.escrow.refund(user, refund_amount, status=escrow_status)
                 if not refunded:

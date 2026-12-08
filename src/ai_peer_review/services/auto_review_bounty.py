@@ -6,6 +6,9 @@ When key insights finish and the proposal has never had a review bounty, the
 Foundation account opens one: $150 in RSC for 30 days, asking reviewers to
 check every active weakness. A proposal gets one review bounty only, so later
 runs never open another, and weaknesses found after it opened stay off it.
+
+It opens unpaid: the Foundation pays at the first award
+(``reputation.services.pay_on_award_service``).
 """
 
 import logging
@@ -31,10 +34,10 @@ from ai_peer_review.services.review_bounty_points import (
     link_new_bounty_points,
 )
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
+from reputation.constants.bounty import MINIMUM_BOUNTY_AMOUNT_RSC
 from reputation.models import Bounty, Contribution
 from reputation.tasks import create_contribution
-from reputation.utils import deduct_bounty_fees
-from reputation.views.bounty_view import _create_bounty, _create_bounty_checks
+from reputation.views.bounty_view import _create_bounty
 from researchhub_comment.constants.rh_comment_content_types import TIPTAP
 from researchhub_comment.constants.rh_comment_thread_types import GENERIC_COMMENT
 from researchhub_comment.models import RhCommentModel, RhCommentThreadModel
@@ -90,7 +93,12 @@ def open_auto_review_bounty(review_id: int) -> Bounty | None:
     post = review.unified_document.posts.first()
     funder = User.objects.get_foundation_account()
     amount = _amount_rsc()
-    if post is None or funder is None or amount is None:
+    if (
+        post is None
+        or funder is None
+        or not amount
+        or amount < MINIMUM_BOUNTY_AMOUNT_RSC
+    ):
         logger.warning(
             "auto review bounty: missing post, Foundation or rate, review=%s",
             review_id,
@@ -109,17 +117,6 @@ def open_auto_review_bounty(review_id: int) -> Bounty | None:
         items = _weaknesses(review)
         if not items:
             return None
-
-        funder = User.objects.select_for_update().get(pk=funder.pk)
-        checked = _create_bounty_checks(funder, amount, RhCommentModel.__name__.lower())
-        if not isinstance(checked, tuple):
-            logger.warning(
-                "auto review bounty: refused (%s), review=%s",
-                checked.data.get("detail"),
-                review_id,
-            )
-            return None
-        amount, fee_amount, rh_fee, dao_fee, current_bounty_fee = checked
 
         points = BountyPoints(review=review, items=items)
         data = {
@@ -149,7 +146,7 @@ def open_auto_review_bounty(review_id: int) -> Bounty | None:
             }
         )
 
-        deduct_bounty_fees(funder, fee_amount, rh_fee, dao_fee, current_bounty_fee)
+        # Nothing is charged now; the fees are charged with the amount at award.
         bounty = _create_bounty(
             funder,
             {
@@ -158,11 +155,11 @@ def open_auto_review_bounty(review_id: int) -> Bounty | None:
                 "expiration_date": timezone.now() + timedelta(days=LENGTH_DAYS),
             },
             amount,
-            fee_amount,
-            current_bounty_fee,
+            Decimal(0),
+            None,
             RhCommentModel.__name__.lower(),
             comment.id,
-            rh_fee=rh_fee,
+            balance_required=False,
         )
         link_new_bounty_points(points, bounty, funder)
 
