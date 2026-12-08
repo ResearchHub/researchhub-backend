@@ -2,9 +2,10 @@
 Key insight points on a review bounty, behind the editor flow setting.
 
 - The Foundation or a moderator opens a review bounty with points picked
-  from the key insights. The points go ``in_review`` and link to it, and the
-  bounty's text lists them with their questions. Points are fixed once the
-  bounty exists.
+  from the key insights. After the first key insights the Foundation opens
+  one by itself with every weakness (``auto_review_bounty``). The points go
+  ``in_review`` and link to it, and the bounty's text lists them with their
+  questions. Points are fixed once the bounty exists.
 - One open review bounty per proposal.
 - When the bounty expires or is cancelled, its points go back to
   ``needs_review`` and can go on the next bounty.
