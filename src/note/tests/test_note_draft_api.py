@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from note.models import GrantSettings, Note, NoteContent
+from note.models import GrantSettings, Note, NoteContent, PreregistrationSettings
 from note.services.note_creation_service import NoteCreationService
 from oauth.tests.helpers import (
     API_RESOURCE,
@@ -47,7 +47,7 @@ class NoteDraftApiTests(APITestCase):
             selected_grant=selected_grant,
         )
 
-    def _rfp(self, status=Grant.OPEN, title="Ocean RFP"):
+    def _rfp(self, status=Grant.OPEN, title="Ocean RFP", **fields):
         """An RFP that another user published."""
         post = create_post(created_by=self.funder, document_type=GRANT, title=title)
         return Grant.objects.create(
@@ -55,7 +55,11 @@ class NoteDraftApiTests(APITestCase):
             unified_document=post.unified_document,
             amount=Decimal(50000),
             status=status,
+            **fields,
         )
+
+    def _proposal_draft(self, rfp):
+        return self._create_draft(document_type=PREREGISTRATION, selected_grant=rfp)
 
     def _submit(self, note):
         """Publishes ``note`` as a proposal awaiting moderation; returns its post."""
@@ -311,6 +315,200 @@ class NoteDraftApiTests(APITestCase):
         self.assertIn("proposal draft", read.data["detail"])
         self.assertEqual(updated.status_code, 400)
         self.assertFalse(GrantSettings.objects.filter(note=draft).exists())
+
+    def test_reads_the_proposal_details_with_what_submitting_needs(self):
+        # Arrange
+        rfp = self._rfp(application_visibility=Grant.APPLICATION_VISIBILITY_OPTIONAL)
+        rfp_post = rfp.unified_document.posts.get()
+        draft = self._proposal_draft(rfp)
+
+        # Act
+        response = self._call("get", f"{URL}{draft.id}/proposal_settings/")
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["applies_to"],
+            {
+                "id": rfp.id,
+                "title": "Ocean RFP",
+                "post_id": rfp_post.id,
+                "slug": rfp_post.slug,
+                "funding_mechanism": Grant.FUNDING,
+                "application_visibility": Grant.APPLICATION_VISIBILITY_OPTIONAL,
+                "accepts_applications": True,
+            },
+        )
+        self.assertIsNone(response.data["funding_goal"])
+        self.assertIsNone(response.data["visibility"])
+        self.assertEqual(
+            response.data["missing"], ["title", "funding_goal", "cover_image"]
+        )
+        self.assertTrue(response.data["url"].endswith(f"?note={draft.id}"))
+
+    def test_updates_the_proposal_details(self):
+        # Arrange
+        rfp = self._rfp()
+        other = self._rfp(
+            title="Reef RFP",
+            application_visibility=Grant.APPLICATION_VISIBILITY_OPTIONAL,
+        )
+        draft = self._proposal_draft(rfp)
+        draft.title = "Coral heat tolerance across reefs"
+        draft.save(update_fields=["title"])
+
+        # Act
+        response = self._call(
+            "patch",
+            f"{URL}{draft.id}/proposal_settings/",
+            {"rfp_id": other.id, "funding_goal": 25000, "visibility": "Private"},
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["applies_to"]["id"], other.id)
+        self.assertEqual(response.data["funding_goal"], "25000.00")
+        self.assertEqual(response.data["visibility"], "private")
+        self.assertEqual(response.data["missing"], ["cover_image"])
+        draft.refresh_from_db()
+        self.assertEqual(draft.selected_grant, other)
+        settings = PreregistrationSettings.objects.get(note=draft)
+        self.assertEqual(settings.goal_amount, Decimal("25000.00"))
+        self.assertEqual(settings.goal_currency, "USD")
+        self.assertFalse(settings.is_public)
+
+    def test_rejects_proposal_details_that_the_rfp_rules_out(self):
+        # Arrange
+        award = self._rfp(funding_mechanism=Grant.AWARD)
+        private = self._rfp(application_visibility=Grant.APPLICATION_VISIBILITY_PRIVATE)
+        public = self._rfp(application_visibility=Grant.APPLICATION_VISIBILITY_PUBLIC)
+        cases = {
+            "a goal for an award": (award, {"funding_goal": 1000}),
+            "a goal when switching to an award": (
+                public,
+                {"rfp_id": award.id, "funding_goal": 1000},
+            ),
+            "public for private proposals": (private, {"visibility": "public"}),
+            "private for public proposals": (public, {"visibility": "private"}),
+            "a closed RFP": (public, {"rfp_id": self._rfp(Grant.CLOSED).id}),
+            "an unknown RFP": (public, {"rfp_id": 999999}),
+            "a goal of zero": (public, {"funding_goal": 0}),
+            "an unknown visibility": (public, {"visibility": "sometimes"}),
+            "nothing": (public, {}),
+        }
+        for case, (rfp, data) in cases.items():
+            with self.subTest(case):
+                # Arrange
+                draft = self._proposal_draft(rfp)
+
+                # Act
+                response = self._call(
+                    "patch", f"{URL}{draft.id}/proposal_settings/", data
+                )
+
+                # Assert
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("detail", response.data)
+                draft.refresh_from_db()
+                self.assertEqual(draft.selected_grant, rfp)
+                self.assertFalse(
+                    PreregistrationSettings.objects.filter(note=draft).exists()
+                )
+
+    def test_switching_the_rfp_clears_saved_details_it_rules_out(self):
+        optional = Grant.APPLICATION_VISIBILITY_OPTIONAL
+        cases = {
+            "an award": (
+                self._rfp(
+                    funding_mechanism=Grant.AWARD, application_visibility=optional
+                ),
+                None,
+                "public",
+            ),
+            "private proposals": (
+                self._rfp(application_visibility=Grant.APPLICATION_VISIBILITY_PRIVATE),
+                "25000.00",
+                None,
+            ),
+            "an RFP that allows both": (
+                self._rfp(application_visibility=optional),
+                "25000.00",
+                "public",
+            ),
+        }
+        for case, (rfp, want_goal, want_visibility) in cases.items():
+            with self.subTest(case):
+                # Arrange
+                draft = self._proposal_draft(self._rfp(application_visibility=optional))
+                PreregistrationSettings.objects.create(
+                    note=draft,
+                    goal_amount=Decimal(25000),
+                    goal_currency="USD",
+                    is_public=True,
+                )
+
+                # Act
+                response = self._call(
+                    "patch", f"{URL}{draft.id}/proposal_settings/", {"rfp_id": rfp.id}
+                )
+
+                # Assert
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["applies_to"]["id"], rfp.id)
+                self.assertEqual(response.data["funding_goal"], want_goal)
+                self.assertEqual(response.data["visibility"], want_visibility)
+
+    def test_submitted_proposal_details_are_read_only(self):
+        # Arrange
+        draft = self._proposal_draft(self._rfp())
+        self._submit(draft)
+
+        # Act
+        read = self._call("get", f"{URL}{draft.id}/proposal_settings/")
+        updated = self._call(
+            "patch", f"{URL}{draft.id}/proposal_settings/", {"funding_goal": 1000}
+        )
+
+        # Assert
+        self.assertEqual(read.status_code, 200)
+        self.assertTrue(read.data["published"])
+        self.assertEqual(read.data["missing"], [])
+        # The submitted proposal's own document decides it, not the draft form.
+        self.assertEqual(read.data["visibility"], "public")
+        self.assertEqual(updated.status_code, 409)
+        self.assertFalse(PreregistrationSettings.objects.filter(note=draft).exists())
+
+    def test_refuses_proposal_details_for_an_rfp_draft(self):
+        # Arrange
+        draft = self._create_draft()
+
+        # Act
+        read = self._call("get", f"{URL}{draft.id}/proposal_settings/")
+        updated = self._call(
+            "patch", f"{URL}{draft.id}/proposal_settings/", {"funding_goal": 1000}
+        )
+
+        # Assert
+        self.assertEqual(read.status_code, 400)
+        self.assertIn("an RFP draft", read.data["detail"])
+        self.assertEqual(updated.status_code, 400)
+        self.assertFalse(PreregistrationSettings.objects.filter(note=draft).exists())
+
+    def test_needs_edit_permission_to_change_proposal_details(self):
+        # Arrange
+        draft = self._proposal_draft(self._rfp())
+        self._own_permission(draft).update(access_type=VIEWER)
+
+        # Act
+        read = self._call("get", f"{URL}{draft.id}/proposal_settings/")
+        updated = self._call(
+            "patch", f"{URL}{draft.id}/proposal_settings/", {"funding_goal": 1000}
+        )
+
+        # Assert
+        self.assertEqual(read.status_code, 200)
+        self.assertEqual(updated.status_code, 403)
+        self.assertFalse(PreregistrationSettings.objects.filter(note=draft).exists())
 
     def test_links_a_published_draft_to_its_rfp(self):
         # Arrange
