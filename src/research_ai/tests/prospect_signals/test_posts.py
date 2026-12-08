@@ -98,7 +98,7 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(sum(q.count('"someone should fund') for q in queries), 40)
 
     def test_query_key_is_stable(self):
-        # Act / Assert: the key the prototype stored its cursors under.
+        # Act / Assert: saved cursors are found by this key.
         self.assertEqual(posts.query_key("abc"), "a9993e364706")
 
 
