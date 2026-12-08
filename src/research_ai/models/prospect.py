@@ -41,9 +41,22 @@ class ProspectWatchlistAccount(DefaultModel, SoftDeletableModel):
         INTENT = "intent", "Intent phrase search"
         GROK = "grok", "Grok search"
 
+    class XStatus(models.TextChoices):
+        UNCHECKED = "unchecked", "Not looked up yet"
+        FOUND = "found", "Found on X"
+        NOT_FOUND = "not_found", "Not found on X"
+
     handle = models.CharField(max_length=15, db_comment="X handle, without the @.")
     name = models.CharField(max_length=255, blank=True)
+    bio = models.TextField(blank=True)
     followers = models.PositiveIntegerField(default=0)
+    x_status = models.CharField(
+        max_length=16,
+        choices=XStatus.choices,
+        default=XStatus.UNCHECKED,
+        db_comment="Whether X knows the handle: not_found when it is mistyped, "
+        "renamed or suspended. Runs do not read not_found accounts.",
+    )
     kind = models.CharField(
         max_length=32,
         blank=True,

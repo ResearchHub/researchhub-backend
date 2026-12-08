@@ -99,6 +99,19 @@ class XClient:
             chunk = ids[start : start + X_MAX_IDS_PER_LOOKUP]
             yield self.get("tweets", {"ids": ",".join(chunk), **X_POST_FIELDS})
 
+    def lookup_users(self, handles: list[str]) -> Iterator[dict]:
+        """Yield X's replies for these handles, a hundred at a time: the
+        users X knows in ``data``, the rest in ``errors``."""
+        for start in range(0, len(handles), X_MAX_IDS_PER_LOOKUP):
+            chunk = handles[start : start + X_MAX_IDS_PER_LOOKUP]
+            yield self.get(
+                "users/by",
+                {
+                    "usernames": ",".join(chunk),
+                    "user.fields": X_POST_FIELDS["user.fields"],
+                },
+            )
+
 
 class GrokClient:
     """xAI's Responses API, for Grok's search of X."""

@@ -1,8 +1,11 @@
 """Prospect signals, for moderators: people on X who say they want research
 done.
 
-``prospects/leads/`` lists the leads (``signal``, ``status``, ``source``,
-``q``, ``sort``, ``page``) and ``prospects/leads/<id>/`` sets one's status;
+``prospects/people/`` lists the people with leads matching the filters
+(``signal``, ``status``, ``source``, ``q``, ``sort``, ``page``), each with
+those leads, and ``prospects/people/<handle>/`` sets the status of all of a
+person's leads; ``prospects/leads/`` lists leads one by one with the same
+filters and ``prospects/leads/<id>/`` sets one's status;
 ``prospects/watchlist/`` lists the accounts every run reads and adds a list
 of handles to them, and ``prospects/watchlist/<id>/`` removes one;
 ``prospects/runs/`` shows the run running and the last one finished, and
@@ -70,7 +73,9 @@ class AccountSerializer(serializers.ModelSerializer):
             "id",
             "handle",
             "name",
+            "bio",
             "followers",
+            "x_status",
             "kind",
             "source",
             "found_by",
@@ -107,6 +112,12 @@ class LeadQuerySerializer(serializers.Serializer):
     q = serializers.CharField(required=False, allow_blank=True, max_length=200)
     sort = serializers.ChoiceField(list(SORTS), required=False, default="score")
     page = serializers.IntegerField(required=False, min_value=1, default=1)
+
+
+class PersonSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    contacted_at = serializers.DateTimeField(allow_null=True)
+    leads = LeadSerializer(many=True)
 
 
 class LeadStatusSerializer(serializers.Serializer):
@@ -147,6 +158,47 @@ class ProspectLeadListView(APIView):
                 "results": LeadSerializer(page.leads, many=True).data,
             }
         )
+
+
+class ProspectPeopleView(APIView):
+    permission_classes = PERMISSIONS
+    service_class = ProspectService
+
+    def get(self, request):
+        params = LeadQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        data = params.validated_data
+        page = self.service_class().people(
+            signal=data.get("signal", ""),
+            status=data.get("status", ""),
+            source=data.get("source", ""),
+            query=data.get("q", ""),
+            sort=data["sort"],
+            page=data["page"],
+        )
+        return Response(
+            {
+                "count": page.count,
+                "page": page.page,
+                "page_size": page.page_size,
+                "results": PersonSerializer(page.people, many=True).data,
+            }
+        )
+
+
+class ProspectPersonView(APIView):
+    permission_classes = PERMISSIONS
+    service_class = ProspectService
+
+    def patch(self, request, username):
+        """Set the status of every lead by ``username``: 404 if they have
+        none."""
+        body = LeadStatusSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        status_ = body.validated_data["status"]
+        if not self.service_class().set_person_status(username, status_, request.user):
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response({"username": username, "status": status_})
 
 
 class ProspectLeadDetailView(APIView):

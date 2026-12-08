@@ -42,6 +42,9 @@ from research_ai.models import (
     ProspectWatchlistAccount,
 )
 from research_ai.services.prospect_signals import config, posts
+from research_ai.services.prospect_signals.account_lookup import (
+    ProspectAccountLookupService,
+)
 from research_ai.services.prospect_signals.classifier import ProspectClassifier
 from research_ai.services.prospect_signals.clients import (
     XAI_TICKS_PER_USD,
@@ -50,6 +53,7 @@ from research_ai.services.prospect_signals.clients import (
     XError,
     XRateLimitedError,
 )
+from research_ai.services.prospect_signals.prospect_service import dismissed_people
 from research_ai.services.tracing_service import trace_operation
 
 logger = logging.getLogger(__name__)
@@ -267,10 +271,18 @@ class ProspectRunService:
     def _run(self, run: ProspectRun) -> None:
         until = run.started_at + timedelta(seconds=config.RUN_SECONDS)
         x_client = self._x()
+        # Accounts added since the last run, which the lookup queued when
+        # they were added may have missed.
+        try:
+            ProspectAccountLookupService(x_client).look_up_unchecked()
+        except XError as exc:
+            logger.warning("prospect signals: account lookup failed: %s", exc)
         handles = list(
-            ProspectWatchlistAccount.objects.order_by("id").values_list(
-                "handle", flat=True
+            ProspectWatchlistAccount.objects.exclude(
+                x_status=ProspectWatchlistAccount.XStatus.NOT_FOUND
             )
+            .order_by("id")
+            .values_list("handle", flat=True)
         )
         collected = self._collect(x_client, handles)
         grok = self._grok() if run.include_grok else None
@@ -498,8 +510,20 @@ class ProspectRunService:
                 ).values_list("post_id", flat=True)
             )
             new_leads = [lead for lead in leads if lead["id"] not in existing]
+            dismissed = dismissed_people(
+                lead["author"]["username"] for lead in new_leads
+            )
             ProspectLead.objects.bulk_create(
-                ProspectLead(**lead_fields(lead), found_at=now, run=run)
+                ProspectLead(
+                    **lead_fields(lead),
+                    found_at=now,
+                    run=run,
+                    status=(
+                        ProspectLead.Status.DISMISSED
+                        if lead["author"]["username"].lower() in dismissed
+                        else ProspectLead.Status.NEW
+                    ),
+                )
                 for lead in new_leads
             )
             added = add_found_accounts(leads, now)
@@ -636,7 +660,10 @@ def add_found_accounts(
             ProspectWatchlistAccount(
                 handle=handle,
                 name=author.get("name") or "",
+                bio=author.get("bio") or "",
                 followers=author.get("followers") or 0,
+                # They posted the lead, so X knows them.
+                x_status=ProspectWatchlistAccount.XStatus.FOUND,
                 kind=lead["author_kind"],
                 source=ProspectWatchlistAccount.Source.FOUND,
                 found_by=lead["source"],
@@ -649,8 +676,8 @@ def add_found_accounts(
 
 
 def _refresh_accounts(read: list[dict]) -> None:
-    """Bring watchlist accounts' names and follower counts up to date from
-    the posts a run read."""
+    """Bring watchlist accounts' names, bios and follower counts up to date
+    from the posts a run read."""
     authors = {
         post["author"]["username"].lower(): post["author"]
         for post in read
@@ -664,9 +691,15 @@ def _refresh_accounts(read: list[dict]) -> None:
     ).filter(handle_lower__in=authors)
     for account in accounts:
         author = authors[account.handle_lower]
-        name = author.get("name") or account.name
-        followers = author.get("followers") or 0
-        if (name, followers) != (account.name, account.followers):
-            account.name, account.followers = name, followers
+        fields = (
+            author.get("name") or account.name,
+            author.get("bio") or "",
+            author.get("followers") or 0,
+            ProspectWatchlistAccount.XStatus.FOUND,
+        )
+        if fields != (account.name, account.bio, account.followers, account.x_status):
+            account.name, account.bio, account.followers, account.x_status = fields
             changed.append(account)
-    ProspectWatchlistAccount.objects.bulk_update(changed, ["name", "followers"])
+    ProspectWatchlistAccount.objects.bulk_update(
+        changed, ["name", "bio", "followers", "x_status"]
+    )
