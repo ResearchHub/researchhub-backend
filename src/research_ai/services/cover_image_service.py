@@ -26,7 +26,7 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db import transaction
 from django.utils import timezone
-from PIL import Image
+from PIL import Image, ImageStat
 
 from note.models import Note
 from research_ai.models import AgentFile, CoverImageGeneration, NoteCoverLogo
@@ -78,6 +78,9 @@ class CoverImageService:
     # A logo is scaled down to this before it is sent; it only needs to be legible.
     LOGO_MAX_SIDE = 1024
     LOGO_MAX_BYTES = 25 * 1024 * 1024
+    # A logo whose drawn pixels average lighter than this (0-255) is light.
+    LIGHT_LOGO_MIN_LUMINANCE = 160
+    DARK_LOGO_BACKING = (24, 24, 27)
 
     ACTIVE_STATUSES = (
         CoverImageGeneration.Status.PENDING,
@@ -430,10 +433,22 @@ class CoverImageService:
         with Image.open(io.BytesIO(data)) as logo:
             logo = logo.convert("RGBA")
             logo.thumbnail((self.LOGO_MAX_SIDE, self.LOGO_MAX_SIDE))
+            # The model misreads a light logo on transparency, drawing it dark,
+            # so it is sent on a backing it stands out against.
+            backing = Image.new("RGB", logo.size, self._logo_backing(logo))
+            backing.paste(logo, mask=logo.getchannel("A"))
             output = io.BytesIO()
-            logo.save(output, format="PNG")
+            backing.save(output, format="PNG")
         encoded = base64.b64encode(output.getvalue()).decode()
         return f"data:image/png;base64,{encoded}"
+
+    @classmethod
+    def _logo_backing(cls, logo: Image.Image) -> tuple[int, int, int]:
+        """A dark backing for a mostly light logo, white for any other."""
+        drawn = logo.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0)
+        stat = ImageStat.Stat(logo.convert("L"), mask=drawn)
+        light = stat.count[0] > 0 and stat.mean[0] > cls.LIGHT_LOGO_MIN_LUMINANCE
+        return cls.DARK_LOGO_BACKING if light else (255, 255, 255)
 
     def _generate_or_none(
         self, prompt: str, references: list[str], *, aspect_ratio: str

@@ -275,6 +275,32 @@ class CoverImageServiceTests(TestCase):
         ) as image:
             self.assertEqual(image.size, (1024, 256))
 
+    def test_run_sends_a_transparent_logo_on_a_backing_it_stands_out_against(self):
+        cases = {
+            (255, 255, 255): CoverImageService.DARK_LOGO_BACKING,
+            (20, 20, 20): (255, 255, 255),
+        }
+        for color, backing in cases.items():
+            with self.subTest(color=color):
+                # Arrange
+                self.client.generate.reset_mock()
+                logo = Image.new("RGBA", (40, 20), (0, 0, 0, 0))
+                logo.paste((*color, 255), (10, 5, 30, 15))
+                upload = io.BytesIO()
+                logo.save(upload, format="PNG")
+                self.private_storage.read.return_value = upload.getvalue()
+                generation = self._generation(logo_file=self._chat_logo(self._note()))
+
+                # Act
+                self.service.run(generation.id)
+
+                # Assert
+                (reference,) = self.client.generate.call_args.kwargs["reference_images"]
+                data = base64.b64decode(reference.split(",", 1)[1])
+                with Image.open(io.BytesIO(data)) as image:
+                    self.assertEqual(image.convert("RGB").getpixel((0, 0)), backing)
+                    self.assertEqual(image.convert("RGB").getpixel((20, 10)), color)
+
     def test_run_fails_when_the_logo_cannot_be_read(self):
         # Arrange
         generation = self._generation(logo_file=self._chat_logo(self._note()))

@@ -59,10 +59,14 @@ class CoverImagePrompts:
 
     LOGO_RULE = (
         "- The attached reference image is the organization's logo. Reproduce it "
-        "faithfully, with its exact shapes, lettering, colors and proportions, and "
-        "choose the palette to suit it; its own lettering is the only text "
-        "allowed. Never alter it, and never draw any other logo, emblem, "
-        "monogram or crest."
+        "faithfully, with its exact shapes, lettering, colors and proportions; "
+        "its own lettering is the only text allowed. Never alter it, and never "
+        "draw any other logo, emblem, monogram or crest.\n"
+        "- Every part of the logo, its lettering included, must stand out "
+        "clearly against what is behind it. The reference shows it on a plain "
+        "backing that it stands out against: choose the palette so the area "
+        "behind the logo is that color, or contrasts with the logo just as "
+        "strongly. No glow, shadow, blur or haze around the logo."
     )
     NO_LOGO_RULE = "- Never draw a logo, emblem, monogram, crest, flag or brand mark."
 
