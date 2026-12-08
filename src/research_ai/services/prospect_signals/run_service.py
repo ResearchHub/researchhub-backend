@@ -110,6 +110,21 @@ def _span(
     return None, None, None
 
 
+def _ended(
+    cursor: ProspectQueryCursor | None,
+    since: str | None,
+    newest: str | None,
+    now: datetime,
+) -> _Cursor | None:
+    """The cursor of a search read to its end, or ``None`` if it stays: a
+    search that found nothing new moves it only to close an unfinished one."""
+    unfinished = cursor is not None and bool(cursor.resume_until_id)
+    newest = newest or (since if unfinished else None)
+    if newest and (unfinished or int(newest) > int(since or 0)):
+        return _Cursor(newest, now)
+    return None
+
+
 def run_in_parallel(calls: list[Callable]) -> list:
     """Run ``calls`` at once; what each returned or raised, in order."""
     if not calls:
@@ -359,21 +374,20 @@ class ProspectRunService:
             first = first or meta.get("newest_id")
             oldest = meta.get("oldest_id") or oldest
             drained = not meta.get("next_token")
-        key = posts.query_key(query)
         newest = resumed or first
-        if not drained:
-            if oldest:
-                collected.cursors[key] = _Cursor(
-                    newest_id=since or "",
-                    set_at=cursor.set_at if since else now,
-                    resume_until_id=oldest,
-                    resume_newest_id=newest,
-                )
-            return
-        unfinished = cursor is not None and bool(cursor.resume_until_id)
-        newest = newest or (since if unfinished else None)
-        if newest and (unfinished or int(newest) > int(since or 0)):
-            collected.cursors[key] = _Cursor(newest, now)
+        if drained:
+            moved = _ended(cursor, since, newest, now)
+        elif oldest:
+            moved = _Cursor(
+                newest_id=since or "",
+                set_at=cursor.set_at if since else now,
+                resume_until_id=oldest,
+                resume_newest_id=newest,
+            )
+        else:
+            moved = None
+        if moved is not None:
+            collected.cursors[posts.query_key(query)] = moved
 
     @staticmethod
     def _hold_cursors(collected: _Collected, unjudged: set[str]) -> None:
