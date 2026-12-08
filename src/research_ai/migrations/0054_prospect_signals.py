@@ -37,8 +37,31 @@ class Migration(migrations.Migration):
                         unique=True,
                     ),
                 ),
-                ("newest_id", models.CharField(max_length=32)),
+                (
+                    "newest_id",
+                    models.CharField(
+                        blank=True,
+                        db_comment="Newest post of the last search read to its end; blank if none.",
+                        max_length=32,
+                    ),
+                ),
                 ("set_at", models.DateTimeField()),
+                (
+                    "resume_until_id",
+                    models.CharField(
+                        blank=True,
+                        db_comment="Oldest post an unfinished search read; blank when none is.",
+                        max_length=32,
+                    ),
+                ),
+                (
+                    "resume_newest_id",
+                    models.CharField(
+                        blank=True,
+                        db_comment="Newest post of the unfinished search: newest_id once it ends.",
+                        max_length=32,
+                    ),
+                ),
             ],
             options={
                 "db_table": "research_ai_prospect_query_cursor",

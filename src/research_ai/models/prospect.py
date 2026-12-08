@@ -217,13 +217,32 @@ class ProspectLead(DefaultModel):
 
 
 class ProspectQueryCursor(DefaultModel):
-    """The newest post a run has read for one X search query."""
+    """How far runs have read one X search query.
+
+    ``newest_id`` is the newest post of the last search read to its end. A
+    search the post budget cut short leaves the ``resume_*`` ids, and the next
+    run goes on from there instead of starting over.
+    """
 
     query_key = models.CharField(
         max_length=12, unique=True, db_comment="First 12 hex of the query's SHA-1."
     )
-    newest_id = models.CharField(max_length=32)
+    newest_id = models.CharField(
+        max_length=32,
+        blank=True,
+        db_comment="Newest post of the last search read to its end; blank if none.",
+    )
     set_at = models.DateTimeField()
+    resume_until_id = models.CharField(
+        max_length=32,
+        blank=True,
+        db_comment="Oldest post an unfinished search read; blank when none is.",
+    )
+    resume_newest_id = models.CharField(
+        max_length=32,
+        blank=True,
+        db_comment="Newest post of the unfinished search: newest_id once it ends.",
+    )
 
     class Meta:
         db_table = "research_ai_prospect_query_cursor"

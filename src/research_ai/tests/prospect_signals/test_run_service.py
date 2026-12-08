@@ -32,6 +32,7 @@ from research_ai.tests.prospect_signals.fakes import (
     FakeGrok,
     FakeX,
     grok_reply,
+    recent_id,
     sequential,
     verdict,
     x_post,
@@ -207,30 +208,29 @@ class RunTests(ProspectRunTestCase):
         self.assertEqual(_seen(), {"101", "102"})
         self.assertEqual(ProspectQueryCursor.objects.count(), 1)
 
-    def test_a_query_cut_short_by_the_budget_is_read_from_the_start_again(self):
-        # Arrange: three posts, two to a page, and a budget of two.
-        x = FakeX(
-            users=USERS,
-            watchlist=[x_post(i, "u1") for i in ("101", "102", "103")],
-            page_size=2,
-        )
-        first = FakeClassifier()
-        with patch.object(config, "MAX_POSTS_PER_RUN", 2):
-            _run(_service(x, first))
-        cursors_after_first = ProspectQueryCursor.objects.count()
-        x.calls.clear()
-        second = FakeClassifier()
+    def test_a_query_larger_than_the_budget_is_read_further_each_run(self):
+        # Arrange: five posts, two to a page, and a budget of two for every run.
+        ids = [recent_id(n) for n in range(1, 6)]
+        x = FakeX(users=USERS, watchlist=[x_post(i, "u1") for i in ids], page_size=2)
+        judged = []
 
         # Act
-        _run(_service(x, second))
+        with patch.object(config, "MAX_POSTS_PER_RUN", 2):
+            for _ in range(3):
+                classifier = FakeClassifier()
+                _run(_service(x, classifier))
+                judged.append(classifier.judged)
+            x.calls.clear()
+            _run(_service(x, FakeClassifier()))
 
-        # Assert: X pages newest first, so 101 was left unread. A cursor at
-        # 103 would have hidden it for good.
-        self.assertCountEqual(first.judged, ["103", "102"])
-        self.assertEqual(cursors_after_first, 0)
-        self.assertNotIn("since_id", x.searches()[0])
-        self.assertEqual(second.judged, ["101"])
-        self.assertEqual(ProspectQueryCursor.objects.filter(newest_id="103").count(), 1)
+        # Assert: X pages newest first. Each run reads on from where the last
+        # stopped, and the cursor moves once the oldest post has been read.
+        self.assertEqual([sorted(run) for run in judged], [ids[3:], ids[1:3], ids[:1]])
+        cursor = ProspectQueryCursor.objects.get(newest_id=ids[4])
+        self.assertEqual((cursor.resume_until_id, cursor.resume_newest_id), ("", ""))
+        later = x.searches()[0]
+        self.assertEqual(later["since_id"], ids[4])
+        self.assertNotIn("until_id", later)
 
     def test_found_people_are_read_as_watchlist_next_run(self):
         # Arrange

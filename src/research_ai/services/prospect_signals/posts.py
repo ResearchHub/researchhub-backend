@@ -4,7 +4,7 @@ flattening X's replies into posts, Grok's request and reply, and ranking."""
 import hashlib
 import math
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from research_ai.services.prospect_signals import config
 
@@ -80,6 +80,16 @@ def intent_queries(
         tail = " (" + " OR ".join(_term(c) for c in context) + ")" + tail
     room = X_MAX_QUERY_LENGTH - len(tail)
     return [group + tail for group in _or_groups([f'"{p}"' for p in phrases], room)]
+
+
+# X's post ids hold the time they were made: milliseconds since this moment,
+# above the 22 low bits.
+_X_EPOCH_MS = 1288834974657
+
+
+def posted_at(post_id: str) -> datetime:
+    """When the post with this id was made."""
+    return datetime.fromtimestamp(((int(post_id) >> 22) + _X_EPOCH_MS) / 1000, tz=UTC)
 
 
 def query_key(query: str) -> str:

@@ -72,6 +72,8 @@ class RunFailedError(Exception):
 class _Cursor:
     newest_id: str
     set_at: datetime
+    resume_until_id: str = ""
+    resume_newest_id: str = ""
 
 
 @dataclass
@@ -84,6 +86,28 @@ class _Collected:
     cursors: dict[str, _Cursor] = field(default_factory=dict)
     read: int = 0
     grok_cost_usd: Decimal | None = None
+
+
+def _span(
+    cursor: ProspectQueryCursor | None, now: datetime
+) -> tuple[str | None, str | None, str | None]:
+    """The posts a query's next search is for: newer than the first id and
+    older than the second. The third is the newest post of the unfinished
+    search this one goes on with. Each is ``None`` when there is none."""
+    if cursor is None:
+        return None, None, None
+    fresh = now - cursor.set_at < CURSOR_MAX_AGE
+    since = cursor.newest_id if cursor.newest_id and fresh else None
+    if not cursor.resume_until_id:
+        return since, None, None
+    if now - posts.posted_at(cursor.resume_until_id) < CURSOR_MAX_AGE:
+        return since, cursor.resume_until_id, cursor.resume_newest_id
+    # What the unfinished search had left is now too old for X to return:
+    # that search is over, and the next starts after its newest post.
+    newest = cursor.resume_newest_id
+    if now - posts.posted_at(newest) < CURSOR_MAX_AGE:
+        return newest, None, None
+    return None, None, None
 
 
 def run_in_parallel(calls: list[Callable]) -> list:
@@ -319,25 +343,37 @@ class ProspectRunService:
     ) -> None:
         """Read one query's posts since its cursor into ``collected``.
 
-        The cursor moves only once the query is drained. X pages newest
-        first, so a query cut short by the post budget or by an error still
-        has older posts unread, and moving the cursor would skip them for good.
+        X pages newest first, so a search the post budget cuts short still
+        has older posts unread. Its cursor stays, and the place it stopped is
+        kept: the next run reads on from there, so each run gets further and
+        the cursor moves once the search has been read to its end.
         """
-        fresh = cursor is not None and now - cursor.set_at < CURSOR_MAX_AGE
-        newest = None
+        since, until, resumed = _span(cursor, now)
+        first = oldest = None
         drained = False
-        pages = x_client.search_recent(
-            query, cursor.newest_id if fresh else None, limit
-        )
-        for page in pages:
+        for page in x_client.search_recent(query, since, limit, until):
             collected.pages.append({"source": source, "query": query, "response": page})
             meta = page.get("meta", {})
             collected.read += meta.get("result_count", 0)
-            # The first page holds the query's newest post.
-            newest = newest or meta.get("newest_id")
+            # The first page read holds the newest post, the last the oldest.
+            first = first or meta.get("newest_id")
+            oldest = meta.get("oldest_id") or oldest
             drained = not meta.get("next_token")
-        if drained and newest and int(newest) > int(cursor.newest_id if cursor else 0):
-            collected.cursors[posts.query_key(query)] = _Cursor(newest, now)
+        key = posts.query_key(query)
+        newest = resumed or first
+        if not drained:
+            if oldest:
+                collected.cursors[key] = _Cursor(
+                    newest_id=since or "",
+                    set_at=cursor.set_at if since else now,
+                    resume_until_id=oldest,
+                    resume_newest_id=newest,
+                )
+            return
+        unfinished = cursor is not None and bool(cursor.resume_until_id)
+        newest = newest or (since if unfinished else None)
+        if newest and (unfinished or int(newest) > int(since or 0)):
+            collected.cursors[key] = _Cursor(newest, now)
 
     @staticmethod
     def _hold_cursors(collected: _Collected, unjudged: set[str]) -> None:
@@ -464,12 +500,20 @@ class ProspectRunService:
                         query_key=key,
                         newest_id=cursor.newest_id,
                         set_at=cursor.set_at,
+                        resume_until_id=cursor.resume_until_id,
+                        resume_newest_id=cursor.resume_newest_id,
                     )
                     for key, cursor in collected.cursors.items()
                 ],
                 update_conflicts=True,
                 unique_fields=["query_key"],
-                update_fields=["newest_id", "set_at", "updated_date"],
+                update_fields=[
+                    "newest_id",
+                    "set_at",
+                    "resume_until_id",
+                    "resume_newest_id",
+                    "updated_date",
+                ],
             )
             run.status = _Status.DONE
             run.finished_at = now

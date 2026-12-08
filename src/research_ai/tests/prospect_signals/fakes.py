@@ -1,5 +1,7 @@
 """Stand-ins for X, xAI and Claude: no test calls any of them."""
 
+from datetime import UTC, datetime, timedelta
+
 from research_ai.services.prospect_signals.clients import GrokError, XClient, XError
 
 
@@ -12,6 +14,12 @@ def x_user(user_id: str, username: str, followers: int, bio: str = "") -> dict:
         "public_metrics": {"followers_count": followers},
         "verified_type": "blue",
     }
+
+
+def recent_id(number: int, age: timedelta = timedelta(hours=1)) -> str:
+    """The id X would give a post made ``age`` ago: ids hold their time."""
+    made = datetime.now(tz=UTC) - age
+    return str(((int(made.timestamp() * 1000) - 1288834974657) << 22) + number)
 
 
 def x_post(post_id: str, author_id: str, text: str = "A post.") -> dict:
@@ -28,8 +36,9 @@ class FakeX(XClient):
     """X with a fixed set of posts.
 
     A watchlist query (``from:``) returns the posts of the authors it names,
-    an intent query the ``intent`` posts; only posts newer than ``since_id``,
-    newest first, on one page unless ``page_size`` splits them. ``lookup``
+    an intent query the ``intent`` posts; only posts newer than ``since_id``
+    and older than ``until_id``, newest first, on one page unless
+    ``page_size`` splits them. ``lookup``
     holds the posts read by id. ``refuse`` makes every request fail with that
     error.
     """
@@ -75,8 +84,13 @@ class FakeX(XClient):
         else:
             data = list(self.intent)
         since = int(params.get("since_id") or 0)
+        until = int(params.get("until_id") or 0)
         data = sorted(
-            (post for post in data if int(post["id"]) > since),
+            (
+                post
+                for post in data
+                if int(post["id"]) > since and (not until or int(post["id"]) < until)
+            ),
             key=lambda post: int(post["id"]),
             reverse=True,
         )
@@ -87,6 +101,7 @@ class FakeX(XClient):
         page["meta"] = {"result_count": len(shown)}
         if shown:
             page["meta"]["newest_id"] = shown[0]["id"]
+            page["meta"]["oldest_id"] = shown[-1]["id"]
         if end < len(data):
             page["meta"]["next_token"] = str(end)
         return page

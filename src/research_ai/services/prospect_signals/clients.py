@@ -67,13 +67,19 @@ class XClient:
         return response.json()
 
     def search_recent(
-        self, query: str, since_id: str | None, limit: int
+        self,
+        query: str,
+        since_id: str | None,
+        limit: int,
+        until_id: str | None = None,
     ) -> Iterator[dict]:
         """Yield pages of X's recent search, newest first, up to ``limit``
-        posts."""
+        posts: those newer than ``since_id`` and older than ``until_id``."""
         params = {"query": query, **X_POST_FIELDS}
         if since_id:
             params["since_id"] = since_id
+        if until_id:
+            params["until_id"] = until_id
         read = 0
         while read < limit:
             # X accepts 10 to 100 per page.
