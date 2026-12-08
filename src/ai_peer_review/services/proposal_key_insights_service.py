@@ -42,6 +42,12 @@ from user.models import User
 logger = logging.getLogger(__name__)
 
 
+def _queue_auto_review_bounty(review_id: int) -> None:
+    from ai_peer_review.tasks import auto_open_review_bounty
+
+    auto_open_review_bounty.delay(review_id)
+
+
 class ProposalKeyInsightsService:
     """
     Generate proposal key insights via Bedrock: a two-sentence summary, facts,
@@ -241,6 +247,8 @@ class ProposalKeyInsightsService:
                     ]
                 )
                 apply_run_output(key_insight, output, now)
+                if editor_flow_enabled(review):
+                    transaction.on_commit(lambda: _queue_auto_review_bounty(review.id))
 
         except Exception as e:
             logger.exception("Proposal key insights failed for review %s", review_id)

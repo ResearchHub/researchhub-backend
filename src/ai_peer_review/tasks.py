@@ -10,6 +10,7 @@ from ai_peer_review.models import (
     RecheckStatus,
     Status,
 )
+from ai_peer_review.services.auto_review_bounty import open_auto_review_bounty
 from ai_peer_review.services.auto_run_guards import (
     KEY_INSIGHTS,
     REVIEW,
@@ -282,6 +283,15 @@ def guarded_run_proposal_key_insights(review_id: int, force: bool = False) -> No
             guarded_run_proposal_key_insights.apply_async(
                 args=[review_id, force], countdown=FOLLOW_UP_DELAY_SECONDS
             )
+
+
+@app.task
+def auto_open_review_bounty(review_id: int) -> None:
+    """Open the proposal's review bounty after its key insights finish."""
+    try:
+        open_auto_review_bounty(review_id)
+    except Exception:
+        logger.exception("auto_open_review_bounty failed review=%s", review_id)
 
 
 @app.task
