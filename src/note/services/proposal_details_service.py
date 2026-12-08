@@ -115,8 +115,10 @@ def update_proposal_details(note: Note, user, args: dict) -> dict:
     ``ProposalDetailsError`` for invalid values or a note that isn't a
     proposal, and its subclass ``ProposalPublishedError`` for a submitted one.
 
-    Switching the RFP keeps a saved visibility that the new RFP rules out:
-    the web app's publish dialog applies the RFP's rule.
+    Switching the RFP clears a saved funding goal or visibility that the new
+    RFP rules out, as it would refuse them if supplied with the switch. There
+    is no other way to clear them, and a cleared visibility leaves the choice
+    to the RFP's rule.
     """
     if all(args.get(arg) is None for arg in DETAIL_ARGS):
         raise ProposalDetailsError(
@@ -135,6 +137,7 @@ def update_proposal_details(note: Note, user, args: dict) -> dict:
         _check_against_rfp(settings, new_grant or locked.selected_grant)
         if new_grant is not None:
             select_grant(note=locked, grant=new_grant)
+            settings = {**_ruled_out(locked, new_grant), **settings}
         if settings:
             save_note_draft_details(
                 locked,
@@ -189,14 +192,33 @@ def _check_against_rfp(values: dict, grant: Grant | None) -> None:
             f"RFP {grant.id} is an award: its funder pays proposals directly, "
             "so a proposal to it has no funding_goal"
         )
-    required = {
-        Grant.APPLICATION_VISIBILITY_PRIVATE: False,
-        Grant.APPLICATION_VISIBILITY_PUBLIC: True,
-    }.get(grant.application_visibility)
+    required = _required_visibility(grant)
     if "is_public" in values and required not in (None, values["is_public"]):
         raise ProposalDetailsError(
             f"RFP {grant.id} requires {_visibility_name(required)} proposals"
         )
+
+
+def _ruled_out(note: Note, grant: Grant) -> dict:
+    """Settings that clear the saved values ``grant`` rules out."""
+    saved = getattr(note, "preregistration_settings", None)
+    if saved is None:
+        return {}
+    cleared = {}
+    if grant.funding_mechanism == Grant.AWARD and saved.goal_amount is not None:
+        cleared["goal_amount"] = None
+    required = _required_visibility(grant)
+    if saved.is_public is not None and required not in (None, saved.is_public):
+        cleared["is_public"] = None
+    return cleared
+
+
+def _required_visibility(grant: Grant) -> bool | None:
+    """Whether the RFP requires public proposals; None if applicants choose."""
+    return {
+        Grant.APPLICATION_VISIBILITY_PRIVATE: False,
+        Grant.APPLICATION_VISIBILITY_PUBLIC: True,
+    }.get(grant.application_visibility)
 
 
 def _rfp_terms(grant: Grant | None) -> dict | None:

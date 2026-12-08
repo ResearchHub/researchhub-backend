@@ -415,6 +415,49 @@ class NoteDraftApiTests(APITestCase):
                     PreregistrationSettings.objects.filter(note=draft).exists()
                 )
 
+    def test_switching_the_rfp_clears_saved_details_it_rules_out(self):
+        optional = Grant.APPLICATION_VISIBILITY_OPTIONAL
+        cases = {
+            "an award": (
+                self._rfp(
+                    funding_mechanism=Grant.AWARD, application_visibility=optional
+                ),
+                None,
+                "public",
+            ),
+            "private proposals": (
+                self._rfp(application_visibility=Grant.APPLICATION_VISIBILITY_PRIVATE),
+                "25000.00",
+                None,
+            ),
+            "an RFP that allows both": (
+                self._rfp(application_visibility=optional),
+                "25000.00",
+                "public",
+            ),
+        }
+        for case, (rfp, want_goal, want_visibility) in cases.items():
+            with self.subTest(case):
+                # Arrange
+                draft = self._proposal_draft(self._rfp(application_visibility=optional))
+                PreregistrationSettings.objects.create(
+                    note=draft,
+                    goal_amount=Decimal(25000),
+                    goal_currency="USD",
+                    is_public=True,
+                )
+
+                # Act
+                response = self._call(
+                    "patch", f"{URL}{draft.id}/proposal_settings/", {"rfp_id": rfp.id}
+                )
+
+                # Assert
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["applies_to"]["id"], rfp.id)
+                self.assertEqual(response.data["funding_goal"], want_goal)
+                self.assertEqual(response.data["visibility"], want_visibility)
+
     def test_submitted_proposal_details_are_read_only(self):
         # Arrange
         draft = self._proposal_draft(self._rfp())
