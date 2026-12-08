@@ -15,6 +15,13 @@ from .expert_search import ExpertSearch
 from .generated_email import GeneratedEmail
 from .message_screening import AgentMessageScreening
 from .proposal_draft import ProposalDraft
+from .prospect import (
+    ProspectLead,
+    ProspectQueryCursor,
+    ProspectRun,
+    ProspectSeenPost,
+    ProspectWatchlistAccount,
+)
 from .recruiting import (
     RecruiterProfile,
     RecruitingCandidate,
@@ -46,6 +53,11 @@ __all__ = [
     "NoteAgentConversation",
     "NoteCoverLogo",
     "ProposalDraft",
+    "ProspectLead",
+    "ProspectQueryCursor",
+    "ProspectRun",
+    "ProspectSeenPost",
+    "ProspectWatchlistAccount",
     "RecruiterProfile",
     "RecruitingCandidate",
     "RecruitingFeedback",

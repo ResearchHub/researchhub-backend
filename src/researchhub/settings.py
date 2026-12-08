@@ -1081,3 +1081,6 @@ BLUESKY_PASSWORD = os.environ.get(
 
 # X (Twitter)
 X_BEARER_TOKEN = os.environ.get("X_BEARER_TOKEN", getattr(keys, "X_BEARER_TOKEN", ""))
+
+# xAI (Grok), for the prospect signals' search of X by meaning
+XAI_API_KEY = os.environ.get("XAI_API_KEY", getattr(keys, "XAI_API_KEY", ""))

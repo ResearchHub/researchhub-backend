@@ -1,0 +1,226 @@
+"""Prospect signals, for moderators: people on X who say they want research
+done.
+
+``prospects/leads/`` lists the leads (``signal``, ``status``, ``source``,
+``q``, ``sort``, ``page``) and ``prospects/leads/<id>/`` sets one's status;
+``prospects/watchlist/`` lists and adds the accounts every run reads, and
+``prospects/watchlist/<id>/`` removes one; ``prospects/runs/`` shows the run
+running and the last one finished, and starts a run.
+"""
+
+from django.conf import settings
+from django.shortcuts import get_object_or_404
+from rest_framework import serializers, status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from research_ai.models import ProspectLead, ProspectRun, ProspectWatchlistAccount
+from research_ai.services.prospect_signals.prospect_service import (
+    SORTS,
+    AccountExistsError,
+    InvalidHandleError,
+    ProspectService,
+)
+from research_ai.services.prospect_signals.run_service import ProspectRunService
+from user.permissions import IsModerator
+
+PERMISSIONS = [IsAuthenticated, IsModerator]
+
+
+class LeadSerializer(serializers.ModelSerializer):
+    author = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProspectLead
+        fields = [
+            "id",
+            "post_id",
+            "url",
+            "text",
+            "context",
+            "posted_at",
+            "found_at",
+            "likes",
+            "source",
+            "signal",
+            "confidence",
+            "research_area",
+            "summary",
+            "evidence_quote",
+            "author_kind",
+            "score",
+            "status",
+            "author",
+        ]
+
+    def get_author(self, lead: ProspectLead) -> dict:
+        return {
+            "username": lead.author_username,
+            "name": lead.author_name,
+            "bio": lead.author_bio,
+            "followers": lead.author_followers,
+            "verified": lead.author_verified,
+        }
+
+
+class AccountSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProspectWatchlistAccount
+        fields = [
+            "id",
+            "handle",
+            "name",
+            "followers",
+            "kind",
+            "source",
+            "found_by",
+            "why",
+            "post_url",
+            "added_at",
+        ]
+
+
+class RunSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProspectRun
+        fields = [
+            "id",
+            "status",
+            "trigger",
+            "include_grok",
+            "started_at",
+            "finished_at",
+            "posts_read",
+            "posts_judged",
+            "leads_found",
+            "wishes_found",
+            "accounts_added",
+            "grok_cost_usd",
+            "error",
+        ]
+
+
+class LeadQuerySerializer(serializers.Serializer):
+    signal = serializers.ChoiceField(ProspectLead.Signal.choices, required=False)
+    status = serializers.ChoiceField(ProspectLead.Status.choices, required=False)
+    source = serializers.ChoiceField(ProspectLead.Source.choices, required=False)
+    q = serializers.CharField(required=False, allow_blank=True, max_length=200)
+    sort = serializers.ChoiceField(list(SORTS), required=False, default="score")
+    page = serializers.IntegerField(required=False, min_value=1, default=1)
+
+
+class LeadStatusSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(ProspectLead.Status.choices)
+
+
+class AddAccountSerializer(serializers.Serializer):
+    handle = serializers.CharField(max_length=32)
+    note = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class ProspectLeadListView(APIView):
+    permission_classes = PERMISSIONS
+    service_class = ProspectService
+
+    def get(self, request):
+        params = LeadQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        data = params.validated_data
+        page = self.service_class().leads(
+            signal=data.get("signal", ""),
+            status=data.get("status", ""),
+            source=data.get("source", ""),
+            query=data.get("q", ""),
+            sort=data["sort"],
+            page=data["page"],
+        )
+        return Response(
+            {
+                "count": page.count,
+                "page": page.page,
+                "page_size": page.page_size,
+                "results": LeadSerializer(page.leads, many=True).data,
+            }
+        )
+
+
+class ProspectLeadDetailView(APIView):
+    permission_classes = PERMISSIONS
+    service_class = ProspectService
+
+    def patch(self, request, lead_id):
+        lead = get_object_or_404(ProspectLead, id=lead_id)
+        body = LeadStatusSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        lead = self.service_class().set_lead_status(
+            lead, body.validated_data["status"], request.user
+        )
+        return Response(LeadSerializer(lead).data)
+
+
+class ProspectWatchlistView(APIView):
+    permission_classes = PERMISSIONS
+    service_class = ProspectService
+
+    def get(self, request):
+        accounts = self.service_class().watchlist()
+        return Response({"results": AccountSerializer(accounts, many=True).data})
+
+    def post(self, request):
+        body = AddAccountSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            account = self.service_class().add_account(
+                body.validated_data["handle"],
+                body.validated_data["note"],
+                request.user,
+            )
+        except InvalidHandleError:
+            return Response(
+                {"handle": ["Not an X handle: 1 to 15 letters, digits or _."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except AccountExistsError as error:
+            return Response(
+                {"detail": f"@{error} is on the watchlist already."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(AccountSerializer(account).data, status=status.HTTP_201_CREATED)
+
+
+class ProspectWatchlistAccountView(APIView):
+    permission_classes = PERMISSIONS
+    service_class = ProspectService
+
+    def delete(self, request, account_id):
+        if not self.service_class().remove_account(account_id):
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ProspectRunsView(APIView):
+    permission_classes = PERMISSIONS
+    service_class = ProspectRunService
+
+    def get(self, request):
+        running, last_finished = self.service_class().current()
+        return Response(
+            {
+                "running": RunSerializer(running).data if running else None,
+                "last_finished": (
+                    RunSerializer(last_finished).data if last_finished else None
+                ),
+            }
+        )
+
+    def post(self, request):
+        if not settings.X_BEARER_TOKEN:
+            return Response(
+                {"detail": "X_BEARER_TOKEN is not set, so no run can read X."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        run = self.service_class().start_manual(request.user)
+        return Response(
+            {"run": RunSerializer(run).data}, status=status.HTTP_202_ACCEPTED
+        )

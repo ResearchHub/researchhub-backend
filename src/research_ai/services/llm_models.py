@@ -57,6 +57,8 @@ EXPERT_FINDER = ModelRole(OPENAI, OPENAI_GPT_LUNA)
 PEER_REVIEW = ModelRole(BEDROCK, BEDROCK_CLAUDE_OPUS)
 PEER_REVIEW_WEB_CONTEXT = ModelRole(OPENAI, OPENAI_GPT_LUNA)
 SOCIAL_SHARE = ModelRole(OPENROUTER, OPENROUTER_KIMI_K3)
+# Sorting X posts into research wishes, interest and the rest.
+PROSPECT_SIGNALS = ModelRole(BEDROCK, BEDROCK_CLAUDE_HAIKU)
 
 ROLES = (
     CLAUDE_PLATFORM_AGENT,
@@ -68,6 +70,7 @@ ROLES = (
     PEER_REVIEW,
     PEER_REVIEW_WEB_CONTEXT,
     SOCIAL_SHARE,
+    PROSPECT_SIGNALS,
 )
 
 # Where a research_ai conversation moves once its own model refuses a turn, as

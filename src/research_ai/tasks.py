@@ -31,6 +31,10 @@ from research_ai.services.proposal_draft.cancel_service import ACTIVE_STATUSES
 from research_ai.services.proposal_draft.liveness_service import (
     ProposalDraftLivenessService,
 )
+from research_ai.services.prospect_signals.config import (
+    RUN_SECONDS as PROSPECT_SIGNALS_RUN_SECONDS,
+)
+from research_ai.services.prospect_signals.run_service import ProspectRunService
 from research_ai.services.recruiting_chat.contact_service import (
     RecruitingContactService,
 )
@@ -317,6 +321,27 @@ def refill_recruiting_list_task(job_id: int):
     Refill a recruiting list after a filter change.
     """
     return {"job_id": job_id, "status": RecruitingRefillJobService().run(job_id)}
+
+
+@app.task(
+    queue=QUEUE_AGENTS,
+    soft_time_limit=PROSPECT_SIGNALS_RUN_SECONDS,
+    time_limit=PROSPECT_SIGNALS_RUN_SECONDS + HARD_TIME_LIMIT_GRACE,
+)
+def run_prospect_signals_task(
+    include_grok: bool = False, trigger: str = "schedule", run_id: int | None = None
+):
+    """
+    Look for people on X who say they want research done. Beat starts
+    scheduled runs (``trigger`` "schedule"), which do nothing outside
+    production; a manual run is started by the API and passed as ``run_id``.
+    """
+    service = ProspectRunService()
+    if run_id is not None:
+        return {"run_id": run_id, "status": service.run(run_id)}
+    if trigger != "schedule":
+        raise ValueError(f"a {trigger} run needs a run_id")
+    return {"status": service.run_scheduled(include_grok=include_grok)}
 
 
 @app.task(queue=QUEUE_AGENTS)
