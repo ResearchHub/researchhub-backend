@@ -73,13 +73,14 @@ class XClientTests(TestCase):
     def test_a_rate_limit_is_its_own_error(self):
         # Arrange
         limited = _response(429, headers={"x-rate-limit-reset": "1796750000"})
+        client = XClient("test-token")
 
         # Act
         with (
             patch.object(requests, "get", return_value=limited),
             self.assertRaises(XRateLimitedError) as raised,
         ):
-            XClient("test-token").get("tweets", {})
+            client.get("tweets", {})
 
         # Assert
         self.assertIn("1796750000", str(raised.exception))
