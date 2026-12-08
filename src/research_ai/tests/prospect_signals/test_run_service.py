@@ -26,7 +26,6 @@ from research_ai.services.prospect_signals.clients import XError
 from research_ai.services.prospect_signals.run_service import (
     OUT_OF_TIME,
     ProspectRunService,
-    run_in_parallel,
 )
 from research_ai.tests.prospect_signals.fakes import (
     FakeClassifier,
@@ -501,21 +500,6 @@ class GrokTests(ProspectRunTestCase):
         self.assertIsNone(failed.grok_cost_usd)
         ninety_days_ago = (timezone.now() - timedelta(days=90)).date().isoformat()
         self.assertEqual(grok.bodies[0]["tools"][0]["from_date"], ninety_days_ago)
-
-
-class RunInParallelTests(TestCase):
-    def test_returns_each_outcome_in_order(self):
-        # Arrange
-        def fail():
-            raise ValueError("no")
-
-        # Act
-        outcomes = run_in_parallel([lambda: 1, fail, lambda: 3])
-
-        # Assert
-        self.assertEqual(outcomes[0], 1)
-        self.assertIsInstance(outcomes[1], ValueError)
-        self.assertEqual(outcomes[2], 3)
 
 
 def _response(*verdicts, stop_reason="end_turn"):

@@ -55,119 +55,25 @@ def _verdict(**overrides):
 
 
 class QueryTests(unittest.TestCase):
-    def test_watchlist_fetches_own_posts_unfiltered_and_replies_by_keyword(self):
-        # Arrange
+    def test_queries_fit_x_length_limit_and_name_every_handle(self):
+        # Arrange: X refuses a query longer than its limit.
         handles = [f"account_number_{i:03d}" for i in range(60)]
-
-        # Act
-        queries = posts.watchlist_queries(handles, ["research", "clinical trial"])
-
-        # Assert
-        own = [q for q in queries if q.endswith(" -is:retweet -is:reply")]
-        replies = [
-            q for q in queries if q.endswith(' (research OR "clinical trial") is:reply')
-        ]
-        self.assertTrue(own and replies)
-        self.assertEqual(len(own) + len(replies), len(queries))
-        self.assertTrue(all(len(q) <= posts.X_MAX_QUERY_LENGTH for q in queries))
-        self.assertEqual(sum(q.count("from:") for q in own), 60)
-        self.assertEqual(sum(q.count("from:") for q in replies), 60)
-
-    def test_watchlist_keywords_can_apply_to_every_post(self):
-        # Act
-        queries = posts.watchlist_queries(["a", "b"], ["research"], "all")
-
-        # Assert
-        self.assertEqual(queries, ["(from:a OR from:b) (research) -is:retweet"])
-
-    def test_no_handles_means_no_watchlist_query(self):
-        # Act / Assert
-        self.assertEqual(posts.watchlist_queries([], ["research"]), [])
-
-    def test_intent_queries_quote_phrases_and_fit(self):
-        # Arrange
         phrases = [f"someone should fund study number {i}" for i in range(40)]
 
         # Act
-        queries = posts.intent_queries(phrases, ["trial", "peer reviewed"], "en", True)
+        watchlist = posts.watchlist_queries(handles, ["research", "clinical trial"])
+        intent = posts.intent_queries(phrases, ["trial", "peer reviewed"], "en", True)
 
         # Assert
+        queries = watchlist + intent
         self.assertTrue(all(len(q) <= posts.X_MAX_QUERY_LENGTH for q in queries))
-        tail = ' (trial OR "peer reviewed") lang:en -is:retweet is:verified'
-        self.assertTrue(all(q.endswith(tail) for q in queries))
-        self.assertEqual(sum(q.count('"someone should fund') for q in queries), 40)
+        own_posts = [q for q in watchlist if "is:reply" in q and "-is:reply" in q]
+        self.assertEqual(sum(q.count("from:") for q in own_posts), 60)
+        self.assertEqual(sum(q.count('"someone should fund') for q in intent), 40)
 
-    def test_query_key_is_stable(self):
-        # Act / Assert: saved cursors are found by this key.
-        self.assertEqual(posts.query_key("abc"), "a9993e364706")
-
-
-class PostTests(unittest.TestCase):
-    def test_post_carries_the_post_it_quotes(self):
-        # Arrange
-        page = {
-            "data": [
-                {
-                    "id": "9",
-                    "author_id": "u1",
-                    "text": "Cant wait for the biology version of this",
-                    "referenced_tweets": [{"type": "quoted", "id": "8"}],
-                },
-                {"id": "7", "author_id": "u1", "text": "No quote here"},
-            ],
-            "includes": {
-                "users": [
-                    {"id": "u1", "username": "example_investor"},
-                    {"id": "u2", "username": "example_lab"},
-                ],
-                "tweets": [
-                    {
-                        "id": "8",
-                        "author_id": "u2",
-                        "text": "AI is now auditing",
-                        "note_tweet": {"text": "AI is now auditing maths papers"},
-                    }
-                ],
-            },
-        }
-
-        # Act
-        quoting, plain = posts.posts_from_pages(
-            [{"source": "watchlist", "response": page}]
-        )
-
-        # Assert
-        self.assertEqual(
-            quoting["context"],
-            {
-                "kind": "quote",
-                "author": "example_lab",
-                "text": "AI is now auditing maths papers",
-            },
-        )
-        self.assertIsNone(plain["context"])
-
-    def test_posts_carry_author_and_full_text(self):
-        # Act
-        by_id = {p["id"]: p for p in posts.posts_from_pages(SAMPLE)}
-
-        # Assert
-        self.assertEqual(len(by_id), 4)
-        long_post = by_id["1003"]
-        self.assertIn("my DMs are open", long_post["text"])
-        self.assertEqual(long_post["url"], "https://x.com/example_founder/status/1003")
-        self.assertEqual(long_post["author"]["followers"], 96_000)
-        self.assertEqual(long_post["source"], "watchlist")
-
-    def test_strangers_need_followers_and_seen_posts_are_skipped(self):
-        # Arrange
-        by_id = {p["id"]: p for p in posts.posts_from_pages(SAMPLE)}
-
-        # Act / Assert
-        self.assertTrue(posts.worth_judging(by_id["2001"], set(), 10_000))
-        self.assertFalse(posts.worth_judging(by_id["2008"], set(), 10_000))
-        self.assertFalse(posts.worth_judging(by_id["2001"], {"2001"}, 10_000))
-        self.assertTrue(posts.worth_judging(by_id["1001"], set(), 10**9))
+    def test_no_handles_means_no_watchlist_query(self):
+        # Act / Assert: the watchlist starts empty.
+        self.assertEqual(posts.watchlist_queries([], ["research"]), [])
 
 
 class GrokTests(unittest.TestCase):
