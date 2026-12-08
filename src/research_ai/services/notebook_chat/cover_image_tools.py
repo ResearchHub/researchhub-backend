@@ -76,10 +76,10 @@ class CoverImageToolset:
                     "the draft's cover, replacing any cover it has. Each one costs "
                     "money from the user's daily AI budget: only use it when the "
                     "user asks for a cover, never on your own initiative. The "
-                    "banner shows the saved title and details (for an RFP, its "
-                    "organization, description and amount) and the cover logo, "
-                    "if one is set, so save any changes to those first. Takes "
-                    "up to a minute."
+                    "banner has no text: it illustrates the topic of the saved "
+                    "title (for an RFP, its description) and shows the cover "
+                    "logo, if one is set, so save any changes to those first. "
+                    "Takes up to a minute."
                 ),
                 input_schema={"type": "object", "properties": {}},
                 handler=self._generate_cover_image,

@@ -70,7 +70,7 @@ class CoverImageService:
     # Sunburst is the precision tier of GPT Image 2.5, for legible banner text.
     MODEL = "openai/gpt-image-2.5-sunburst"
     # Pages show the banner cut to about 3:1; 21:9 is the widest ratio the
-    # model offers, and the prompt keeps the text clear of the cut.
+    # model offers, and the prompt keeps the subject clear of the cut.
     ASPECT_RATIO = "21:9"
     SQUARE_ASPECT_RATIO = "1:1"
     QUALITY = "medium"
@@ -343,9 +343,7 @@ class CoverImageService:
             prompt = CoverImagePrompts.build(
                 document_type=generation.document_type,
                 title=generation.title,
-                subtitle=generation.subtitle,
-                organization=generation.organization,
-                funding_amount_usd=generation.funding_amount_usd,
+                topic=generation.subtitle,
                 has_logo=bool(references),
             )
         image = self._generate_or_none(

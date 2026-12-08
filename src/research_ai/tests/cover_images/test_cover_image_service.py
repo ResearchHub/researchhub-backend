@@ -130,7 +130,7 @@ class CoverImageServiceTests(TestCase):
         self.assertIn('topic: "Thorium Reactors"', call["prompt"])
         self.assertIn("No text of any kind", call["prompt"])
 
-    def test_banner_keeps_the_wide_ratio(self):
+    def test_banner_is_a_text_free_wide_image(self):
         # Arrange
         generation = self._generation()
 
@@ -138,10 +138,11 @@ class CoverImageServiceTests(TestCase):
         self.service.run(generation.id)
 
         # Assert
-        self.assertEqual(self.client.generate.call_args.kwargs["aspect_ratio"], "21:9")
-        self.assertIn(
-            "REQUEST FOR PROPOSALS", self.client.generate.call_args.kwargs["prompt"]
-        )
+        call = self.client.generate.call_args.kwargs
+        self.assertEqual(call["aspect_ratio"], "21:9")
+        self.assertIn("No text of any kind", call["prompt"])
+        self.assertNotIn("Athanatos Foundation", call["prompt"])
+        self.assertNotIn("$23K", call["prompt"])
 
     @override_settings(OPENROUTER_API_KEY="")
     def test_start_queues_the_request_without_an_api_key(self):

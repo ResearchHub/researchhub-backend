@@ -1,70 +1,37 @@
 import random
-from decimal import Decimal
 from unittest import TestCase
 
 from research_ai.prompts.cover_image_prompts import CoverImagePrompts
 
 
-class FormatUsdCompactTests(TestCase):
-    def test_formats_amounts_compactly(self):
-        cases = {
-            Decimal(900): "$900",
-            Decimal(23000): "$23K",
-            Decimal(12500): "$12.5K",
-            Decimal(1500000): "$1.5M",
-            Decimal(2000000): "$2M",
-        }
-        for amount, expected in cases.items():
-            with self.subTest(amount=amount):
-                # Act
-                formatted = CoverImagePrompts.format_usd_compact(amount)
-
-                # Assert
-                self.assertEqual(formatted, expected)
-
-
 class BuildCoverImagePromptsTests(TestCase):
-    def test_rfp_prompt_shows_label_title_funding_subtitle_and_organization(self):
+    def test_banner_illustrates_the_topic_and_writes_no_text(self):
         # Act
         prompt = CoverImagePrompts.build(
             document_type="GRANT",
             title="Epothilone B and anesthetic sensitivity",
-            subtitle="Independent replication in rodents & Tetrahymena",
-            organization="Athanatos Foundation",
-            funding_amount_usd=Decimal(23000),
+            topic="Independent replication in rodents & Tetrahymena",
         )
 
         # Assert
-        self.assertIn('"REQUEST FOR PROPOSALS"', prompt)
-        self.assertIn('"Epothilone B and anesthetic sensitivity"', prompt)
-        self.assertIn('"Up to $23K in funding"', prompt)
-        self.assertIn('"Independent replication in rodents & Tetrahymena"', prompt)
-        self.assertIn('"Athanatos Foundation"', prompt)
-
-    def test_proposal_prompt_asks_for_funding_without_an_organization(self):
-        # Act
-        prompt = CoverImagePrompts.build(
-            document_type="PREREGISTRATION",
-            title="A study",
-            funding_amount_usd=Decimal(5000),
+        self.assertIn("request for proposals", prompt)
+        self.assertIn(
+            'topic: "Independent replication in rodents & Tetrahymena"', prompt
         )
-
-        # Assert
-        self.assertIn('"RESEARCH PROPOSAL"', prompt)
-        self.assertIn('"Seeking $5K in funding"', prompt)
-        self.assertNotIn("organization name", prompt)
-
-    def test_leaves_out_missing_funding_and_a_long_subtitle(self):
-        # Act
-        prompt = CoverImagePrompts.build(
-            document_type="GRANT",
-            title="A study",
-            subtitle="x" * (CoverImagePrompts.MAX_SUBTITLE_CHARS + 1),
-        )
-
-        # Assert
+        self.assertIn('title: "Epothilone B and anesthetic sensitivity"', prompt)
+        self.assertIn("No text of any kind", prompt)
+        self.assertNotIn("REQUEST FOR PROPOSALS", prompt)
         self.assertNotIn("in funding", prompt)
-        self.assertNotIn("subtitle", prompt)
+
+    def test_banner_falls_back_to_the_title_without_a_topic(self):
+        # Act
+        prompt = CoverImagePrompts.build(
+            document_type="PREREGISTRATION", title="Sinkholes and the ground"
+        )
+
+        # Assert
+        self.assertIn("research proposal", prompt)
+        self.assertIn('topic: "Sinkholes and the ground"', prompt)
 
     def test_user_text_cannot_break_out_of_its_quotes(self):
         # Act
@@ -129,29 +96,22 @@ class BuildCoverImagePromptsTests(TestCase):
                 for palette in CoverImagePrompts.PALETTES:
                     self.assertNotIn(palette, prompt)
 
-    def test_never_asks_for_an_organization_logo(self):
-        for organization in ("Athanatos Foundation", ""):
-            with self.subTest(organization=organization):
-                # Act
-                prompt = CoverImagePrompts.build(
-                    document_type="GRANT", title="A study", organization=organization
-                )
+    def test_without_a_logo_never_asks_for_one(self):
+        # Act
+        prompt = CoverImagePrompts.build(document_type="GRANT", title="A study")
 
-                # Assert
-                self.assertIn("Never draw a logo", prompt)
-                self.assertNotRegex(prompt, r"(?i)\barcs?\b")
+        # Assert
+        self.assertIn("Never draw a logo", prompt)
+        self.assertNotRegex(prompt, r"(?i)\barcs?\b")
 
     def test_with_a_logo_asks_to_reproduce_it_exactly(self):
         # Act
         prompt = CoverImagePrompts.build(
-            document_type="GRANT",
-            title="A study",
-            organization="Athanatos Foundation",
-            has_logo=True,
+            document_type="GRANT", title="A study", has_logo=True
         )
 
         # Assert
-        self.assertIn("the provided logo, reproduced exactly", prompt)
+        self.assertIn("the provided logo sits on the right", prompt)
         self.assertIn("Reproduce it faithfully", prompt)
         self.assertNotIn("Never draw a logo", prompt)
 
@@ -178,7 +138,7 @@ class BuildSquarePromptTests(TestCase):
         # Assert
         self.assertIn('topic: "Sinkholes and the ground"', prompt)
 
-    def test_square_art_direction_never_mentions_text_colour(self):
+    def test_art_direction_never_mentions_text_colour(self):
         # Arrange
         palettes = set()
 
@@ -187,7 +147,7 @@ class BuildSquarePromptTests(TestCase):
             prompt = CoverImagePrompts.build_square(
                 title="A study", rng=random.Random(seed)
             )
-            palettes.update(p for p in CoverImagePrompts.SQUARE_PALETTES if p in prompt)
+            palettes.update(p for p in CoverImagePrompts.PALETTES if p in prompt)
 
         # Assert
         self.assertGreater(len(palettes), 1)

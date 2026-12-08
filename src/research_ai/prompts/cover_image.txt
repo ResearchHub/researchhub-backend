@@ -1,17 +1,19 @@
-Design a wide web banner for a scientific {kind} on ResearchHub. It must read as a refined, minimal title card, not a photo or a poster. Pages show it cropped to about 3:1, so the top and bottom eighth of the image may be cut off.
+Design a wide web banner for a scientific {kind} on ResearchHub. It is a text-free illustration of the research, not a title card, a photo or a poster. Pages show it cropped to about 3:1, so the top and bottom eighth of the image may be cut off.
+
+The research topic: "{topic}"
+The title: "{title}"
+
+Subject:
+- {motif}
+- {placement}
+- Keep every important element within the middle three quarters of the height and well inside the left and right edges.
 
 Style:
 - {background} No busy textures, vignettes or borders.
-- A restrained palette of your choosing that suits the research topic{palette}, with strong contrast between the text and the background.
-- Generous empty space around everything. Clean, modern, premium, editorial.
+- A restrained palette of your choosing that suits the research topic{palette}.
+- Generous empty space around everything. Clean, modern, premium, editorial; flat or softly shaded, not a photo.
 
-Layout:
-- Left half, left-aligned with a comfortable margin, stacked top to bottom:
-{text_lines}
-- Right half: {right_side}
-- Keep every element within the middle three quarters of the height and well inside the left and right edges.
-
-Text rules:
-- Render each quoted text exactly as written, spelled exactly, with no other words, captions, watermarks or placeholder text anywhere.
+Rules:
+- No text of any kind: never write the title, topic or any other letters, numbers, words, labels, captions or watermarks.
 {logo_rule}
-- Use clean geometric sans-serif type; the title is the largest and boldest element and wraps onto at most three lines.
+- No real person's likeness, and nothing gory, frightening or medical-graphic; suggest the topic rather than depict injuries, needles or body fluids.
