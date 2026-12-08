@@ -31,7 +31,9 @@ class ProspectAccountLookupService:
 
     def look_up_unchecked(self) -> int:
         """Look up the accounts X has not been asked about; how many it
-        settled. Without an X token it does nothing. Raises ``XError`` when X
+        settled. Each batch X answers is saved before the next is asked for,
+        so a failure later on keeps what X already answered (and billed).
+        Without an X token it does nothing. Raises ``XError`` when X
         refuses."""
         x_client = self._x_client
         if x_client is None:
@@ -45,39 +47,40 @@ class ProspectAccountLookupService:
                 x_status=_XStatus.UNCHECKED
             ).order_by("id")[:MAX_ACCOUNTS_PER_LOOKUP]
         }
-        if not accounts:
-            return 0
-
-        users: dict[str, dict] = {}
-        missing: set[str] = set()
+        settled = 0
         for reply in x_client.lookup_users([a.handle for a in accounts.values()]):
-            for user in reply.get("data", []):
-                users[user["username"].lower()] = user
-            for error in reply.get("errors", []):
-                if error.get("parameter") == "usernames":
-                    missing.add(str(error.get("value", "")).lower())
+            settled += _save_reply(accounts, reply)
+        return settled
 
-        settled = []
-        now = timezone.now()
-        for key, account in accounts.items():
-            user = users.get(key)
-            if user is not None:
-                # X's spelling of the handle, whatever case was pasted.
-                account.handle = user["username"]
-                account.name = user.get("name", "")
-                account.bio = user.get("description", "")
-                account.followers = user.get("public_metrics", {}).get(
-                    "followers_count", 0
-                )
-                account.x_status = _XStatus.FOUND
-            elif key in missing:
-                account.x_status = _XStatus.NOT_FOUND
-            else:
-                # X said nothing of it: ask again next time.
-                continue
-            account.updated_date = now
-            settled.append(account)
-        ProspectWatchlistAccount.objects.bulk_update(
-            settled, ["handle", "name", "bio", "followers", "x_status", "updated_date"]
-        )
-        return len(settled)
+
+def _save_reply(accounts: dict[str, ProspectWatchlistAccount], reply: dict) -> int:
+    """Save what one X reply says of these accounts, keyed by lowercased
+    handle; how many it settled. An account it does not mention stays
+    unchecked, to be asked about again."""
+    now = timezone.now()
+    settled = []
+    for user in reply.get("data", []):
+        account = accounts.get(user["username"].lower())
+        if account is None:
+            continue
+        # X's spelling of the handle, whatever case was pasted.
+        account.handle = user["username"]
+        account.name = user.get("name", "")
+        account.bio = user.get("description", "")
+        account.followers = user.get("public_metrics", {}).get("followers_count", 0)
+        account.x_status = _XStatus.FOUND
+        account.updated_date = now
+        settled.append(account)
+    for error in reply.get("errors", []):
+        if error.get("parameter") != "usernames":
+            continue
+        account = accounts.get(str(error.get("value", "")).lower())
+        if account is None:
+            continue
+        account.x_status = _XStatus.NOT_FOUND
+        account.updated_date = now
+        settled.append(account)
+    ProspectWatchlistAccount.objects.bulk_update(
+        settled, ["handle", "name", "bio", "followers", "x_status", "updated_date"]
+    )
+    return len(settled)

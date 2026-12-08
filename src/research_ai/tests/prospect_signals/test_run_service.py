@@ -443,6 +443,32 @@ class AccountLookupTests(ProspectRunTestCase):
         account = ProspectWatchlistAccount.objects.get(handle="ex_funder")
         self.assertEqual(account.x_status, "unchecked")
 
+    def test_a_lookup_that_fails_part_way_keeps_the_batches_x_answered(self):
+        # Arrange: 101 accounts to look up is two batches; X refuses the second.
+        for number in range(100):
+            _account(f"ex_typo_{number}")
+
+        class SecondBatchRefused(FakeX):
+            def get(self, path, params):
+                if path == "users/by" and self.user_lookups():
+                    self.calls.append((path, dict(params)))
+                    raise XError("HTTP 429")
+                return super().get(path, params)
+
+        x = SecondBatchRefused(users=USERS)
+
+        # Act
+        _run(_service(x, FakeClassifier()))
+
+        # Assert
+        statuses = dict(
+            ProspectWatchlistAccount.objects.values_list("handle", "x_status")
+        )
+        self.assertEqual(statuses["ex_funder"], "found")
+        self.assertEqual(statuses["ex_typo_98"], "not_found")
+        self.assertEqual(statuses["ex_typo_99"], "unchecked")
+        self.assertEqual(len(x.user_lookups()), 2)
+
 
 class PersonStatusTests(ProspectRunTestCase):
     def test_new_leads_by_a_dismissed_person_arrive_dismissed(self):
