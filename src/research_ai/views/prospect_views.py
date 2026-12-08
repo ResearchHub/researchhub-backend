@@ -9,7 +9,6 @@ of handles to them, and ``prospects/watchlist/<id>/`` removes one;
 starts a run.
 """
 
-from django.conf import settings
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers, status
 from rest_framework.permissions import IsAuthenticated
@@ -218,11 +217,6 @@ class ProspectRunsView(APIView):
         )
 
     def post(self, request):
-        if not settings.X_BEARER_TOKEN:
-            return Response(
-                {"detail": "X_BEARER_TOKEN is not set, so no run can read X."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
         run = self.service_class().start_manual(request.user)
         return Response(
             {"run": RunSerializer(run).data}, status=status.HTTP_202_ACCEPTED

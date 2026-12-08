@@ -2,7 +2,6 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -390,7 +389,6 @@ class RunTests(ModeratorTestCase):
             },
         )
 
-    @override_settings(X_BEARER_TOKEN="test-token")
     def test_starts_a_manual_run_once(self):
         # Arrange
         with patch("research_ai.tasks.run_prospect_signals_task.delay") as delay:
@@ -409,13 +407,3 @@ class RunTests(ModeratorTestCase):
         )
         self.assertEqual(second.data["run"]["id"], run["id"])
         delay.assert_called_once_with(trigger="manual", run_id=run["id"])
-
-    @override_settings(X_BEARER_TOKEN="")
-    def test_refuses_to_start_without_an_x_token(self):
-        # Act
-        response = self.client.post(f"{BASE}/runs/")
-
-        # Assert
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("detail", response.data)
-        self.assertFalse(ProspectRun.objects.exists())
