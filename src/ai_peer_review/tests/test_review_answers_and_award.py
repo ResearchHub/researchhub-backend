@@ -245,19 +245,64 @@ class AnswersAndAwardTests(AnswersTestBase):
         )
 
     @ON
-    def test_every_point_needs_a_verdict_and_a_note(self):
+    def test_a_point_can_be_skipped(self):
         # Arrange
         self._open_bounty()
-        one_missing = doc(block(self.one.id, "agree", "Yes."))
-        no_note = doc(block(self.one.id, "agree"), block(self.two.id, "agree", "Ok"))
-        bad_verdict = doc(
-            block(self.one.id, "maybe", "Hm."), block(self.two.id, "agree", "Ok")
+
+        # Act
+        response = self._post_review(
+            self.reviewer, doc(block(self.one.id, "partly", "Half of it."))
         )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            list(KeyInsightCheck.objects.values_list("item_id", flat=True)),
+            [self.one.id],
+        )
+
+    @ON
+    def test_a_skipped_block_is_left_out(self):
+        # Arrange
+        self._open_bounty()
+        content = doc(block(self.one.id, None), block(self.two.id, "agree", "Ok"))
+
+        # Act
+        response = self._post_review(self.reviewer, content)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            list(KeyInsightCheck.objects.values_list("item_id", flat=True)),
+            [self.two.id],
+        )
+
+    @ON
+    def test_valid_needs_no_note(self):
+        # Arrange
+        self._open_bounty()
+
+        # Act
+        response = self._post_review(self.reviewer, doc(block(self.one.id, "agree")))
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        check = KeyInsightCheck.objects.get(item=self.one)
+        self.assertEqual((check.verdict, check.note), (KeyInsightVerdict.AGREE, ""))
+
+    @ON
+    def test_a_review_needs_one_answer_and_notes_on_doubts(self):
+        # Arrange
+        self._open_bounty()
+        all_skipped = doc(block(self.one.id, None), block(self.two.id, None))
+        partly_no_note = doc(block(self.one.id, "partly"))
+        not_valid_no_note = doc(block(self.one.id, "disagree"))
+        bad_verdict = doc(block(self.one.id, "maybe", "Hm."))
 
         # Act
         responses = [
             self._post_review(self.reviewer, content)
-            for content in (one_missing, no_note, bad_verdict)
+            for content in (all_skipped, partly_no_note, not_valid_no_note, bad_verdict)
         ]
 
         # Assert
@@ -367,6 +412,47 @@ class AnswersAndAwardTests(AnswersTestBase):
         self.assertEqual(bounty.escrow.amount_holding, holding)
         self.one.refresh_from_db()
         self.assertEqual(self.one.state, KeyInsightItemState.IN_REVIEW)
+
+    @ON
+    @patch.object(tasks.summarize_awarded_answers, "delay")
+    def test_award_leaves_unanswered_points_to_the_editor(self, _summaries):
+        # Arrange
+        bounty = self._open_bounty()
+        comment_id = self._post_review(
+            self.reviewer, doc(block(self.one.id, "agree", "Named."))
+        ).data["id"]
+
+        # Act
+        response = self._award(
+            bounty, comment_id, [{"item_id": self.one.id, "outcome": "confirmed"}]
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.one.refresh_from_db()
+        self.two.refresh_from_db()
+        self.assertEqual(self.one.state, KeyInsightItemState.CONFIRMED)
+        self.assertEqual(self.two.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertIsNone(self.two.bounty_id)
+
+    @ON
+    def test_award_without_an_answered_points_outcome_pays_nothing(self):
+        # Arrange
+        bounty = self._open_bounty()
+        comment_id = self._post_review(
+            self.reviewer, doc(block(self.one.id, "agree", "Named."))
+        ).data["id"]
+        holding = bounty.escrow.amount_holding
+
+        # Act
+        response = self._award(
+            bounty, comment_id, [{"item_id": self.two.id, "outcome": "confirmed"}]
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        bounty.escrow.refresh_from_db()
+        self.assertEqual(bounty.escrow.amount_holding, holding)
 
     def test_award_after_the_setting_is_off_gives_the_points_back(self):
         # Arrange: points went on the bounty during the pilot

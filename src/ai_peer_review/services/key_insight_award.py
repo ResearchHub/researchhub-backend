@@ -5,8 +5,10 @@ setting.
 ``approve_bounty`` takes today's list of solutions, or ``{"solutions": [..],
 "key_insight_outcomes": [{"item_id": 12, "outcome": "confirmed" |
 "not_confirmed"}]}``. While a bounty has points in review, every award
-must give an outcome for each of them. The outcomes are checked before any
-payout and saved in the same transaction.
+must give an outcome for each point a reviewer answered. Points nobody
+answered may be left out: they go back to the editor as ``needs_review``.
+The outcomes are checked before any payout and saved in the same
+transaction.
 """
 
 from collections.abc import Iterable
@@ -40,6 +42,9 @@ OUTCOMES = {
 class AwardOutcomes:
     items: list[ProposalKeyInsightItem]
     states: dict[int, str]
+    # Set on an award: its points left without an outcome go back to the
+    # editor once the decisions are saved.
+    bounty: object | None = None
 
 
 def split_award_body(data):
@@ -76,8 +81,10 @@ def prepare_award_outcomes(bounty, raw) -> AwardOutcomes | None:
         # give them back as marked, so they are not stuck in review.
         return_points_of_closed_bounty(bounty)
         return None
+    if raw is None:
+        raw = []
     if not isinstance(raw, list):
-        raise _error("Give an outcome for every point in review.")
+        raise _error("Give an outcome for every answered point.")
 
     states: dict[int, str] = {}
     for row in raw:
@@ -94,16 +101,20 @@ def prepare_award_outcomes(bounty, raw) -> AwardOutcomes | None:
     extra = sorted(set(states) - expected, key=str)
     if extra:
         raise _error(f"Not in review on this bounty: {extra}.")
-    missing = sorted(expected - set(states))
+    answered = set(
+        KeyInsightCheck.objects.filter(item__in=items).values_list("item_id", flat=True)
+    )
+    missing = sorted(answered - set(states))
     if missing:
-        raise _error(f"Give an outcome for every point in review. Missing: {missing}.")
-    return AwardOutcomes(items=items, states=states)
+        raise _error(f"Give an outcome for every answered point. Missing: {missing}.")
+    decided = [item for item in items if item.id in states]
+    return AwardOutcomes(items=decided, states=states, bounty=bounty)
 
 
 def apply_award_outcomes(outcomes: AwardOutcomes | None, user) -> None:
     """
-    Save the decisions with who and when. When no point of the proposal is
-    left marked or in review, the check is finished by this award.
+    Save the decisions with who and when. On an award, the bounty's points
+    nobody answered (left without an outcome) go back as ``needs_review``.
     """
     if outcomes is None:
         return
@@ -126,6 +137,8 @@ def apply_award_outcomes(outcomes: AwardOutcomes | None, user) -> None:
             "updated_date",
         ],
     )
+    if outcomes.bounty is not None:
+        return_points_of_closed_bounty(outcomes.bounty)
 
 
 def queue_answer_summaries(bounty_id: int) -> None:
