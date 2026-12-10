@@ -947,6 +947,76 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             response.data["results"][0]["content_object"]["id"], third_post.id
         )
 
+    def _create_moderated_preregistration(self, created_by, status_value):
+        """Create a preregistration whose document has moderation `status_value`."""
+        document = ResearchhubUnifiedDocument.objects.create(
+            document_type=PREREGISTRATION, status=status_value
+        )
+        return ResearchhubPost.objects.create(
+            title=f"{status_value} Preregistration",
+            created_by=created_by,
+            document_type=PREREGISTRATION,
+            renderable_text="A preregistration under moderation",
+            slug=f"{status_value.lower()}-preregistration",
+            unified_document=document,
+            created_date=timezone.now(),
+        )
+
+    def test_created_by_self_includes_own_pending_and_declined(self):
+        """An author sees their own proposals in moderation or declined."""
+        # Arrange
+        pending_post = self._create_moderated_preregistration(
+            self.user, ResearchhubUnifiedDocument.PENDING
+        )
+        declined_post = self._create_moderated_preregistration(
+            self.user, ResearchhubUnifiedDocument.DECLINED
+        )
+        url = reverse("funding_feed-list") + f"?created_by={self.user.id}"
+
+        # Act
+        response = self.client.get(url)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        post_ids = [item["content_object"]["id"] for item in response.data["results"]]
+        self.assertIn(self.post.id, post_ids)
+        self.assertIn(pending_post.id, post_ids)
+        self.assertIn(declined_post.id, post_ids)
+
+    def test_created_by_other_user_excludes_their_pending(self):
+        """Someone else's list still shows only proposals that cleared moderation."""
+        # Arrange
+        pending_post = self._create_moderated_preregistration(
+            self.other_user, ResearchhubUnifiedDocument.PENDING
+        )
+        url = reverse("funding_feed-list") + f"?created_by={self.other_user.id}"
+
+        # Act
+        response = self.client.get(url)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        post_ids = [item["content_object"]["id"] for item in response.data["results"]]
+        self.assertIn(self.other_post.id, post_ids)
+        self.assertNotIn(pending_post.id, post_ids)
+
+    def test_created_by_self_anonymous_excludes_pending(self):
+        """Signed out, a user's list shows only proposals that cleared moderation."""
+        # Arrange
+        pending_post = self._create_moderated_preregistration(
+            self.user, ResearchhubUnifiedDocument.PENDING
+        )
+        self.client.force_authenticate(user=None)
+        url = reverse("funding_feed-list") + f"?created_by={self.user.id}"
+
+        # Act
+        response = self.client.get(url)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        post_ids = [item["content_object"]["id"] for item in response.data["results"]]
+        self.assertNotIn(pending_post.id, post_ids)
+
     def _create_private_preregistration(self, created_by):
         """Create a private (non-public) preregistration post for `created_by`."""
         private_doc = ResearchhubUnifiedDocument.objects.create(
