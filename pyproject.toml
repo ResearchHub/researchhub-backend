@@ -42,7 +42,7 @@ dependencies = [
     "flower>=2.2.0,<3",
     "httpx>=0.28.1,<1",
     "humanize>=4.12.2,<5.0.0",
-    "jiter==0.13.0",
+    "jiter==0.19.0",
     "lxml>=6.0.1",
     "mailchimp-marketing>=3.0.72,<4.0.0",
     "mammoth>=1.13.0,<2",
