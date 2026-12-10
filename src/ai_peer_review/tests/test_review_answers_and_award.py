@@ -795,14 +795,20 @@ class DecidePointsTests(AnswersTestBase):
         self.assertEqual(bounty.status, Bounty.OPEN)
 
     @ON
-    def test_a_point_without_answers_cannot_be_decided(self):
+    @patch.object(tasks.summarize_decided_answers, "delay")
+    def test_a_point_without_answers_can_be_decided(self, _delay):
+        # Arrange
+        self._open_bounty()
+
         # Act
         response = self._decide(
             self.foundation, [{"item_id": self.one.id, "outcome": "confirmed"}]
         )
 
         # Assert
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.one.refresh_from_db()
+        self.assertEqual(self.one.state, KeyInsightItemState.CONFIRMED)
 
     @ON
     def test_only_who_can_award_decides(self):

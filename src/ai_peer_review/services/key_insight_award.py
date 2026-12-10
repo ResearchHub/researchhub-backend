@@ -173,11 +173,10 @@ def suggested_outcome(checks: Iterable[KeyInsightCheck]) -> str | None:
 
 def decide_points(review: ProposalReview, user, raw) -> AwardOutcomes:
     """
-    Decide points that have reviewers' answers without an award, for example
-    when the Foundation tips the reviews after the bounty expired. Any
-    subset of such points, ``in_review`` (bounty open or in assessment) or
-    ``needs_review`` (bounty expired or cancelled). It does not close or
-    pay the bounty.
+    Decide points without an award, for example when the Foundation tips a
+    review. Any subset of the points still open, ``in_review`` (bounty open
+    or in assessment) or ``needs_review`` (bounty expired or cancelled),
+    with or without reviewers' answers. It does not close or pay the bounty.
     """
     require_flow(review)
     if not isinstance(raw, list) or not raw:
@@ -203,16 +202,9 @@ def decide_points(review: ProposalReview, user, raw) -> AwardOutcomes:
         missing = sorted(set(states) - {item.id for item in items})
         if missing:
             raise _error(f"Not on this proposal: {missing}.")
-        answered = set(
-            KeyInsightCheck.objects.filter(item__in=items).values_list(
-                "item_id", flat=True
-            )
-        )
         for item in items:
             if not item.is_active or item.state not in DECIDABLE_STATES:
                 raise _error(f"Point {item.id} cannot be decided ({item.state}).")
-            if item.id not in answered:
-                raise _error(f"Point {item.id} has no reviewers' answers.")
         outcomes = AwardOutcomes(items=items, states=states)
         apply_award_outcomes(outcomes, user)
         transaction.on_commit(lambda: _queue_review_summaries(review.id))
