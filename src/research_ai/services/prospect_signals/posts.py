@@ -2,6 +2,7 @@
 flattening X's replies into posts, Grok's request and reply, and ranking."""
 
 import hashlib
+import html
 import math
 import re
 from datetime import UTC, datetime, timedelta
@@ -173,8 +174,11 @@ def grok_post_ids(response: dict, limit: int) -> list[str]:
 
 
 def _full_text(post: dict) -> str:
-    # Posts over 280 characters carry their full text in note_tweet.
-    return (post.get("note_tweet") or {}).get("text") or post.get("text", "")
+    """The post's text as its author wrote it. X escapes ``&``, ``<`` and
+    ``>`` in post text (``&amp;``), and the page shows text as it is stored.
+    Posts over 280 characters carry their full text in note_tweet."""
+    text = (post.get("note_tweet") or {}).get("text") or post.get("text", "")
+    return html.unescape(text)
 
 
 def _context(post: dict, included: dict, users: dict) -> dict | None:

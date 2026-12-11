@@ -125,6 +125,20 @@ class RunTests(ProspectRunTestCase):
         )
         self.assertEqual(ProspectQueryCursor.objects.count(), 1 + len(intent))
 
+    def test_saves_post_text_as_its_author_wrote_it(self):
+        # Arrange: X escapes &, < and > in post text.
+        x = FakeX(
+            users=USERS,
+            watchlist=[x_post("101", "u1", "Fund R&amp;D on ageing &lt;3")],
+        )
+
+        # Act
+        _run(_service(x, FakeClassifier({"101": verdict("101")})))
+
+        # Assert
+        lead = ProspectLead.objects.get(post_id="101")
+        self.assertEqual(lead.text, "Fund R&D on ageing <3")
+
     def test_found_authors_join_the_watchlist_once(self):
         # Arrange
         x = FakeX(users=USERS, intent=[x_post("201", "u2"), x_post("204", "u2")])
