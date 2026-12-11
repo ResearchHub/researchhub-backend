@@ -27,6 +27,15 @@ APP_ENV = os.environ.get("APP_ENV") or "development"
 DEVELOPMENT = "development" in APP_ENV
 PRODUCTION = "production" in APP_ENV
 STAGING = "staging" in APP_ENV
+# Enable polling only for the namespace used by import_partner_rfps.
+DONATE_GG_PARTNER_ORGANIZATION = os.getenv("DONATE_GG_PARTNER_ORGANIZATION", "")
+# Staging post IDs overlap production ones, so only production reads the
+# production API; every other environment reads Donate.gg staging.
+DONATE_GG_API_URL = (
+    "https://api.donate.gg/api/v2" if PRODUCTION else "https://api.donate.fun/api/v2"
+)
+DONATE_GG_API_KEY = os.getenv("DONATE_GG_API_KEY", "")
+
 CELERY_WORKER = os.environ.get("CELERY_WORKER", "false").strip().lower() == "true"
 ELASTIC_APM_OFF = os.environ.get("ELASTIC_APM_OFF", False)
 
