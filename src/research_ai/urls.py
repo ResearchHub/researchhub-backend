@@ -56,6 +56,8 @@ from research_ai.views.proposal_draft_views import (
 from research_ai.views.prospect_views import (
     ProspectLeadDetailView,
     ProspectLeadListView,
+    ProspectPeopleView,
+    ProspectPersonView,
     ProspectRunsView,
     ProspectWatchlistAccountView,
     ProspectWatchlistView,
@@ -201,6 +203,8 @@ urlpatterns = [
         "assistant/chats/<int:conversation_id>/cancel/",
         AssistantChatCancelView.as_view(),
     ),
+    path("prospects/people/", ProspectPeopleView.as_view()),
+    path("prospects/people/<str:username>/", ProspectPersonView.as_view()),
     path("prospects/leads/", ProspectLeadListView.as_view()),
     path("prospects/leads/<int:lead_id>/", ProspectLeadDetailView.as_view()),
     path("prospects/watchlist/", ProspectWatchlistView.as_view()),

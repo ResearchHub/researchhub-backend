@@ -40,6 +40,10 @@ from research_ai.tests.prospect_signals.fakes import (
 )
 from user.tests.helpers import create_random_default_user
 
+INTENT_QUERIES = posts.intent_queries(
+    list(config.INTENT_PHRASES), list(config.INTENT_CONTEXT), "en", False
+)
+
 USERS = [
     x_user("u1", "ex_funder", 400_000),
     x_user("u2", "ex_scientist", 50_000),
@@ -112,6 +116,10 @@ class RunTests(ProspectRunTestCase):
             ("watchlist", "wish", "new", run.id),
         )
         self.assertEqual(lead.author_username, "ex_funder")
+        self.assertEqual(
+            lead.author_avatar_url,
+            "https://pbs.twimg.com/profile_images/u1/a_bigger.jpg",
+        )
         self.assertEqual(lead.url, "https://x.com/ex_funder/status/101")
         self.assertEqual(lead.posted_at.isoformat(), "2026-12-01T10:00:00+00:00")
         # One cursor per query that returned posts: the watchlist's own posts
@@ -120,6 +128,20 @@ class RunTests(ProspectRunTestCase):
             list(config.INTENT_PHRASES), list(config.INTENT_CONTEXT), "en", False
         )
         self.assertEqual(ProspectQueryCursor.objects.count(), 1 + len(intent))
+
+    def test_saves_post_text_as_its_author_wrote_it(self):
+        # Arrange: X escapes &, < and > in post text.
+        x = FakeX(
+            users=USERS,
+            watchlist=[x_post("101", "u1", "Fund R&amp;D on ageing &lt;3")],
+        )
+
+        # Act
+        _run(_service(x, FakeClassifier({"101": verdict("101")})))
+
+        # Assert
+        lead = ProspectLead.objects.get(post_id="101")
+        self.assertEqual(lead.text, "Fund R&D on ageing <3")
 
     def test_found_authors_join_the_watchlist_once(self):
         # Arrange
@@ -386,6 +408,104 @@ class StartTests(ProspectRunTestCase):
             (run.trigger, run.include_grok, run.started_by_id),
             ("manual", False, user.id),
         )
+
+
+def _old_lead(post_id, username, status):
+    return ProspectLead.objects.create(
+        post_id=post_id,
+        url=f"https://x.com/{username}/status/{post_id}",
+        text="An earlier wish.",
+        source="intent",
+        author_username=username,
+        signal="wish",
+        confidence="high",
+        author_kind="scientist",
+        score=10.0,
+        status=status,
+    )
+
+
+class AccountLookupTests(ProspectRunTestCase):
+    def test_a_run_looks_up_new_accounts_once_and_skips_unknown_handles(self):
+        # Arrange
+        _account("EX_SCIENTIST")
+        _account("ex_typo")
+        x = FakeX(users=USERS)
+        service = _service(x, FakeClassifier())
+
+        # Act
+        _run(service)
+        _run(service)
+
+        # Assert
+        scientist = ProspectWatchlistAccount.objects.get(handle__iexact="ex_scientist")
+        self.assertEqual(
+            (scientist.handle, scientist.name, scientist.followers, scientist.x_status),
+            ("ex_scientist", "Ex Scientist", 50_000, "found"),
+        )
+        typo = ProspectWatchlistAccount.objects.get(handle="ex_typo")
+        self.assertEqual(typo.x_status, "not_found")
+        self.assertEqual(len(x.user_lookups()), 1)
+        own_posts = x.searches()[-1 - len(INTENT_QUERIES) - 1]["query"]
+        self.assertIn("from:ex_funder OR from:ex_scientist", own_posts)
+        self.assertNotIn("ex_typo", own_posts)
+
+    def test_a_failed_lookup_leaves_accounts_to_the_next_run(self):
+        # Arrange
+        x = FakeX(users=USERS, refuse=XError("HTTP 503"))
+
+        # Act
+        _run(_service(x, FakeClassifier()))
+
+        # Assert
+        account = ProspectWatchlistAccount.objects.get(handle="ex_funder")
+        self.assertEqual(account.x_status, "unchecked")
+
+    def test_a_lookup_that_fails_part_way_keeps_the_batches_x_answered(self):
+        # Arrange: 101 accounts to look up is two batches; X refuses the second.
+        for number in range(100):
+            _account(f"ex_typo_{number}")
+
+        class SecondBatchRefused(FakeX):
+            def get(self, path, params):
+                if path == "users/by" and self.user_lookups():
+                    self.calls.append((path, dict(params)))
+                    raise XError("HTTP 429")
+                return super().get(path, params)
+
+        x = SecondBatchRefused(users=USERS)
+
+        # Act
+        _run(_service(x, FakeClassifier()))
+
+        # Assert
+        statuses = dict(
+            ProspectWatchlistAccount.objects.values_list("handle", "x_status")
+        )
+        self.assertEqual(statuses["ex_funder"], "found")
+        self.assertEqual(statuses["ex_typo_98"], "not_found")
+        self.assertEqual(statuses["ex_typo_99"], "unchecked")
+        self.assertEqual(len(x.user_lookups()), 2)
+
+
+class PersonStatusTests(ProspectRunTestCase):
+    def test_new_leads_by_a_dismissed_person_arrive_dismissed(self):
+        # Arrange
+        _old_lead("91", "Ex_Scientist", ProspectLead.Status.DISMISSED)
+        _old_lead("92", "ex_writer", ProspectLead.Status.CONTACTED)
+        x = FakeX(users=USERS, intent=[x_post("201", "u2"), x_post("203", "u4")])
+        classifier = FakeClassifier({"201": verdict("201"), "203": verdict("203")})
+
+        # Act
+        _run(_service(x, classifier))
+
+        # Assert: someone contacted who says something new is worth a look.
+        statuses = dict(
+            ProspectLead.objects.filter(post_id__in=["201", "203"]).values_list(
+                "post_id", "status"
+            )
+        )
+        self.assertEqual(statuses, {"201": "dismissed", "203": "new"})
 
 
 TOPICS = ("topic a", "topic down", "topic b")

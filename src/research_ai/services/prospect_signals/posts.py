@@ -2,6 +2,7 @@
 flattening X's replies into posts, Grok's request and reply, and ranking."""
 
 import hashlib
+import html
 import math
 import re
 from datetime import UTC, datetime, timedelta
@@ -173,8 +174,17 @@ def grok_post_ids(response: dict, limit: int) -> list[str]:
 
 
 def _full_text(post: dict) -> str:
-    # Posts over 280 characters carry their full text in note_tweet.
-    return (post.get("note_tweet") or {}).get("text") or post.get("text", "")
+    """The post's text as its author wrote it. X escapes ``&``, ``<`` and
+    ``>`` in post text (``&amp;``), and the page shows text as it is stored.
+    Posts over 280 characters carry their full text in note_tweet."""
+    text = (post.get("note_tweet") or {}).get("text") or post.get("text", "")
+    return html.unescape(text)
+
+
+def _avatar_url(user: dict) -> str:
+    """The user's profile picture at 73 pixels: X gives the 48-pixel one,
+    which blurs on the page."""
+    return user.get("profile_image_url", "").replace("_normal.", "_bigger.")
 
 
 def _context(post: dict, included: dict, users: dict) -> dict | None:
@@ -184,8 +194,13 @@ def _context(post: dict, included: dict, users: dict) -> dict | None:
     for ref_type, kind in (("quoted", "quote"), ("replied_to", "reply")):
         other = included.get(refs.get(ref_type))
         if other:
-            author = users.get(other.get("author_id"), {}).get("username", "")
-            return {"kind": kind, "author": author, "text": _full_text(other)}
+            author = users.get(other.get("author_id"), {})
+            return {
+                "kind": kind,
+                "author": author.get("username", ""),
+                "author_name": author.get("name", ""),
+                "text": _full_text(other),
+            }
     return None
 
 
@@ -221,6 +236,7 @@ def posts_from_pages(pages: list[dict]) -> list[dict]:
                         "username": username,
                         "name": user.get("name", ""),
                         "bio": user.get("description", ""),
+                        "avatar_url": _avatar_url(user),
                         "followers": user.get("public_metrics", {}).get(
                             "followers_count", 0
                         ),
