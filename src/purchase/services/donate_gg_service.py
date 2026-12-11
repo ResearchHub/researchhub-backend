@@ -20,6 +20,9 @@ class DonateGgService:
     # including requestable RFPs that a Donate user could activate at any time.
     PUBLIC_BATCH_SIZE = 15
     KEYED_BATCH_SIZE = 45
+    # Beat starts a run every minute. Stop early so runs don't overlap and
+    # together pass the partner's per-minute limit.
+    RUN_SECONDS = 50
 
     def __init__(self, http=requests):
         self.http = http
@@ -50,8 +53,11 @@ class DonateGgService:
             )[:batch_size]
         )
         updated = 0
+        deadline = timezone.now() + timedelta(seconds=self.RUN_SECONDS)
         for post_id, pool_id, last_checked in batch:
             now = timezone.now()
+            if now >= deadline:
+                break
             # Claim before I/O, without holding a DB lock during an HTTP request.
             if not FundingPool.objects.filter(
                 pk=pool_id, donate_gg_checked_at=last_checked

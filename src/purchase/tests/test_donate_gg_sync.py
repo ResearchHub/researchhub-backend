@@ -36,7 +36,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.sync = DonateGgService(http=self.http)
         self.client = APIClient()
 
-    def poll(self, status, micros, *, settled="0", http_status=200):
+    def poll(self, status, micros, *, http_status=200):
         FundingPool.objects.filter(pk=self.pool.pk).update(donate_gg_checked_at=None)
         response = self.http.get.return_value
         response.status_code = http_status
@@ -44,7 +44,7 @@ class DonateGgSyncTests(AWSMockTestCase):
             "type": "research",
             "id": str(self.post.pk),
             "status": status,
-            "stats": {"totalUsdE6": micros, "settledUsdE6": settled},
+            "stats": {"totalUsdE6": micros},
         }
         return self.sync.sync_batch()
 
@@ -55,7 +55,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(response.status_code, 200)
         return response.data["results"]
 
-    def test_detail_attribution_and_settlement(self):
+    def test_detail_shows_partner_total_without_moving_balances(self):
         # Arrange
         RscExchangeRate.objects.create(
             rate=0.5, price_source="COIN_GECKO", target_currency="USD"
@@ -68,7 +68,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(self.feed(), [])
         self.assertEqual(self.poll("live", "1260991"), 1)
         self.http.get.assert_called_with(
-            f"https://api.donate.gg/api/v2/research/{self.post.pk}",
+            f"https://api.donate.fun/api/v2/research/{self.post.pk}",
             headers={},
             timeout=5,
         )
@@ -85,7 +85,7 @@ class DonateGgSyncTests(AWSMockTestCase):
                 data["donate_gg"], {"live": True, "usd": 1.260991, "rsc": 2.521982}
             )
             self.assertEqual(data["amount_raised"]["usd"], 5)
-        self.assertEqual(self.poll("live", "1260991", settled="1260991"), 0)
+        self.assertEqual(self.poll("live", "1260991"), 0)
         self.pool.refresh_from_db()
         self.assertEqual(self.pool.donate_gg_raised_usd, Decimal("1.260991"))
         self.assertEqual(self.pool.amount_holding, Decimal(10))
