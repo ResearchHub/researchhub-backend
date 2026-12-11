@@ -99,6 +99,7 @@ class LeadTests(ModeratorTestCase):
                 "bio": "",
                 "followers": 20_000,
                 "verified": "blue",
+                "avatar_url": "",
             },
         )
         self.assertEqual(

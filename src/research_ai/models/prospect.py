@@ -184,7 +184,7 @@ class ProspectLead(DefaultModel):
     context = models.JSONField(
         null=True,
         blank=True,
-        db_comment="The post it quotes or replies to: kind, author, text.",
+        db_comment="The post it quotes or replies to: kind, author, author_name, text.",
     )
     posted_at = models.DateTimeField(null=True, blank=True)
     likes = models.PositiveIntegerField(default=0)
@@ -195,6 +195,11 @@ class ProspectLead(DefaultModel):
     author_followers = models.PositiveIntegerField(default=0)
     author_verified = models.CharField(
         max_length=32, blank=True, db_comment="X's verified_type, or none."
+    )
+    author_avatar_url = models.CharField(
+        max_length=255,
+        blank=True,
+        db_comment="X profile picture URL; blank for leads saved before it was kept.",
     )
     signal = models.CharField(max_length=16, choices=Signal.choices)
     confidence = models.CharField(max_length=16, choices=Confidence.choices)

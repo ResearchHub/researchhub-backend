@@ -7,7 +7,10 @@ import requests
 X_API = "https://api.x.com/2"
 # The fields every user is read with, by post and by handle alike.
 X_USER_FIELDS = {
-    "user.fields": "name,username,description,public_metrics,verified,verified_type",
+    "user.fields": (
+        "name,username,description,public_metrics,verified,verified_type,"
+        "profile_image_url"
+    ),
 }
 # The fields every post is read with, by search and by id alike.
 X_POST_FIELDS = {

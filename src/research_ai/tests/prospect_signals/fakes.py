@@ -13,6 +13,7 @@ def x_user(user_id: str, username: str, followers: int, bio: str = "") -> dict:
         "description": bio,
         "public_metrics": {"followers_count": followers},
         "verified_type": "blue",
+        "profile_image_url": f"https://pbs.twimg.com/profile_images/{user_id}/a_normal.jpg",
     }
 
 

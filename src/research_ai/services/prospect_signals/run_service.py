@@ -623,6 +623,7 @@ def lead_fields(lead: dict) -> dict:
         "author_bio": author.get("bio") or "",
         "author_followers": author.get("followers") or 0,
         "author_verified": author.get("verified") or "",
+        "author_avatar_url": author.get("avatar_url") or "",
         "signal": lead["signal"],
         "confidence": lead["confidence"],
         "research_area": lead.get("research_area") or "",

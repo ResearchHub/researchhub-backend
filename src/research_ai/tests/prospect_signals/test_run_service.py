@@ -116,6 +116,10 @@ class RunTests(ProspectRunTestCase):
             ("watchlist", "wish", "new", run.id),
         )
         self.assertEqual(lead.author_username, "ex_funder")
+        self.assertEqual(
+            lead.author_avatar_url,
+            "https://pbs.twimg.com/profile_images/u1/a_bigger.jpg",
+        )
         self.assertEqual(lead.url, "https://x.com/ex_funder/status/101")
         self.assertEqual(lead.posted_at.isoformat(), "2026-12-01T10:00:00+00:00")
         # One cursor per query that returned posts: the watchlist's own posts

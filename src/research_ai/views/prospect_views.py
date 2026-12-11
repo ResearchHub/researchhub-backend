@@ -63,6 +63,7 @@ class LeadSerializer(serializers.ModelSerializer):
             "bio": lead.author_bio,
             "followers": lead.author_followers,
             "verified": lead.author_verified,
+            "avatar_url": lead.author_avatar_url,
         }
 
 
