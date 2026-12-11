@@ -30,10 +30,9 @@ STAGING = "staging" in APP_ENV
 # Enable polling only for the namespace used by import_partner_rfps.
 DONATE_GG_PARTNER_ORGANIZATION = os.getenv("DONATE_GG_PARTNER_ORGANIZATION", "")
 # Staging post IDs overlap production ones, so only production reads the
-# production API by default.
-DONATE_GG_API_URL = os.getenv(
-    "DONATE_GG_API_URL",
-    "https://api.donate.gg/api/v2" if PRODUCTION else "https://api.donate.fun/api/v2",
+# production API; every other environment reads Donate.gg staging.
+DONATE_GG_API_URL = (
+    "https://api.donate.gg/api/v2" if PRODUCTION else "https://api.donate.fun/api/v2"
 )
 DONATE_GG_API_KEY = os.getenv("DONATE_GG_API_KEY", "")
 
