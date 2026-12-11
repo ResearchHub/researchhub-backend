@@ -2,6 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
+import requests
 from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
@@ -11,6 +12,7 @@ from purchase.models import FundingPool, RscExchangeRate
 from purchase.services.donate_gg_service import DonateGgService
 from purchase.services.partner_rfp_catalog import PartnerRfpTopic
 from purchase.services.partner_rfp_import_service import PartnerRfpImportService
+from purchase.tasks import refresh_donate_gg_rfp
 from user.tests.helpers import create_random_authenticated_user
 from utils.test_helpers import AWSMockTestCase
 
@@ -226,6 +228,35 @@ class DonateGgSyncTests(AWSMockTestCase):
         # Assert: only the one over the budget was left, and the pass read it.
         self.assertEqual(opened, [1, 1, 1, 1, 0])
         self.assertEqual(passed, 1)
+
+    def test_rate_limit_keeps_totals_and_ends_the_pass(self):
+        # Arrange: two RFPs with a stored, stale $1, and Donate.gg answering 429.
+        self.importer.import_topic(
+            PartnerRfpTopic("Oceans", "Ocean research", "Study the oceans", ()),
+            owner=self.owner,
+        )
+        pools = FundingPool.objects.all()
+        stale = timezone.now() - timedelta(minutes=10)
+        pools.update(
+            donate_gg_live=True, donate_gg_raised_usd=1, donate_gg_checked_at=stale
+        )
+        limited = requests.Response()
+        limited.status_code = 429
+
+        # Act: a page open's queued refresh, then a pass over both RFPs.
+        with patch("requests.get", return_value=limited) as get:
+            refresh_donate_gg_rfp(self.post.pk)
+            page_reads = get.call_count
+            pools.update(donate_gg_checked_at=stale)
+            DonateGgService(sleep=self.sleep).sync_batch()
+
+        # Assert: the pass stopped at its first 429 and no total was lost.
+        self.assertEqual(page_reads, 1)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(
+            list(pools.values_list("donate_gg_live", "donate_gg_raised_usd")),
+            [(True, Decimal(1))] * 2,
+        )
 
     @override_settings(DONATE_GG_PARTNER_ORGANIZATION="other")
     def test_other_partner_is_untouched(self):
