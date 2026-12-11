@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from datetime import timedelta
 from decimal import Decimal
 
@@ -16,28 +17,37 @@ logger = logging.getLogger(__name__)
 
 
 class DonateGgService:
-    # Public reads allow 20 per minute. Rotate through the entire catalog,
-    # including requestable RFPs that a Donate user could activate at any time.
-    PUBLIC_BATCH_SIZE = 15
-    KEYED_BATCH_SIZE = 45
-    # Beat starts a run every minute. Stop early so runs don't overlap and
-    # together pass the partner's per-minute limit.
-    RUN_SECONDS = 50
+    # Donate.gg refreshes its totals once a day at an unknown time, so an
+    # hourly pass over the whole catalog keeps each total at most an hour
+    # behind. Requests are spaced to stay under the partner's per-minute limit
+    # (public reads allow 20). The pass includes requestable RFPs, which a
+    # Donate user could activate at any time.
+    PUBLIC_REQUESTS_PER_MINUTE = 15
+    KEYED_REQUESTS_PER_MINUTE = 45
+    # Beat starts a pass every hour. Stop early so passes never overlap; a
+    # catalog too big for one pass continues, oldest first, in the next.
+    RUN_SECONDS = 50 * 60
 
-    def __init__(self, http=requests):
+    def __init__(self, http=requests, sleep=time.sleep):
         self.http = http
+        self.sleep = sleep
 
     def sync_batch(self):
         namespace = settings.DONATE_GG_PARTNER_ORGANIZATION
         if not namespace:
             return 0
         prefix = f"partner:{validate_partner_organization(namespace)}:"
-        cutoff = timezone.now() - timedelta(minutes=1)
-        batch_size = (
-            self.KEYED_BATCH_SIZE
+        started = timezone.now()
+        deadline = started + timedelta(seconds=self.RUN_SECONDS)
+        per_minute = (
+            self.KEYED_REQUESTS_PER_MINUTE
             if settings.DONATE_GG_API_KEY
-            else self.PUBLIC_BATCH_SIZE
+            else self.PUBLIC_REQUESTS_PER_MINUTE
         )
+        interval = 60 / per_minute
+        # Skip RFPs a pass checked in the last half hour, so a run started by
+        # hand right after the scheduled one doesn't fetch everything again.
+        cutoff = started - timedelta(minutes=30)
         candidates = FundingPool.objects.filter(
             grant__unified_document__is_removed=False,
             grant__unified_document__posts__document_type=GRANT,
@@ -50,11 +60,12 @@ class DonateGgService:
                 F("donate_gg_checked_at").asc(nulls_first=True), "pk"
             ).values_list(
                 "grant__unified_document__posts__pk", "pk", "donate_gg_checked_at"
-            )[:batch_size]
+            )[: per_minute * self.RUN_SECONDS // 60]
         )
         updated = 0
-        deadline = timezone.now() + timedelta(seconds=self.RUN_SECONDS)
-        for post_id, pool_id, last_checked in batch:
+        for index, (post_id, pool_id, last_checked) in enumerate(batch):
+            if index:
+                self.sleep(interval)
             now = timezone.now()
             if now >= deadline:
                 break

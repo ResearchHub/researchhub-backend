@@ -190,10 +190,12 @@ disables polling. `DONATE_GG_API_URL` defaults to `https://api.donate.gg/api/v2`
 in production and to Donate.gg staging (`https://api.donate.fun/api/v2`)
 everywhere else.
 
-Celery Beat schedules a read-only sync every minute on the `external_reporting`
-queue. The worker checks up to 15 of the least recently checked partner RFPs,
-or 45 with a server-side `DONATE_GG_API_KEY`. It reads each RFP by its post ID
-and stores the latest listing status and lifetime USD total. A failed lookup
-preserves the last successful snapshot. A run stops after 50 seconds so runs
-don't overlap. The RFP detail page displays the partner's share of the total
-raised.
+Celery Beat schedules a read-only sync every hour on the `external_reporting`
+queue. Donate.gg refreshes its totals once a day, at a time we don't know, so
+each RFP's total is at most an hour behind. Each pass reads every partner RFP
+by its post ID, least recently checked first, spacing requests at 15 a minute
+(45 with a server-side `DONATE_GG_API_KEY`). A pass stops after 50 minutes, so
+a catalog larger than about 750 RFPs (2,250 with a key) continues in the next
+pass. Each read stores the latest listing status and lifetime USD total. A
+failed lookup preserves the last successful snapshot. The RFP detail page
+displays the partner's share of the total raised.

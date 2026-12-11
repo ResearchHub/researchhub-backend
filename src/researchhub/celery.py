@@ -37,8 +37,8 @@ QUEUE_REPUTATION = "reputation"
 app.conf.beat_schedule = {
     "purchase-sync-donate-gg-rfps": {
         "task": "purchase.tasks.sync_donate_gg_rfps",
-        "schedule": crontab(),
-        "options": {"queue": QUEUE_EXTERNAL_REPORTING, "expires": 60},
+        "schedule": crontab(minute=17),
+        "options": {"queue": QUEUE_EXTERNAL_REPORTING, "expires": 50 * 60},
     },
     # Feed
     "feed-refresh-hot-scores": {

@@ -33,7 +33,8 @@ class DonateGgSyncTests(AWSMockTestCase):
         )
         self.pool = self.post.unified_document.grants.get().funding_pool
         self.http = Mock()
-        self.sync = DonateGgService(http=self.http)
+        self.sleep = Mock()
+        self.sync = DonateGgService(http=self.http, sleep=self.sleep)
         self.client = APIClient()
 
     def poll(self, status, micros, *, http_status=200):
@@ -136,6 +137,35 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.pool.refresh_from_db()
         self.assertTrue(self.pool.donate_gg_live)
         self.assertEqual(self.pool.donate_gg_raised_usd, Decimal("0.000123"))
+
+    def test_hourly_pass_reads_every_rfp_once_within_rate_limit(self):
+        # Arrange a second RFP in the same partner catalog.
+        second, _ = self.importer.import_topic(
+            PartnerRfpTopic("Oceans", "Ocean research", "Study the oceans", ()),
+            owner=self.owner,
+        )
+        self.http.get.return_value.status_code = 200
+        self.http.get.return_value.json.side_effect = lambda: {
+            "type": "research",
+            "id": self.http.get.call_args.args[0].rsplit("/", 1)[1],
+            "status": "live",
+            "stats": {"totalUsdE6": "1000000"},
+        }
+
+        # Act: a scheduled pass, then a second run soon after.
+        first_pass = self.sync.sync_batch()
+        second_pass = self.sync.sync_batch()
+
+        # Assert: both RFPs were read once, 4 seconds apart (15 a minute).
+        self.assertEqual(first_pass, 2)
+        self.assertEqual(second_pass, 0)
+        self.assertEqual(
+            sorted(
+                call.args[0].rsplit("/", 1)[1] for call in self.http.get.call_args_list
+            ),
+            sorted([str(self.post.pk), str(second.pk)]),
+        )
+        self.sleep.assert_called_once_with(4.0)
 
     @override_settings(DONATE_GG_PARTNER_ORGANIZATION="other")
     def test_other_partner_is_untouched(self):
