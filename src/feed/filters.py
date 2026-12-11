@@ -313,11 +313,18 @@ class FundOrderingFilter(OrderingFilter):
             .annotate(total=Sum("amount"))
             .values("total")
         )
-        pool_rsc = (
+        rate = Value(rsc_to_usd, output_field=USD_TOTAL_FIELD)
+        pool_usd = (
             FundingPool.objects.filter(grant__unified_document_id=document_id)
             .order_by()
             .values("grant__unified_document_id")
-            .annotate(total=Sum(F("amount_holding") + F("amount_distributed")))
+            .annotate(
+                total=Sum(
+                    (F("amount_holding") + F("amount_distributed")) * rate
+                    + F("donate_gg_raised_usd"),
+                    output_field=USD_TOTAL_FIELD,
+                )
+            )
             .values("total")
         )
         daf_cents = (
@@ -338,10 +345,9 @@ class FundOrderingFilter(OrderingFilter):
                 output_field=USD_TOTAL_FIELD,
             )
 
-        rate = Value(rsc_to_usd, output_field=USD_TOTAL_FIELD)
         daf_usd = Cast(part(daf_cents), USD_TOTAL_FIELD) / Value(Decimal(100))
         return ExpressionWrapper(
-            part(grant_usd) + part(pool_rsc) * rate + daf_usd,
+            part(grant_usd) + part(pool_usd) + daf_usd,
             output_field=USD_TOTAL_FIELD,
         )
 

@@ -83,6 +83,13 @@ class FundingPool(DefaultModel):
         max_length=32,
         db_comment="Whether the pool accepts contributions and distributions",
     )
+    # Partner-reported lifetime donations, independent of allocatable balances.
+    donate_gg_raised_usd = models.DecimalField(
+        max_digits=19, decimal_places=6, default=0, editable=False
+    )
+    donate_gg_live = models.BooleanField(null=True, editable=False)
+    donate_gg_checked_at = models.DateTimeField(null=True, editable=False)
+
     purchases = GenericRelation(
         "purchase.Purchase",
         object_id_field="object_id",

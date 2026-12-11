@@ -8,6 +8,7 @@ from notification.models import Notification
 from notification.services import NotificationService
 from purchase.circle.service import CircleWalletService
 from purchase.models import Fundraise
+from purchase.services.donate_gg_service import DonateGgService
 from purchase.services.funding_credits_reminder_service import (
     FundingCreditsReminderService,
 )
@@ -18,6 +19,11 @@ from reputation.models import Deposit
 from researchhub.celery import QUEUE_NOTIFICATION, QUEUE_PURCHASES, app
 
 logger = logging.getLogger(__name__)
+
+
+@app.task
+def sync_donate_gg_rfps():
+    return DonateGgService().sync_batch()
 
 
 @app.task(queue=QUEUE_PURCHASES)

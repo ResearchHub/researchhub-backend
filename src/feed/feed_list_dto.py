@@ -20,6 +20,7 @@ from purchase.models import Fundraise, Grant
 from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.serializers.funding_pool_serializer import (
+    serialize_donate_gg,
     serialize_funding_pool_contributors,
 )
 from researchhub_document.related_models.constants.document_type import (
@@ -289,6 +290,7 @@ def _serialize_slim_funding_pool(pool, context):
         "amount_holding": _rsc_usd_amount(pool.amount_holding),
         "amount_distributed": _rsc_usd_amount(pool.amount_distributed),
         "amount_raised": _pool_amount_raised(pool),
+        "donate_gg": serialize_donate_gg(pool),
         "accepts_daf": pool.accepts_daf,
     }
     summaries = context.get(POOL_CONTRIBUTORS_CONTEXT_KEY)

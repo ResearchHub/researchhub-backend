@@ -27,6 +27,7 @@ FUNDING_POOL_AMOUNT_FIELDS = (
     "amount_raised",
     "status",
     "accepts_daf",
+    "donate_gg",
     "daf_amount_raised",
     "daf_amount_holding",
     "daf_amount_distributed",
@@ -101,7 +102,20 @@ class FundingPoolDistributeDafSerializer(serializers.Serializer):
     application_id = serializers.IntegerField()
 
 
+def serialize_donate_gg(pool):
+    if pool.donate_gg_live is None:
+        return None
+    usd = float(pool.donate_gg_raised_usd)
+    try:
+        rsc = RscExchangeRate.usd_to_rsc(usd) if usd else 0
+    except AttributeError:
+        rsc = None
+    return {"live": pool.donate_gg_live, "usd": usd, "rsc": rsc}
+
+
 class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
+    donate_gg = serializers.SerializerMethodField()
+    get_donate_gg = staticmethod(serialize_donate_gg)
     created_by = serializers.SerializerMethodField()
     amount_holding = serializers.SerializerMethodField()
     amount_distributed = serializers.SerializerMethodField()
@@ -114,7 +128,7 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
 
     class Meta:
         model = FundingPool
-        fields = "__all__"
+        exclude = ("donate_gg_raised_usd", "donate_gg_live", "donate_gg_checked_at")
 
     def __init__(self, *args, **kwargs):
         # `contributors` runs queries per pool, so a caller has to name it in

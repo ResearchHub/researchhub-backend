@@ -181,3 +181,17 @@ insert into socialaccount_socialapp_sites (socialapp_id, site_id) values (1, 1);
 ```
 
 (make sure that IDs are the right one in the last query)
+
+### Donate.gg RFP sync
+
+Set `DONATE_GG_PARTNER_ORGANIZATION` on the Celery worker to the
+`--partner-organization` used by `import_partner_rfps`. An empty value
+disables polling. For staging, set `DONATE_GG_API_URL=https://api.donate.fun/api/v2`.
+Production defaults to `https://api.donate.gg/api/v2`.
+
+Celery Beat schedules a read-only sync every minute on the `external_reporting`
+queue. The worker checks up to 15 of the least recently checked partner RFPs,
+or 45 with a server-side `DONATE_GG_API_KEY`. It reads each RFP by its post ID
+and stores the latest listing status and lifetime USD total. A failed lookup
+preserves the last successful snapshot. The pool's Donate.gg figure is for
+display. Endaoment custody of a batch does not create another pool gift.
