@@ -18,9 +18,9 @@ logger = logging.getLogger(__name__)
 
 
 class DonateGgService:
-    # Donate.gg refreshes its totals once a day at an unknown time, so an
-    # hourly pass over the whole catalog keeps each total at most an hour
-    # behind. Opening an RFP's page refreshes that one sooner. The pass includes
+    # Donate.gg totals change throughout the day. Opening an RFP's page, the only
+    # place its total is shown, refreshes that RFP; an hourly pass over the whole
+    # catalog keeps the rest about an hour behind at most. The pass includes
     # requestable RFPs, which a Donate user could activate at any time.
     #
     # Donate.gg allows 20 requests in any minute without a key and 50 with one.
@@ -36,7 +36,7 @@ class DonateGgService:
     RUN_SECONDS = 50 * 60
     # However often a page is opened, or a pass is run by hand, each RFP is read
     # at most once in this window.
-    RECHECK_AFTER = timedelta(minutes=5)
+    RECHECK_AFTER = timedelta(minutes=1)
 
     def __init__(self, http=requests, sleep=time.sleep):
         self.http = http
