@@ -282,6 +282,24 @@ class PeopleTests(ModeratorTestCase):
         self.assertEqual(len(first.data["results"]), 25)
         self.assertEqual([p["username"] for p in second.data["results"]], ["ex_25"])
 
+    def test_newest_lists_each_persons_posts_newest_first(self):
+        # Arrange
+        now = timezone.now()
+        _lead("1", posted_at=now - timedelta(days=3), score=20.0)
+        _lead("2", posted_at=now - timedelta(days=1), score=10.0)
+        _lead("3", posted_at=now - timedelta(days=2), score=15.0)
+
+        # Act
+        newest = self.client.get(f"{BASE}/people/?sort=newest")
+        best = self.client.get(f"{BASE}/people/")
+
+        # Assert
+        def post_ids(response):
+            return [lead["post_id"] for lead in response.data["results"][0]["leads"]]
+
+        self.assertEqual(post_ids(newest), ["2", "3", "1"])
+        self.assertEqual(post_ids(best), ["1", "3", "2"])
+
     def test_sets_the_status_of_all_a_persons_leads(self):
         # Arrange
         _lead("1", author_username="ex_author")

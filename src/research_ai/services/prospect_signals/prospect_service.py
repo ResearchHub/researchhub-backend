@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from django.db import transaction
-from django.db.models import Count, Max, Q, QuerySet
+from django.db.models import Count, F, Max, Q, QuerySet
 from django.db.models.functions import Lower
 from django.utils import timezone
 
@@ -28,6 +28,12 @@ MAX_HANDLES_PER_ADD = 500
 SORTS = {
     "score": ("-score", "-found_at", "-id"),
     "newest": ("-found_at", "-score", "-id"),
+}
+# A person's own leads: best first, or the post made last first, as the
+# card shows when each was posted.
+PERSON_LEAD_SORTS = {
+    "score": SORTS["score"],
+    "newest": (F("posted_at").desc(nulls_last=True), "-found_at", "-score", "-id"),
 }
 PEOPLE_SORTS = {
     "score": ("-best_score", "-newest_found_at", "key"),
@@ -53,7 +59,8 @@ class LeadPage:
 
 @dataclass(frozen=True)
 class Person:
-    """One author's leads that match the filters, best first, and when any
+    """One author's leads that match the filters, in the list's order (best
+    or newest first), and when any
     of their leads, matching or not, was last marked contacted."""
 
     username: str
@@ -168,7 +175,8 @@ class ProspectService:
         page: int = 1,
     ) -> PeoplePage:
         """The people with a lead matching the filters, a page at a time,
-        ranked by their best or newest matching lead."""
+        ranked by their best or newest matching lead, each person's leads in
+        the same order."""
         leads = _by_person(
             self._filtered(signal=signal, status=status, source=source, query=query)
         )
@@ -180,7 +188,7 @@ class ProspectService:
         start = (page - 1) * PEOPLE_PAGE_SIZE
         keys = [row["key"] for row in people[start : start + PEOPLE_PAGE_SIZE]]
         grouped: dict[str, list[ProspectLead]] = {key: [] for key in keys}
-        for lead in leads.filter(key__in=keys).order_by(*SORTS["score"]):
+        for lead in leads.filter(key__in=keys).order_by(*PERSON_LEAD_SORTS[sort]):
             grouped[lead.key].append(lead)
         contacted = dict(
             _by_person(ProspectLead.objects.all())
