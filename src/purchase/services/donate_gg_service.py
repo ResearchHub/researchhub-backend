@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import requests
 from django.conf import settings
+from django.core.cache import cache
 from django.db.models import F, Q
 from django.utils import timezone
 
@@ -22,10 +23,14 @@ class DonateGgService:
     # behind. Opening an RFP's page refreshes that one sooner. The pass includes
     # requestable RFPs, which a Donate user could activate at any time.
     #
-    # Donate.gg allows 20 requests a minute without a key and 50 with one. The
-    # pass is spaced to use part of that and leaves the rest for page opens.
+    # Donate.gg allows 20 requests in any minute without a key and 50 with one.
+    # The pass and page opens each have their own share of that. Page opens are
+    # counted per clock minute, so two full counts can land within one minute:
+    # the pass plus twice the page share must stay under the limit.
     PUBLIC_REQUESTS_PER_MINUTE = 10
     KEYED_REQUESTS_PER_MINUTE = 30
+    PUBLIC_PAGE_READS_PER_MINUTE = 4
+    KEYED_PAGE_READS_PER_MINUTE = 8
     # Beat starts a pass every hour. Stop early so passes never overlap; a
     # catalog too big for one pass continues, oldest first, in the next.
     RUN_SECONDS = 50 * 60
@@ -52,7 +57,10 @@ class DonateGgService:
         ).exists()
 
     def sync_post(self, post_id):
-        """Refresh one RFP, unless it was read within RECHECK_AFTER."""
+        """Refresh one RFP, unless it was read within RECHECK_AFTER.
+
+        Over the page budget it stays unclaimed, for a later open or the pass.
+        """
         if not settings.DONATE_GG_PARTNER_ORGANIZATION:
             return 0
         rfp = (
@@ -60,13 +68,25 @@ class DonateGgService:
             .filter(grant__unified_document__posts__pk=post_id)
             .first()
         )
-        if rfp is None:
+        if rfp is None or not self._take_page_read():
             return 0
         try:
             return self._sync_rfp(*rfp)
         except requests.HTTPError:
             logger.warning("Donate.gg rate limit reached; RFP %s not read", post_id)
             return 0
+
+    @classmethod
+    def _take_page_read(cls):
+        """Count one page read against this minute's budget, if any is left."""
+        budget = (
+            cls.KEYED_PAGE_READS_PER_MINUTE
+            if settings.DONATE_GG_API_KEY
+            else cls.PUBLIC_PAGE_READS_PER_MINUTE
+        )
+        key = f"donate_gg_page_reads:{int(timezone.now().timestamp() // 60)}"
+        cache.add(key, 0, timeout=120)
+        return cache.incr(key) <= budget
 
     def sync_batch(self):
         if not settings.DONATE_GG_PARTNER_ORGANIZATION:

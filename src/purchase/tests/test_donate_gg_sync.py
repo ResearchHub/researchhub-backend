@@ -198,6 +198,35 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(task.delay.call_count, 2)
         self.http.get.assert_called_once()
 
+    def test_page_opens_over_the_budget_leave_rfps_for_the_next_pass(self):
+        # Arrange: one more unread RFP than page opens may read in a minute.
+        posts = [self.post] + [
+            self.importer.import_topic(
+                PartnerRfpTopic(f"Topic {n}", f"Topic {n} research", "Study it", ()),
+                owner=self.owner,
+            )[0]
+            for n in range(DonateGgService.PUBLIC_PAGE_READS_PER_MINUTE)
+        ]
+        self.http.get.return_value.status_code = 200
+        self.http.get.return_value.json.side_effect = lambda: {
+            "type": "research",
+            "id": self.http.get.call_args.args[0].rsplit("/", 1)[1],
+            "status": "live",
+            "stats": {"totalUsdE6": "1000000"},
+        }
+
+        # Act: open them all in the same minute, then run the pass.
+        with patch(
+            "purchase.services.donate_gg_service.timezone.now",
+            return_value=timezone.now(),
+        ):
+            opened = [self.sync.sync_post(post.pk) for post in posts]
+            passed = self.sync.sync_batch()
+
+        # Assert: only the one over the budget was left, and the pass read it.
+        self.assertEqual(opened, [1, 1, 1, 1, 0])
+        self.assertEqual(passed, 1)
+
     @override_settings(DONATE_GG_PARTNER_ORGANIZATION="other")
     def test_other_partner_is_untouched(self):
         # Act / Assert
