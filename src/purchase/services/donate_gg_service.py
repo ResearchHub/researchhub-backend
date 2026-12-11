@@ -5,15 +5,11 @@ from decimal import Decimal
 
 import requests
 from django.conf import settings
-from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
-from feed.tasks import publish_to_feed
-from feed.views.grant_cache_mixin import GrantCacheMixin
 from purchase.models import FundingPool
 from purchase.services.partner_rfp_catalog import validate_partner_organization
-from researchhub_document.models import DocumentFilter, ResearchhubPost
 from researchhub_document.related_models.constants.document_type import GRANT
 
 logger = logging.getLogger(__name__)
@@ -81,9 +77,7 @@ class DonateGgService:
                 ):
                     break
                 continue
-            updated += self.apply_snapshot(post_id, pool_id, now, live, usd)
-        if updated:
-            GrantCacheMixin.invalidate_grant_feed_cache()
+            updated += self.apply_snapshot(pool_id, now, live, usd)
         return updated
 
     @staticmethod
@@ -103,31 +97,9 @@ class DonateGgService:
         return data["status"] == "live", Decimal(micros).scaleb(-6)
 
     @staticmethod
-    @transaction.atomic
-    def apply_snapshot(post_id, pool_id, checked_at, live, usd):
-        pool = (
-            FundingPool.objects.select_for_update()
-            .filter(pk=pool_id, donate_gg_checked_at=checked_at)
-            .first()
+    def apply_snapshot(pool_id, checked_at, live, usd):
+        return (
+            FundingPool.objects.filter(pk=pool_id, donate_gg_checked_at=checked_at)
+            .exclude(donate_gg_live=live, donate_gg_raised_usd=usd)
+            .update(donate_gg_live=live, donate_gg_raised_usd=usd)
         )
-        if pool is None or (
-            pool.donate_gg_live == live and pool.donate_gg_raised_usd == usd
-        ):
-            return 0
-        post = ResearchhubPost.objects.select_related("unified_document").get(
-            pk=post_id
-        )
-        if pool.donate_gg_live != live:
-            DocumentFilter.objects.filter(
-                pk=post.unified_document.document_filter_id
-            ).update(is_excluded_in_feed=not live)
-        pool.donate_gg_live = live
-        pool.donate_gg_raised_usd = usd
-        pool.save(update_fields=["donate_gg_live", "donate_gg_raised_usd"])
-        if (
-            live
-            and post.unified_document.is_public
-            and not pool.grant.is_pending_moderation()
-        ):
-            publish_to_feed(post, post.created_by_id)
-        return 1

@@ -6,7 +6,6 @@ from decimal import Decimal
 from bs4 import BeautifulSoup
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import F
 from django.utils.text import slugify
 from rest_framework import serializers
 
@@ -64,11 +63,6 @@ class PartnerRfpImportService:
         User.objects.select_for_update().get(pk=owner.pk)
         post = (
             ResearchhubPost.objects.select_related("unified_document__document_filter")
-            .annotate(
-                donate_gg_live=F(
-                    "unified_document__grants__funding_pool__donate_gg_live"
-                )
-            )
             .filter(external_source_id=topic.source_id(self.partner_organization))
             .first()
         )
@@ -82,7 +76,9 @@ class PartnerRfpImportService:
                 raise ValueError(
                     f"{topic.topic}: imported post was removed; do not recreate"
                 )
-            if not self._has_expected_visibility(post):
+            if not getattr(
+                post.unified_document.document_filter, "is_excluded_in_feed", False
+            ):
                 raise ValueError(
                     f"{topic.topic}: imported post no longer excluded from feeds"
                 )
@@ -128,13 +124,6 @@ class PartnerRfpImportService:
             )
         self._ensure_published_content(post, owner=owner)
         return post, created
-
-    @staticmethod
-    def _has_expected_visibility(post):
-        return (
-            getattr(post.unified_document.document_filter, "is_excluded_in_feed", False)
-            or post.donate_gg_live is True
-        )
 
     def _ensure_published_content(self, post, *, owner):
         """Fill missing publication data the web RFP page reads, including on retry."""
@@ -288,13 +277,7 @@ class PartnerRfpImportService:
                     topic.source_id(self.partner_organization) for topic in topics
                 ],
                 created_by=owner,
-            )
-            .select_related("unified_document__document_filter", "note")
-            .annotate(
-                donate_gg_live=F(
-                    "unified_document__grants__funding_pool__donate_gg_live"
-                )
-            )
+            ).select_related("unified_document__document_filter", "note")
         }
 
     def export(
@@ -312,7 +295,9 @@ class PartnerRfpImportService:
             post = posts.get(topic.source_id(self.partner_organization))
             if post is None or post.unified_document.is_removed:
                 raise ValueError(f"Missing imported RFP: {topic.topic}")
-            if not self._has_expected_visibility(post):
+            if not getattr(
+                post.unified_document.document_filter, "is_excluded_in_feed", False
+            ):
                 raise ValueError(f"RFP no longer excluded from feeds: {topic.topic}")
             image = post.preview_img or (
                 self.cover_service.image_url(post.image) if post.image else None
@@ -339,7 +324,7 @@ class PartnerRfpImportService:
                 # A text-free 1:1 icon, for sites that show a logo by the name.
                 "square_image": square_image,
                 "keywords": list(topic.keywords),
-                "live": post.donate_gg_live is not False,
+                "live": True,
             }
             rfps.append(rfp)
         return {"source": "researchhub", "rfps": rfps}

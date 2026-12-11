@@ -193,5 +193,5 @@ Celery Beat schedules a read-only sync every minute on the `external_reporting`
 queue. The worker checks up to 15 of the least recently checked partner RFPs,
 or 45 with a server-side `DONATE_GG_API_KEY`. It reads each RFP by its post ID
 and stores the latest listing status and lifetime USD total. A failed lookup
-preserves the last successful snapshot. The pool's Donate.gg figure is for
-display. Endaoment custody of a batch does not create another pool gift.
+preserves the last successful snapshot. The RFP detail page displays the partner's share of
+the total raised. Endaoment custody of a batch does not create another pool gift.

@@ -27,13 +27,12 @@ FUNDING_POOL_AMOUNT_FIELDS = (
     "amount_raised",
     "status",
     "accepts_daf",
-    "donate_gg",
     "daf_amount_raised",
     "daf_amount_holding",
     "daf_amount_distributed",
 )
 
-FUNDING_POOL_DETAIL_FIELDS = (*FUNDING_POOL_AMOUNT_FIELDS, "contributors")
+FUNDING_POOL_DETAIL_FIELDS = (*FUNDING_POOL_AMOUNT_FIELDS, "contributors", "donate_gg")
 
 # The user fields of each listed contributor.
 FUNDING_POOL_CONTRIBUTOR_FIELDS = {
@@ -102,20 +101,8 @@ class FundingPoolDistributeDafSerializer(serializers.Serializer):
     application_id = serializers.IntegerField()
 
 
-def serialize_donate_gg(pool):
-    if pool.donate_gg_live is None:
-        return None
-    usd = float(pool.donate_gg_raised_usd)
-    try:
-        rsc = RscExchangeRate.usd_to_rsc(usd) if usd else 0
-    except AttributeError:
-        rsc = None
-    return {"live": pool.donate_gg_live, "usd": usd, "rsc": rsc}
-
-
 class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
     donate_gg = serializers.SerializerMethodField()
-    get_donate_gg = staticmethod(serialize_donate_gg)
     created_by = serializers.SerializerMethodField()
     amount_holding = serializers.SerializerMethodField()
     amount_distributed = serializers.SerializerMethodField()
@@ -138,6 +125,18 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         super().__init__(*args, **kwargs)
         if requested is None or requested == "__all__":
             self.fields.pop("contributors", None)
+            self.fields.pop("donate_gg", None)
+
+    @staticmethod
+    def get_donate_gg(pool):
+        if pool.donate_gg_live is None:
+            return None
+        usd = float(pool.donate_gg_raised_usd)
+        try:
+            rsc = RscExchangeRate.usd_to_rsc(usd) if usd else 0
+        except AttributeError:
+            rsc = None
+        return {"live": pool.donate_gg_live, "usd": usd, "rsc": rsc}
 
     def get_created_by(self, pool):
         context = self.context

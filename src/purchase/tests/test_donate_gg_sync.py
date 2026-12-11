@@ -55,7 +55,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(response.status_code, 200)
         return response.data["results"]
 
-    def test_live_status_visibility_attribution_and_settlement(self):
+    def test_detail_attribution_and_settlement(self):
         # Arrange
         RscExchangeRate.objects.create(
             rate=0.5, price_source="COIN_GECKO", target_currency="USD"
@@ -72,10 +72,8 @@ class DonateGgSyncTests(AWSMockTestCase):
             headers={},
             timeout=5,
         )
-        row = self.feed()[0]["content_object"]
-        self.assertEqual(row["id"], self.post.pk)
+        self.assertEqual(self.feed(), [])
         for data in (
-            row["grant"]["funding_pool"],
             self.client.get(f"/api/researchhubpost/{self.post.pk}/").data["grant"][
                 "funding_pool"
             ],
@@ -97,6 +95,32 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(self.poll("requestable", "1260991"), 1)
         self.assertEqual(self.feed(), [])
 
+    def test_sync_preserves_visible_feed_rows_amounts_and_order(self):
+        # Arrange two listed RFPs, with the partner RFP ranked second.
+        other, _ = PartnerRfpImportService(partner_organization="other").import_topic(
+            self.topic, owner=self.owner, is_public=True, grant_amount=Decimal(20)
+        )
+        for post in (other, self.post):
+            doc_filter = post.unified_document.document_filter
+            doc_filter.is_excluded_in_feed = False
+            doc_filter.save(update_fields=["is_excluded_in_feed"])
+        before = self.feed()
+        self.assertEqual(
+            [row["content_object"]["id"] for row in before], [other.pk, self.post.pk]
+        )
+
+        # Act / Assert: even a large gift or a status change is detail-only.
+        for status in ("live", "requestable"):
+            self.poll(status, "100000000")
+            after = self.feed()
+            self.assertEqual(
+                [row["content_object"] for row in after],
+                [row["content_object"] for row in before],
+            )
+            self.assertNotIn(
+                "donate_gg", after[1]["content_object"]["grant"]["funding_pool"]
+            )
+
     def test_failed_and_stale_reads_keep_valid_snapshot(self):
         # Arrange
         self.poll("live", "123")
@@ -106,9 +130,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         # Act
         self.poll("requestable", "1.5")
         self.poll("requestable", "0", http_status=404)
-        self.sync.apply_snapshot(
-            self.post.pk, self.pool.pk, older_poll, False, Decimal(0)
-        )
+        self.sync.apply_snapshot(self.pool.pk, older_poll, False, Decimal(0))
 
         # Assert
         self.pool.refresh_from_db()

@@ -1303,7 +1303,6 @@ class RelatedWorkSerializer(serializers.Serializer):
                     "amount_holding",
                     "amount_distributed",
                     "amount_raised",
-                    "donate_gg",
                     "status",
                     "accepts_daf",
                 ),
