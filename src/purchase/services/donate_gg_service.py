@@ -36,7 +36,6 @@ class DonateGgService:
         namespace = settings.DONATE_GG_PARTNER_ORGANIZATION
         if not namespace:
             return 0
-        prefix = f"partner:{validate_partner_organization(namespace)}:"
         started = timezone.now()
         deadline = started + timedelta(seconds=self.RUN_SECONDS)
         per_minute = (
@@ -44,7 +43,34 @@ class DonateGgService:
             if settings.DONATE_GG_API_KEY
             else self.PUBLIC_REQUESTS_PER_MINUTE
         )
-        interval = 60 / per_minute
+        batch = self._pending_rfps(
+            namespace, started, limit=per_minute * self.RUN_SECONDS // 60
+        )
+        updated = 0
+        for index, (post_id, pool_id, last_checked) in enumerate(batch):
+            if index:
+                self.sleep(60 / per_minute)
+            now = timezone.now()
+            if now >= deadline:
+                break
+            # Claim before I/O, without holding a DB lock during an HTTP request.
+            if not FundingPool.objects.filter(
+                pk=pool_id, donate_gg_checked_at=last_checked
+            ).update(donate_gg_checked_at=now):
+                continue
+            try:
+                snapshot = self._fetch(post_id)
+            except requests.HTTPError:
+                logger.warning("Donate.gg rate limit reached; ending this pass")
+                break
+            if snapshot:
+                updated += self.apply_snapshot(pool_id, now, *snapshot)
+        return updated
+
+    @staticmethod
+    def _pending_rfps(namespace, started, limit):
+        """(post, pool, last checked) for partner RFPs, least recently checked first."""
+        prefix = f"partner:{validate_partner_organization(namespace)}:"
         # Skip RFPs a pass checked in the last half hour, so a run started by
         # hand right after the scheduled one doesn't fetch everything again.
         cutoff = started - timedelta(minutes=30)
@@ -55,47 +81,37 @@ class DonateGgService:
         ).filter(
             Q(donate_gg_checked_at__isnull=True) | Q(donate_gg_checked_at__lt=cutoff)
         )
-        batch = list(
+        return list(
             candidates.order_by(
                 F("donate_gg_checked_at").asc(nulls_first=True), "pk"
             ).values_list(
                 "grant__unified_document__posts__pk", "pk", "donate_gg_checked_at"
-            )[: per_minute * self.RUN_SECONDS // 60]
+            )[:limit]
         )
-        updated = 0
-        for index, (post_id, pool_id, last_checked) in enumerate(batch):
-            if index:
-                self.sleep(interval)
-            now = timezone.now()
-            if now >= deadline:
-                break
-            # Claim before I/O, without holding a DB lock during an HTTP request.
-            if not FundingPool.objects.filter(
-                pk=pool_id, donate_gg_checked_at=last_checked
-            ).update(donate_gg_checked_at=now):
-                continue
-            try:
-                response = self.http.get(
-                    f"{settings.DONATE_GG_API_URL.rstrip('/')}/research/{post_id}",
-                    headers={"donate-api-key": settings.DONATE_GG_API_KEY}
-                    if settings.DONATE_GG_API_KEY
-                    else {},
-                    timeout=5,
-                )
-                if response.status_code == 404:
-                    continue  # The production catalog may not have been loaded yet.
-                response.raise_for_status()
-                live, usd = self.parse_response(post_id, response.json())
-            except (ValueError, requests.RequestException) as error:
-                logger.warning("Donate.gg sync failed for RFP %s: %s", post_id, error)
-                if (
-                    isinstance(error, requests.HTTPError)
-                    and error.response.status_code == 429
-                ):
-                    break
-                continue
-            updated += self.apply_snapshot(pool_id, now, live, usd)
-        return updated
+
+    def _fetch(self, post_id):
+        """(live, usd) for one RFP, or None without a usable answer.
+
+        Raises HTTPError only when Donate.gg rate-limits the pass.
+        """
+        key = settings.DONATE_GG_API_KEY
+        try:
+            response = self.http.get(
+                f"{settings.DONATE_GG_API_URL}/research/{post_id}",
+                headers={"donate-api-key": key} if key else {},
+                timeout=5,
+            )
+            if response.status_code == 404:
+                return None  # The production catalog may not have been loaded yet.
+            response.raise_for_status()
+            return self.parse_response(post_id, response.json())
+        except requests.HTTPError as error:
+            if error.response.status_code == 429:
+                raise
+            logger.warning("Donate.gg sync failed for RFP %s: %s", post_id, error)
+        except (ValueError, requests.RequestException) as error:
+            logger.warning("Donate.gg sync failed for RFP %s: %s", post_id, error)
+        return None
 
     @staticmethod
     def parse_response(post_id, data):
@@ -109,7 +125,9 @@ class DonateGgService:
             raise ValueError("Unknown Donate.gg RFP status")
         stats = data.get("stats")
         micros = stats.get("totalUsdE6") if isinstance(stats, dict) else None
-        if not isinstance(micros, str) or not re.fullmatch(r"[0-9]{1,19}", micros):
+        if not isinstance(micros, str) or not re.fullmatch(
+            r"\d{1,19}", micros, re.ASCII
+        ):
             raise ValueError("Invalid Donate.gg USD total")
         return data["status"] == "live", Decimal(micros).scaleb(-6)
 
