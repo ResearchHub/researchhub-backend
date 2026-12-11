@@ -235,6 +235,55 @@ class UserViewsTests(APITestCase):
         self.assertTrue(user.is_staking_opted_in)
         self.assertEqual(user.staking_opted_in_date, original_opt_in_date)
 
+    def test_complete_onboarding_sets_flag(self):
+        # Arrange
+        user = create_random_authenticated_user("complete_onboarding")
+        self.assertFalse(user.has_completed_onboarding)
+        self.client.force_authenticate(user)
+
+        # Act
+        response = self.client.post("/api/user/complete_onboarding/")
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"has_completed_onboarding": True})
+        user.refresh_from_db()
+        self.assertTrue(user.has_completed_onboarding)
+
+    def test_complete_onboarding_can_be_called_again(self):
+        # Arrange
+        user = create_random_authenticated_user("complete_onboarding_twice")
+        self.client.force_authenticate(user)
+        self.client.post("/api/user/complete_onboarding/")
+
+        # Act
+        response = self.client.post("/api/user/complete_onboarding/")
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        self.assertTrue(user.has_completed_onboarding)
+
+    def test_complete_onboarding_only_changes_the_caller(self):
+        # Arrange
+        user = create_random_authenticated_user("complete_onboarding_caller")
+        other = create_random_authenticated_user("complete_onboarding_other")
+        self.client.force_authenticate(user)
+
+        # Act
+        self.client.post("/api/user/complete_onboarding/")
+
+        # Assert
+        other.refresh_from_db()
+        self.assertFalse(other.has_completed_onboarding)
+
+    def test_complete_onboarding_requires_sign_in(self):
+        # Act
+        response = self.client.post("/api/user/complete_onboarding/")
+
+        # Assert
+        self.assertEqual(response.status_code, 401)
+
 
 class UserModerationTests(APITestCase):
     def setUp(self):

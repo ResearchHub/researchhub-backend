@@ -25,6 +25,7 @@ from purchase.serializers.grant_create_serializer import GrantCreateSerializer
 from purchase.services.partner_rfp_catalog import PartnerRfpTopic
 from purchase.services.partner_rfp_import_service import PartnerRfpImportService
 from research_ai.models import CoverImageGeneration
+from research_ai.services.cover_image_service import CoverImageService
 from researchhub_document.models import ResearchhubPost
 from user.models import Action
 from user.tests.helpers import create_random_authenticated_user
@@ -163,10 +164,10 @@ class PartnerRfpImportTests(AWSMockTestCase):
         self.assertEqual(post_response.data["title"], self.topic.title)
         self.assertEqual(post_response.data["full_markdown"], post.renderable_text)
         self.assertTrue(post_response.data["post_src"])
-        nested_grant = post_response.data["note"]["post"]["unified_document"]["grant"]
-        self.assertEqual(nested_grant["id"], grant.pk)
-        self.assertEqual(nested_grant["amount"]["usd"], 0)
-        self.assertEqual(post_response.data["note"]["grant_settings"]["amount"], "0.00")
+        self.assertNotIn("note", post_response.data)
+        self.assertEqual(post_response.data["grant"]["id"], grant.pk)
+        self.assertEqual(post_response.data["grant"]["amount"]["usd"], 0)
+        self.assertEqual(str(post.note.grant_settings.amount), "0.00")
         self.assertEqual(metadata_response.status_code, 200)
         data = metadata_response.data["grant"]
         self.assertEqual(data["id"], grant.pk)
@@ -244,6 +245,11 @@ class PartnerRfpImportTests(AWSMockTestCase):
             self.assertRegex(rfp["id"], r"^\d+$")
             self.assertTrue(rfp["live"])
         self.assertIsNone(payload["rfps"][0]["image"])
+        self.assertEqual(
+            [rfp["short_name"] for rfp in payload["rfps"]],
+            ["Dog longevity", "Cat longevity"],
+        )
+        self.assertEqual(payload["rfps"][0]["title"], self.topic.title)
 
     def test_completed_cover_is_reused_without_another_paid_call(self):
         # Arrange
@@ -290,6 +296,118 @@ class PartnerRfpImportTests(AWSMockTestCase):
         self.cover_service.start.assert_not_called()
         post.refresh_from_db()
         self.assertEqual(post.image, "uploads/batch-cover.jpg")
+
+    def _completed_square(self, post, key="uploads/square.jpg"):
+        return CoverImageGeneration.objects.create(
+            created_by=self.owner,
+            document_type="GRANT",
+            shape=CoverImageGeneration.Shape.SQUARE,
+            note=post.note,
+            title=post.title,
+            subtitle=self.topic.topic,
+            status=CoverImageGeneration.Status.COMPLETED,
+            image_key=key,
+        )
+
+    def test_square_image_is_generated_once_for_the_posts_note(self):
+        # Arrange
+        post, _ = self.service.import_topic(self.topic, owner=self.owner)
+        self.cover_service.generate_for_batch.side_effect = lambda **kwargs: (
+            self._completed_square(post)
+        )
+
+        # Act
+        first = self.service.ensure_square_image(post, self.topic)
+        second = self.service.ensure_square_image(post, self.topic)
+
+        # Assert
+        self.assertTrue(first)
+        self.assertFalse(second)
+        self.cover_service.generate_for_batch.assert_called_once_with(
+            user=self.owner,
+            document_type="GRANT",
+            title=post.title,
+            subtitle=self.topic.topic,
+            shape=CoverImageGeneration.Shape.SQUARE,
+            note=post.note,
+        )
+
+    def test_banner_does_not_count_as_a_square(self):
+        # Arrange
+        post, _ = self.service.import_topic(self.topic, owner=self.owner)
+        CoverImageGeneration.objects.create(
+            created_by=self.owner,
+            document_type="GRANT",
+            note=post.note,
+            title=post.title,
+            status=CoverImageGeneration.Status.COMPLETED,
+            image_key="uploads/cover.jpg",
+        )
+        self.cover_service.generate_for_batch.side_effect = lambda **kwargs: (
+            self._completed_square(post)
+        )
+
+        # Act
+        created = self.service.ensure_square_image(post, self.topic)
+
+        # Assert
+        self.assertTrue(created)
+
+    def test_a_square_is_never_reused_as_the_banner(self):
+        # Arrange
+        post, _ = self.service.import_topic(self.topic, owner=self.owner)
+        self._completed_square(post)
+        self.cover_service.generate_for_batch.return_value = Mock(
+            status=CoverImageGeneration.Status.COMPLETED,
+            image_key="uploads/banner.jpg",
+        )
+        self.cover_service.image_url.return_value = "https://cdn.example.com/b.jpg"
+
+        # Act
+        self.service.ensure_cover(post, self.topic)
+
+        # Assert
+        post.refresh_from_db()
+        self.assertEqual(post.image, "uploads/banner.jpg")
+
+    def test_failed_square_raises_for_the_caller_to_report(self):
+        # Arrange
+        post, _ = self.service.import_topic(self.topic, owner=self.owner)
+        self.cover_service.generate_for_batch.return_value = Mock(
+            status=CoverImageGeneration.Status.FAILED,
+            error="OpenRouter returned no image",
+        )
+
+        # Act / Assert
+        with self.assertRaisesRegex(ValueError, "Square image failed"):
+            self.service.ensure_square_image(post, self.topic)
+
+    def test_export_gives_the_square_url_and_can_require_one(self):
+        # Arrange
+        post, _ = self.service.import_topic(self.topic, owner=self.owner)
+        other_topic = replace(self.topic, topic="Cat longevity")
+        self.service.import_topic(other_topic, owner=self.owner)
+        self._completed_square(post, key="uploads/old-square.jpg")
+        self._completed_square(post, key="uploads/new-square.jpg")
+        self.cover_service.image_url.side_effect = lambda key: (
+            f"https://cdn.example.com/{key}"
+        )
+
+        # Act
+        payload = self.service.export([self.topic, other_topic], owner=self.owner)
+
+        # Assert
+        self.assertEqual(
+            payload["rfps"][0]["square_image"],
+            "https://cdn.example.com/uploads/new-square.jpg",
+        )
+        self.assertIsNone(payload["rfps"][1]["square_image"])
+        with self.assertRaisesRegex(ValueError, "no square image: Cat longevity"):
+            self.service.export(
+                [self.topic, other_topic],
+                owner=self.owner,
+                require_square_images=True,
+            )
 
     def test_another_owner_cannot_reuse_the_import(self):
         # Arrange
@@ -448,6 +566,73 @@ class PartnerRfpImportTests(AWSMockTestCase):
                     title=self.topic.title
                 ).unified_document.is_public
             )
+
+    def test_command_generates_missing_squares_past_a_refused_topic(self):
+        # Arrange
+        other_topic = replace(self.topic, topic="Cat longevity")
+        posts = [
+            self.service.import_topic(topic, owner=self.owner)[0]
+            for topic in (self.topic, other_topic)
+        ]
+
+        def generate(**kwargs):
+            if kwargs["subtitle"] == self.topic.topic:
+                return Mock(status=CoverImageGeneration.Status.FAILED, error="refused")
+            return self._completed_square(posts[1])
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "topics.csv"
+            with path.open("w", newline="") as stream:
+                writer = csv.DictWriter(
+                    stream, fieldnames=["Topic", "Title", "Summary", "Keywords"]
+                )
+                writer.writeheader()
+                for topic in (self.topic, other_topic):
+                    writer.writerow(
+                        {
+                            "Topic": topic.topic,
+                            "Title": topic.title,
+                            "Summary": topic.summary,
+                            "Keywords": ",".join(topic.keywords),
+                        }
+                    )
+            output = Path(directory) / "rfps.json"
+            stdout = StringIO()
+
+            # Act
+            with (
+                patch.object(
+                    CoverImageService, "generate_for_batch", side_effect=generate
+                ) as generate_for_batch,
+                patch.object(
+                    CoverImageService,
+                    "image_url",
+                    side_effect=lambda key: f"https://cdn.example.com/{key}",
+                ),
+            ):
+                for _ in range(2):
+                    call_command(
+                        "import_partner_rfps",
+                        str(path),
+                        partner_organization="example-foundation",
+                        export_only=True,
+                        generate_square_images=True,
+                        owner_id=self.owner.pk,
+                        output=str(output),
+                        stdout=stdout,
+                        stderr=StringIO(),
+                    )
+
+            # Assert
+            payload = json.loads(output.read_text())
+            self.assertIsNone(payload["rfps"][0]["square_image"])
+            self.assertEqual(
+                payload["rfps"][1]["square_image"],
+                "https://cdn.example.com/uploads/square.jpg",
+            )
+            # The refused topic is retried on the rerun; the other is not redone.
+            self.assertEqual(generate_for_batch.call_count, 3)
+            self.assertIn("Rerun to retry: Dog longevity", stdout.getvalue())
 
     def test_wrong_owner_email_fails_before_importing(self):
         # Arrange

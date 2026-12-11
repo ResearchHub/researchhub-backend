@@ -154,3 +154,42 @@ class BuildCoverImagePromptsTests(TestCase):
         self.assertIn("the provided logo, reproduced exactly", prompt)
         self.assertIn("Reproduce it faithfully", prompt)
         self.assertNotIn("Never draw a logo", prompt)
+
+
+class BuildSquarePromptTests(TestCase):
+    def test_square_prompt_names_the_topic_and_forbids_text_and_logos(self):
+        # Act
+        prompt = CoverImagePrompts.build_square(
+            title='Thorium Reactors: The "Nuclear Fuel" That Time Forgot',
+            topic="Thorium Reactors",
+        )
+
+        # Assert
+        self.assertIn('topic: "Thorium Reactors"', prompt)
+        self.assertIn("The 'Nuclear Fuel' That Time Forgot", prompt)
+        self.assertIn("No text of any kind", prompt)
+        self.assertIn("Never draw a logo", prompt)
+        self.assertNotIn("REQUEST FOR PROPOSALS", prompt)
+
+    def test_square_prompt_falls_back_to_the_title_without_a_topic(self):
+        # Act
+        prompt = CoverImagePrompts.build_square(title="Sinkholes and the ground")
+
+        # Assert
+        self.assertIn('topic: "Sinkholes and the ground"', prompt)
+
+    def test_square_art_direction_never_mentions_text_colour(self):
+        # Arrange
+        palettes = set()
+
+        # Act
+        for seed in range(40):
+            prompt = CoverImagePrompts.build_square(
+                title="A study", rng=random.Random(seed)
+            )
+            palettes.update(p for p in CoverImagePrompts.SQUARE_PALETTES if p in prompt)
+
+        # Assert
+        self.assertGreater(len(palettes), 1)
+        for palette in palettes:
+            self.assertNotIn("text", palette)

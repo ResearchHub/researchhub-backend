@@ -159,7 +159,7 @@ class FundraiseNotificationService:
             )
             self._emails.send_message_email(
                 [recipient.email],
-                f"{contributor.full_name()} contributed to your {label}",
+                f"{contributor.public_full_name} contributed to your {label}",
                 message,
                 link=link,
                 is_html=True,

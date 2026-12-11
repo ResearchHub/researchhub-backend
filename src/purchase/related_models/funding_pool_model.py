@@ -1,31 +1,11 @@
 from decimal import Decimal
-from typing import TYPE_CHECKING, TypedDict
 
 from django.contrib.contenttypes.fields import GenericRelation
 from django.db import models
-from django.db.models import DecimalField, OuterRef, Q, Subquery, Sum
-from django.db.models.functions import Cast, Coalesce
+from django.db.models import OuterRef, Q, Subquery, Sum
+from django.db.models.functions import Coalesce
 
-from purchase.related_models.purchase_model import Purchase
 from utils.models import DefaultModel
-
-if TYPE_CHECKING:
-    # Provides a hint to mypy that User is available in this module to avoid error
-    from user.models import User
-
-# Purchase.amount is stored as text; cast it before summing.
-RSC_AMOUNT_FIELD = DecimalField(max_digits=19, decimal_places=10)
-
-
-class FundingPoolContributor(TypedDict):
-    user: User
-    total_rsc: Decimal
-    total_daf_usd_cents: int
-
-
-class FundingPoolContributorsSummary(TypedDict):
-    total: int
-    top: list[FundingPoolContributor]
 
 
 class FundingPoolQuerySet(models.QuerySet):
@@ -103,6 +83,13 @@ class FundingPool(DefaultModel):
         max_length=32,
         db_comment="Whether the pool accepts contributions and distributions",
     )
+    # Partner-reported lifetime donations, independent of allocatable balances.
+    donate_gg_raised_usd = models.DecimalField(
+        max_digits=19, decimal_places=6, default=0, editable=False
+    )
+    donate_gg_live = models.BooleanField(null=True, editable=False)
+    donate_gg_checked_at = models.DateTimeField(null=True, editable=False)
+
     purchases = GenericRelation(
         "purchase.Purchase",
         object_id_field="object_id",
@@ -124,69 +111,6 @@ class FundingPool(DefaultModel):
     def amount_raised(self) -> Decimal:
         """Total RSC ever contributed: holding + distributed."""
         return self.amount_holding + self.amount_distributed
-
-    def get_contributors_summary(self) -> FundingPoolContributorsSummary:
-        """Rank every contributor by total given, largest first.
-
-        RSC gifts and DAF (dollar) gifts are merged per user and ranked by
-        their combined USD value (RSC at today's rate, DAF at face value).
-        """
-        from purchase.related_models.rsc_exchange_rate_model import (
-            RscExchangeRate,
-        )
-        from user.models import User
-
-        rows = list(
-            self.purchases.filter(
-                purchase_type=Purchase.FUNDING_POOL_CONTRIBUTION,
-                paid_status=Purchase.PAID,
-            )
-            .values("user_id")
-            .annotate(total_rsc=Sum(Cast("amount", RSC_AMOUNT_FIELD)))
-            .order_by("-total_rsc")
-        )
-        daf_cents_by_user = dict(
-            self.daf_contributions.not_refunded()
-            .values("user_id")
-            .annotate(total=Sum("amount_cents"))
-            .values_list("user_id", "total")
-        )
-
-        if daf_cents_by_user:
-            rsc_by_user = {row["user_id"]: row["total_rsc"] for row in rows}
-            try:
-                usd_per_rsc = float(RscExchangeRate.get_latest())
-            except AttributeError:
-                usd_per_rsc = 0.0
-            rows = sorted(
-                (
-                    {
-                        "user_id": user_id,
-                        "total_rsc": rsc_by_user.get(user_id, Decimal(0)),
-                    }
-                    for user_id in set(rsc_by_user) | set(daf_cents_by_user)
-                ),
-                key=lambda row: (
-                    float(row["total_rsc"]) * usd_per_rsc
-                    + daf_cents_by_user.get(row["user_id"], 0) / 100
-                ),
-                reverse=True,
-            )
-
-        users = User.objects.select_related("author_profile").in_bulk(
-            [row["user_id"] for row in rows]
-        )
-        return {
-            "total": len(rows),
-            "top": [
-                {
-                    "user": users[row["user_id"]],
-                    "total_rsc": row["total_rsc"],
-                    "total_daf_usd_cents": daf_cents_by_user.get(row["user_id"], 0),
-                }
-                for row in rows
-            ],
-        }
 
     @property
     def accepts_daf(self) -> bool:

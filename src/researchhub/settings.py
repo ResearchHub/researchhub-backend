@@ -27,6 +27,15 @@ APP_ENV = os.environ.get("APP_ENV") or "development"
 DEVELOPMENT = "development" in APP_ENV
 PRODUCTION = "production" in APP_ENV
 STAGING = "staging" in APP_ENV
+# Enable polling only for the namespace used by import_partner_rfps.
+DONATE_GG_PARTNER_ORGANIZATION = os.getenv("DONATE_GG_PARTNER_ORGANIZATION", "")
+# Staging post IDs overlap production ones, so only production reads the
+# production API; every other environment reads Donate.gg staging.
+DONATE_GG_API_URL = (
+    "https://api.donate.gg/api/v2" if PRODUCTION else "https://api.donate.fun/api/v2"
+)
+DONATE_GG_API_KEY = os.getenv("DONATE_GG_API_KEY", "")
+
 CELERY_WORKER = os.environ.get("CELERY_WORKER", "false").strip().lower() == "true"
 ELASTIC_APM_OFF = os.environ.get("ELASTIC_APM_OFF", False)
 
@@ -465,7 +474,11 @@ OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL = "oauth2_provider.AccessToken"
 
 OAUTH2_PROVIDER = {
     "OIDC_ISS_ENDPOINT": OAUTH_ISSUER,
-    "SCOPES": {"read": "Read your own and shared ResearchHub data"},
+    "SCOPES": {
+        "read": "Read your own and shared ResearchHub data",
+        "draft": "Create, read and edit your drafts in your ResearchHub workspace",
+    },
+    "DEFAULT_SCOPES": ["read"],
     "OAUTH2_GRANT_TYPES_SUPPORTED": [
         "authorization_code",
         "refresh_token",
@@ -639,10 +652,33 @@ RESEARCH_AI_GENERATOR_PROVIDER = os.environ.get(
     "RESEARCH_AI_GENERATOR_PROVIDER", "claude_platform"
 )
 
+# For whom a background job, instead of an agent turn, refills a Scientist
+# Finder list after a filter change. "off" (default): nobody, and any other
+# value means off too. "privileged": the privileged Research AI tier only.
+# "extended": everyone who may change filters (the pass, a hand-granted tier,
+# or the privileged tier).
+RESEARCH_AI_RECRUITING_REFILL_JOB = os.environ.get(
+    "RESEARCH_AI_RECRUITING_REFILL_JOB", "off"
+).lower()
+
 AI_PEER_REVIEW_EXPERT_EMAIL = os.environ.get(
     "AI_PEER_REVIEW_EXPERT_EMAIL",
     getattr(keys, "AI_PEER_REVIEW_EXPERT_EMAIL", ""),
 )
+
+AI_REVIEW_SAVE_DELAY_SECONDS = int(
+    os.environ.get("AI_REVIEW_SAVE_DELAY_SECONDS", "900")
+)
+AI_KEY_INSIGHTS_DELAY_SECONDS = int(
+    os.environ.get("AI_KEY_INSIGHTS_DELAY_SECONDS", "120")
+)
+AI_REVIEW_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_REVIEW_DAILY_CAP_PER_PROPOSAL", "3")
+)
+AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL", "5")
+)
+AI_REVIEW_EDITOR_FLOW = os.environ.get("AI_REVIEW_EDITOR_FLOW", "off")
 
 if not (CLOUD or TESTING) and os.environ.get("AWS_PROFILE") is None:
     # Set AWS profile for local development
@@ -1054,3 +1090,6 @@ BLUESKY_PASSWORD = os.environ.get(
 
 # X (Twitter)
 X_BEARER_TOKEN = os.environ.get("X_BEARER_TOKEN", getattr(keys, "X_BEARER_TOKEN", ""))
+
+# xAI (Grok), for the prospect signals' search of X by meaning
+XAI_API_KEY = os.environ.get("XAI_API_KEY", getattr(keys, "XAI_API_KEY", ""))

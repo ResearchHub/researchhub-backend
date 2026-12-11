@@ -72,6 +72,7 @@ class CoverImageService:
     # Pages show the banner cut to about 3:1; 21:9 is the widest ratio the
     # model offers, and the prompt keeps the text clear of the cut.
     ASPECT_RATIO = "21:9"
+    SQUARE_ASPECT_RATIO = "1:1"
     QUALITY = "medium"
     JPEG_QUALITY = 90
     # A logo is scaled down to this before it is sent; it only needs to be legible.
@@ -258,18 +259,24 @@ class CoverImageService:
         document_type: str,
         title: str,
         subtitle: str = "",
+        shape: str = CoverImageGeneration.Shape.BANNER,
+        note: Note | None = None,
     ) -> CoverImageGeneration:
         """Generate an internally funded batch cover without user budget charges.
 
         Server-side imports call this directly. Request-facing generation keeps
         its usual admission checks and usage recording through ``start``/``run``.
         The creator owns the saved image; their personal AI budget is untouched.
+        A ``SQUARE`` shape is a text-free icon of the topic in ``subtitle``;
+        ``note`` records which document it is for.
         """
         generation = self._admit(
             user,
             document_type=document_type,
             title=title,
             subtitle=subtitle,
+            shape=shape,
+            note=note,
         )
         self.run(generation.id, charge_user_budget=False)
         generation.refresh_from_db()
@@ -327,15 +334,25 @@ class CoverImageService:
                 self._fail(generation, "Could not read the logo")
                 return
 
-        prompt = CoverImagePrompts.build(
-            document_type=generation.document_type,
-            title=generation.title,
-            subtitle=generation.subtitle,
-            organization=generation.organization,
-            funding_amount_usd=generation.funding_amount_usd,
-            has_logo=bool(references),
+        square = generation.shape == CoverImageGeneration.Shape.SQUARE
+        if square:
+            prompt = CoverImagePrompts.build_square(
+                title=generation.title, topic=generation.subtitle
+            )
+        else:
+            prompt = CoverImagePrompts.build(
+                document_type=generation.document_type,
+                title=generation.title,
+                subtitle=generation.subtitle,
+                organization=generation.organization,
+                funding_amount_usd=generation.funding_amount_usd,
+                has_logo=bool(references),
+            )
+        image = self._generate_or_none(
+            prompt,
+            references,
+            aspect_ratio=self.SQUARE_ASPECT_RATIO if square else self.ASPECT_RATIO,
         )
-        image = self._generate_or_none(prompt, references)
         if image is None:
             self._fail(generation, "OpenRouter returned no image")
             return
@@ -421,13 +438,13 @@ class CoverImageService:
         return f"data:image/png;base64,{encoded}"
 
     def _generate_or_none(
-        self, prompt: str, references: list[str]
+        self, prompt: str, references: list[str], *, aspect_ratio: str
     ) -> GeneratedImage | None:
         try:
             return self.client.generate(
                 model=self.MODEL,
                 prompt=prompt,
-                aspect_ratio=self.ASPECT_RATIO,
+                aspect_ratio=aspect_ratio,
                 quality=self.QUALITY,
                 reference_images=references or None,
             )
@@ -474,7 +491,12 @@ class CoverImageService:
 
     def _store(self, generation: CoverImageGeneration, image: bytes) -> str:
         # Same layout as covers uploaded through the asset upload endpoint.
-        key = f"uploads/posts/users/{generation.created_by_id}/{uuid.uuid4()}/cover.jpg"
+        name = (
+            "square.jpg"
+            if generation.shape == CoverImageGeneration.Shape.SQUARE
+            else "cover.jpg"
+        )
+        key = f"uploads/posts/users/{generation.created_by_id}/{uuid.uuid4()}/{name}"
         return self.storage.save(key, ContentFile(image))
 
     def _fail(self, generation: CoverImageGeneration, reason: str) -> None:

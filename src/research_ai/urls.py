@@ -53,8 +53,45 @@ from research_ai.views.proposal_draft_views import (
     ProposalDraftCreateView,
     ProposalDraftDetailView,
 )
+from research_ai.views.prospect_views import (
+    ProspectLeadDetailView,
+    ProspectLeadListView,
+    ProspectRunsView,
+    ProspectWatchlistAccountView,
+    ProspectWatchlistView,
+)
+from research_ai.views.recruiting_admin_views import (
+    RecruitingAdminAccountsView,
+    RecruitingAdminGrantView,
+    RecruitingAdminInviteDetailView,
+    RecruitingAdminInvitesView,
+    RecruitingAdminRevokeView,
+)
+from research_ai.views.recruiting_chat_views import (
+    RecruitingAccessView,
+    RecruitingChatCancelView,
+    RecruitingChatDetailView,
+    RecruitingChatListCreateView,
+    RecruitingChatMessageView,
+    RecruitingFeedbackView,
+    RecruitingFilterOptionsView,
+    RecruitingFiltersView,
+    RecruitingInstitutionSearchView,
+    RecruitingListExportView,
+    RecruitingListPersonEmailView,
+    RecruitingListPersonFeedbackView,
+    RecruitingListPersonView,
+    RecruitingListView,
+    RecruitingPassCheckoutView,
+    RecruitingPassPortalView,
+    RecruitingRefillView,
+)
 from research_ai.views.social_share_views import SharePostView
 from research_ai.views.template_views import TemplateDetailView, TemplateListView
+from research_ai.views.transcription_views import (
+    TranscriptionCreateView,
+    TranscriptionDetailView,
+)
 
 urlpatterns = [
     path("models/", AvailableModelsView.as_view()),
@@ -164,11 +201,82 @@ urlpatterns = [
         "assistant/chats/<int:conversation_id>/cancel/",
         AssistantChatCancelView.as_view(),
     ),
+    path("prospects/leads/", ProspectLeadListView.as_view()),
+    path("prospects/leads/<int:lead_id>/", ProspectLeadDetailView.as_view()),
+    path("prospects/watchlist/", ProspectWatchlistView.as_view()),
+    path(
+        "prospects/watchlist/<int:account_id>/",
+        ProspectWatchlistAccountView.as_view(),
+    ),
+    path("prospects/runs/", ProspectRunsView.as_view()),
+    path("recruiting/access/", RecruitingAccessView.as_view()),
+    path("recruiting/admin/accounts/", RecruitingAdminAccountsView.as_view()),
+    path(
+        "recruiting/admin/accounts/<int:user_id>/revoke/",
+        RecruitingAdminRevokeView.as_view(),
+    ),
+    path("recruiting/admin/grants/", RecruitingAdminGrantView.as_view()),
+    path("recruiting/admin/invites/", RecruitingAdminInvitesView.as_view()),
+    path(
+        "recruiting/admin/invites/<int:invite_id>/",
+        RecruitingAdminInviteDetailView.as_view(),
+    ),
+    path("recruiting/pass/checkout/", RecruitingPassCheckoutView.as_view()),
+    path("recruiting/pass/portal/", RecruitingPassPortalView.as_view()),
+    path("recruiting/institutions/", RecruitingInstitutionSearchView.as_view()),
+    path("recruiting/filter-options/", RecruitingFilterOptionsView.as_view()),
+    path("recruiting/feedback/", RecruitingFeedbackView.as_view()),
+    path("recruiting/chats/", RecruitingChatListCreateView.as_view()),
+    path(
+        "recruiting/chats/<int:conversation_id>/",
+        RecruitingChatDetailView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/messages/",
+        RecruitingChatMessageView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/cancel/",
+        RecruitingChatCancelView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/filters/",
+        RecruitingFiltersView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/refill/",
+        RecruitingRefillView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/list/",
+        RecruitingListView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/list/export/",
+        RecruitingListExportView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/list/people/<str:openalex_id>/",
+        RecruitingListPersonView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/list/people/<str:openalex_id>/email/",
+        RecruitingListPersonEmailView.as_view(),
+    ),
+    path(
+        "recruiting/chats/<int:conversation_id>/list/people/<str:openalex_id>/feedback/",
+        RecruitingListPersonFeedbackView.as_view(),
+    ),
     path("share/posts/<int:post_id>/social-post/", SharePostView.as_view()),
     path("cover-images/", CoverImageGenerationCreateView.as_view()),
     path(
         "cover-images/<int:generation_id>/",
         CoverImageGenerationDetailView.as_view(),
+    ),
+    path("transcriptions/", TranscriptionCreateView.as_view()),
+    path(
+        "transcriptions/<uuid:transcription_id>/",
+        TranscriptionDetailView.as_view(),
     ),
     path("files/", AgentFileListCreateView.as_view()),
     path("files/limits/", AgentFileLimitsView.as_view()),

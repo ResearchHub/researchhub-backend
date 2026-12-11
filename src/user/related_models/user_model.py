@@ -125,6 +125,25 @@ class User(SoftDeletableModel, AbstractUser):
     def full_name(self):
         return self.first_name + " " + self.last_name
 
+    # The name other people see is the author profile's, which the user can
+    # edit, e.g. to a pseudonym. `first_name`/`last_name` keep the signup name
+    # and must not reach other users.
+    @property
+    def public_first_name(self) -> str:
+        if author := getattr(self, "author_profile", None):
+            return author.first_name
+        return self.first_name
+
+    @property
+    def public_last_name(self) -> str:
+        if author := getattr(self, "author_profile", None):
+            return author.last_name
+        return self.last_name
+
+    @property
+    def public_full_name(self) -> str:
+        return f"{self.public_first_name} {self.public_last_name}".strip()
+
     @classmethod
     def is_rh_community_account(cls, user) -> bool:
         foundation_account = cls.objects.get_foundation_account()

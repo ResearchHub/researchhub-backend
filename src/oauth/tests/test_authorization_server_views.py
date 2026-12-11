@@ -307,6 +307,17 @@ class OAuthAuthorizeViewTests(APITestCase):
         self.assertEqual(grant.user, self.user)
         self.assertEqual(grant.resource, [MCP_RESOURCE])
 
+    def test_post_approval_without_scope_grants_only_read(self):
+        # Arrange
+        del self.params["scope"]
+
+        # Act
+        response = self._post(allow=True)
+
+        # Assert
+        grant = Grant.objects.get(code=self._redirect_query(response)["code"][0])
+        self.assertEqual(grant.scope, "read")
+
     def test_post_denial_redirects_with_access_denied(self):
         # Act
         response = self._post(allow=False)

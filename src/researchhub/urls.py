@@ -137,6 +137,8 @@ router.register(r"note", note_views.NoteViewSet, basename="notes")
 
 router.register(r"note_content", note_views.NoteContentViewSet, basename="note_content")
 
+router.register(r"note_draft", note_views.NoteDraftViewSet, basename="note_draft")
+
 router.register(
     r"note_template", note_views.NoteTemplateViewSet, basename="note_template"
 )
@@ -167,6 +169,8 @@ router.register(
 )
 
 router.register(r"fundraise", purchase.views.FundraiseViewSet, basename="fundraise")
+
+router.register(r"daf_grant", purchase.views.DafGrantViewSet, basename="daf_grant")
 
 router.register(r"funder", purchase.views.FunderViewSet, basename="funder")
 

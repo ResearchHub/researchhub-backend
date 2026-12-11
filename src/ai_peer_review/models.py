@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
@@ -81,6 +82,20 @@ class ProposalReview(DefaultModel):
     current_step = models.CharField(max_length=512, blank=True)
     llm_model = models.CharField(max_length=256, blank=True)
     processing_time = models.FloatField(null=True, blank=True)
+    last_input_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        db_comment="SHA-256 of the proposal text the last completed run read.",
+    )
+    proposal_edited_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "First proposal save with new text after the last run that did not "
+            "re-run because an editor had started. Cleared by the next run."
+        ),
+    )
 
     class Meta:
         db_table = "ai_peer_review_proposalreview"
@@ -215,6 +230,15 @@ class KeyInsightItemType(models.TextChoices):
     WEAKNESS = "weakness", "weakness"
 
 
+class RecheckStatus(models.TextChoices):
+    """How the last requested key-insights run ended."""
+
+    PENDING = "pending", "pending"
+    DONE = "done", "done"
+    SKIPPED_LIMIT = "skipped_limit", "skipped_limit"
+    FAILED = "failed", "failed"
+
+
 class ProposalKeyInsight(DefaultModel):
     """
     Short TLDR and pros/cons.
@@ -232,6 +256,46 @@ class ProposalKeyInsight(DefaultModel):
         db_index=True,
     )
     tldr = models.TextField(blank=True, default="")
+    summary_first = models.TextField(
+        blank=True,
+        default="",
+        db_comment="First sentence of the summary; empty for older rows.",
+    )
+    summary_second = models.TextField(
+        blank=True,
+        default="",
+        db_comment="Second sentence of the summary; empty for older rows.",
+    )
+    facts = models.JSONField(
+        default=list,
+        blank=True,
+        db_comment='Short facts, e.g. [{"label": "Runs", "value": "18 months"}].',
+    )
+    finished_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+        db_comment='Editor who finished the check ("All clear" or the last award).',
+    )
+    finished_at = models.DateTimeField(null=True, blank=True)
+    last_run_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment="When the last key-insights run completed.",
+    )
+    rechecked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment="When the last requested run ended, however it ended.",
+    )
+    recheck_status = models.CharField(
+        max_length=16,
+        choices=RecheckStatus.choices,
+        blank=True,
+        default="",
+    )
     error_message = models.TextField(blank=True)
     llm_model = models.CharField(max_length=256, blank=True)
     processing_time = models.FloatField(null=True, blank=True)
@@ -244,8 +308,44 @@ class ProposalKeyInsight(DefaultModel):
         return f"ProposalKeyInsight review={self.proposal_review_id} ({self.status})"
 
 
+class KeyInsightItemState(models.TextChoices):
+    """
+    Editor and review state of a key insight.
+
+    ``clear`` items are trusted as written. Editors mark items
+    ``needs_review`` (or ``removed``); a review bounty moves them to
+    ``in_review``; the award decides ``confirmed`` or ``not_confirmed``.
+    """
+
+    CLEAR = "clear", "clear"
+    NEEDS_REVIEW = "needs_review", "needs_review"
+    IN_REVIEW = "in_review", "in_review"
+    CONFIRMED = "confirmed", "confirmed"
+    NOT_CONFIRMED = "not_confirmed", "not_confirmed"
+    REMOVED = "removed", "removed"
+
+
+class KeyInsightInactiveReason(models.TextChoices):
+    """Why a point left the active list. Empty for an active point."""
+
+    RESOLVED = "resolved", "resolved"
+    OUTDATED = "outdated", "outdated"
+
+
+class KeyInsightVerdict(models.TextChoices):
+    """A reviewer's answer on a point: Valid / Partly valid / Not valid."""
+
+    AGREE = "agree", "agree"
+    PARTLY = "partly", "partly"
+    DISAGREE = "disagree", "disagree"
+
+
 class ProposalKeyInsightItem(DefaultModel):
-    """Single strength or weakness line under a ProposalKeyInsight."""
+    """
+    Single strength or weakness line under a ProposalKeyInsight.
+
+    Points are stable: runs update, add or make them inactive, never delete.
+    """
 
     key_insight = models.ForeignKey(
         ProposalKeyInsight,
@@ -259,6 +359,76 @@ class ProposalKeyInsightItem(DefaultModel):
     label = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
     order = models.PositiveSmallIntegerField(default=0)
+    section = models.CharField(
+        max_length=128,
+        null=True,
+        blank=True,
+        db_comment="Proposal heading the point refers to.",
+    )
+    reviewer_question = models.TextField(
+        null=True,
+        blank=True,
+        db_comment="What reviewers are asked about this point.",
+    )
+    state = models.CharField(
+        max_length=16,
+        choices=KeyInsightItemState.choices,
+        default=KeyInsightItemState.CLEAR,
+        db_index=True,
+    )
+    state_changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+        db_comment="Who last marked, cleared, removed or restored the point.",
+    )
+    state_changed_at = models.DateTimeField(null=True, blank=True)
+    inactive_reason = models.CharField(
+        max_length=16,
+        choices=KeyInsightInactiveReason.choices,
+        blank=True,
+        default="",
+        db_index=True,
+    )
+    inactive_at = models.DateTimeField(null=True, blank=True)
+    fix_suggested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "The AI thinks an update fixes this point after a person checked "
+            "it; the editor decides."
+        ),
+    )
+    fix_note = models.TextField(
+        blank=True,
+        default="",
+        db_comment=(
+            "Why the AI thinks an update fixes this point, with the quote from "
+            "the proposal."
+        ),
+    )
+    bounty = models.ForeignKey(
+        "reputation.Bounty",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="key_insight_items",
+    )
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    ai_note = models.TextField(
+        blank=True,
+        default="",
+        db_comment="The AI's note after an award; a decided point's text stays.",
+    )
 
     class Meta:
         db_table = "ai_peer_review_proposal_key_insight_item"
@@ -266,3 +436,51 @@ class ProposalKeyInsightItem(DefaultModel):
 
     def __str__(self):
         return f"ProposalKeyInsightItem {self.item_type} {self.label!r}"
+
+    @property
+    def is_active(self) -> bool:
+        return not self.inactive_reason and self.state != KeyInsightItemState.REMOVED
+
+
+class KeyInsightCheck(DefaultModel):
+    """A reviewer's verdict on one key insight, given with their review."""
+
+    item = models.ForeignKey(
+        ProposalKeyInsightItem,
+        on_delete=models.CASCADE,
+        related_name="checks",
+    )
+    comment = models.ForeignKey(
+        "researchhub_comment.RhCommentModel",
+        on_delete=models.CASCADE,
+        related_name="key_insight_checks",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="key_insight_checks",
+    )
+    verdict = models.CharField(max_length=16, choices=KeyInsightVerdict.choices)
+    note = models.TextField(
+        blank=True,
+        default="",
+        db_comment="The reviewer's full answer on the point.",
+    )
+    summary = models.TextField(
+        null=True,
+        blank=True,
+        db_comment="1-2 AI sentences on the answer, written after the award.",
+    )
+
+    class Meta:
+        db_table = "ai_peer_review_key_insight_check"
+        ordering = ["created_date", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["item", "comment"],
+                name="ai_peer_review_key_insight_check_item_comment_uniq",
+            )
+        ]
+
+    def __str__(self):
+        return f"KeyInsightCheck item={self.item_id} {self.verdict}"

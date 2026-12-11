@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 class SimpleUserSerializer(serializers.ModelSerializer):
     """Minimal user serializer with just essential fields"""
 
+    first_name = serializers.CharField(source="public_first_name", read_only=True)
+    last_name = serializers.CharField(source="public_last_name", read_only=True)
     is_verified = serializers.SerializerMethodField()
 
     class Meta:

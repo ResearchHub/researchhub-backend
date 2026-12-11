@@ -1724,7 +1724,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test best sorting (default - no ordering param for funding feeds)
         request = factory.get("/")
@@ -1768,7 +1770,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test comma-separated values - should take first field
         request = factory.get("/?ordering=upvotes,created_date")
@@ -1780,7 +1784,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test whitespace handling
         request = factory.get("/?ordering= upvotes ")
@@ -1792,7 +1798,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
     def test_ordering_validation_integration(self):
         """Test ordering validation through the actual API endpoint."""
@@ -1861,20 +1869,80 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(high), result_ids.index(low))
 
-    def test_best_sorting_orders_closed_by_amount_raised(self):
-        """Test best sorting: closed items sorted by amount raised, then date"""
-        old = self._create_fundraise_post(
-            "Old",
-            1000,
-            Fundraise.COMPLETED,
-            timezone.now() - timezone.timedelta(days=5),
+    def test_best_sorting_sinks_old_money_and_spotlights_new(self):
+        """Test best sorting: old money loses weight, new posts get a spotlight"""
+        # Arrange: at 3 USD/RSC. Old: $3,000 raised in a fundraise that started
+        # 200 days ago and was extended (90-day money half-life): 2.2. Recent:
+        # $600 in a 30-day fundraise 10 days in (15-day half-life): 3.7. New:
+        # nothing raised, but the +8 launch spotlight.
+        now = timezone.now()
+        old_big = self._create_fundraise_post(
+            "Old big", 1000, Fundraise.OPEN, now - timezone.timedelta(days=200)
         )
-        new = self._create_fundraise_post("New", 100, Fundraise.COMPLETED)
+        Fundraise.objects.filter(unified_document__posts__id=old_big).update(
+            start_date=now - timezone.timedelta(days=200),
+            end_date=now + timezone.timedelta(days=20),
+        )
+        recent_small = self._create_fundraise_post(
+            "Recent small", 200, Fundraise.OPEN, now - timezone.timedelta(days=10)
+        )
+        Fundraise.objects.filter(unified_document__posts__id=recent_small).update(
+            start_date=now - timezone.timedelta(days=10),
+            end_date=now + timezone.timedelta(days=20),
+        )
+        new_unfunded = self._create_fundraise_post("New", 0, Fundraise.OPEN)
 
+        # Act
         response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
-        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
 
-        self.assertLess(result_ids.index(old), result_ids.index(new))
+        # Assert
+        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
+        self.assertLess(result_ids.index(new_unfunded), result_ids.index(recent_small))
+        self.assertLess(result_ids.index(recent_small), result_ids.index(old_big))
+
+    def test_best_sorting_puts_expired_open_fundraise_after_live_ones(self):
+        """Test best sorting: OPEN past its end date ranks with the closed ones"""
+        # Arrange
+        expired = self._create_fundraise_post("Expired", 1000, Fundraise.OPEN)
+        Fundraise.objects.filter(unified_document__posts__id=expired).update(
+            end_date=timezone.now() - timezone.timedelta(days=1)
+        )
+        live = self._create_fundraise_post("Live", 10, Fundraise.OPEN)
+
+        # Act
+        response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
+
+        # Assert
+        results = response.data["results"]
+        result_ids = [r["content_object"]["id"] for r in results]
+        self.assertLess(result_ids.index(live), result_ids.index(expired))
+
+    def test_best_sorting_orders_closed_by_end_date(self):
+        """Test best sorting: closed items sorted by when they ended, not amount"""
+        # Arrange
+        now = timezone.now()
+        older_large = self._create_fundraise_post(
+            "Older large", 1000, Fundraise.COMPLETED, now - timezone.timedelta(days=5)
+        )
+        recent_small = self._create_fundraise_post(
+            "Recent small", 100, Fundraise.COMPLETED, now - timezone.timedelta(days=10)
+        )
+        Fundraise.objects.filter(unified_document__posts__id=older_large).update(
+            end_date=now - timezone.timedelta(days=4),
+            updated_date=now - timezone.timedelta(days=3),
+        )
+        # Completed early yesterday; planned end date still in the future
+        Fundraise.objects.filter(unified_document__posts__id=recent_small).update(
+            end_date=now + timezone.timedelta(days=20),
+            updated_date=now - timezone.timedelta(days=1),
+        )
+
+        # Act
+        response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
+
+        # Assert
+        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
+        self.assertLess(result_ids.index(recent_small), result_ids.index(older_large))
 
     def test_best_sorting_orders_shows_closed_after_open(self):
         """Test best sorting: all open items appear before closed items"""

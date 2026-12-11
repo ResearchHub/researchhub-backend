@@ -8,12 +8,18 @@ from purchase.related_models.constants import (
 )
 from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
+from purchase.services.funding_pool_contributors_service import (
+    FundingPoolContributorsService,
+    FundingPoolContributorsSummary,
+)
 from researchhub.serializers import DynamicModelFieldSerializer
 from user.serializers import DynamicUserSerializer
 
 # The pool shape for a single RFP: what the RFP page renders, contributors
 # included. Feeds and list endpoints never name `contributors`, so the
-# serializer leaves it out for them (see DynamicFundingPoolSerializer).
+# serializer leaves it out for them (see DynamicFundingPoolSerializer). The
+# grant feed ranks a whole page's contributors in one batch instead, and
+# writes them with `serialize_funding_pool_contributors`.
 FUNDING_POOL_AMOUNT_FIELDS = (
     "id",
     "amount_holding",
@@ -26,21 +32,24 @@ FUNDING_POOL_AMOUNT_FIELDS = (
     "daf_amount_distributed",
 )
 
-FUNDING_POOL_DETAIL_FIELDS = (*FUNDING_POOL_AMOUNT_FIELDS, "contributors")
+FUNDING_POOL_DETAIL_FIELDS = (*FUNDING_POOL_AMOUNT_FIELDS, "contributors", "donate_gg")
+
+# The user fields of each listed contributor.
+FUNDING_POOL_CONTRIBUTOR_FIELDS = {
+    "_include_fields": (
+        "id",
+        "author_profile",
+        "first_name",
+        "last_name",
+    )
+}
 
 # Serializer context that asks for the detail shape above. Spread it in only
 # where one document is serialized: today that is the unified document
 # detail endpoint, which feeds the RFP page.
 FUNDING_POOL_WITH_CONTRIBUTORS_CONTEXT = {
     "pch_dgs_get_funding_pool": {"_include_fields": FUNDING_POOL_DETAIL_FIELDS},
-    "pch_dfps_get_contributors": {
-        "_include_fields": (
-            "id",
-            "author_profile",
-            "first_name",
-            "last_name",
-        )
-    },
+    "pch_dfps_get_contributors": FUNDING_POOL_CONTRIBUTOR_FIELDS,
 }
 
 
@@ -93,6 +102,7 @@ class FundingPoolDistributeDafSerializer(serializers.Serializer):
 
 
 class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
+    donate_gg = serializers.SerializerMethodField()
     created_by = serializers.SerializerMethodField()
     amount_holding = serializers.SerializerMethodField()
     amount_distributed = serializers.SerializerMethodField()
@@ -105,7 +115,7 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
 
     class Meta:
         model = FundingPool
-        fields = "__all__"
+        exclude = ("donate_gg_raised_usd", "donate_gg_live", "donate_gg_checked_at")
 
     def __init__(self, *args, **kwargs):
         # `contributors` runs queries per pool, so a caller has to name it in
@@ -115,6 +125,18 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         super().__init__(*args, **kwargs)
         if requested is None or requested == "__all__":
             self.fields.pop("contributors", None)
+            self.fields.pop("donate_gg", None)
+
+    @staticmethod
+    def get_donate_gg(pool):
+        if pool.donate_gg_live is None:
+            return None
+        usd = float(pool.donate_gg_raised_usd)
+        try:
+            rsc = RscExchangeRate.usd_to_rsc(usd) if usd else 0
+        except AttributeError:
+            rsc = None
+        return {"live": pool.donate_gg_live, "usd": usd, "rsc": rsc}
 
     def get_created_by(self, pool):
         context = self.context
@@ -124,7 +146,8 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         )
         return serializer.data
 
-    def _amount_currency_dict(self, rsc_amount):
+    @staticmethod
+    def _amount_currency_dict(rsc_amount):
         if rsc_amount == 0:
             usd_amount = 0
         else:
@@ -192,20 +215,32 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         """
         Every contributor with their RSC/USD totals, largest first, plus the count.
         """
-        summary = pool.get_contributors_summary()
-        context = self.context
-        _context_fields = context.get("pch_dfps_get_contributors", {})
+        return serialize_funding_pool_contributors(
+            FundingPoolContributorsService().get_summary(pool.id), self.context
+        )
 
-        top = []
-        for contributor in summary["top"]:
-            serializer = DynamicUserSerializer(
-                contributor["user"], context=context, **_context_fields
-            )
-            user_result = serializer.data
-            user_result["total_contribution"] = self._with_daf_usd(
-                self._amount_currency_dict(contributor["total_rsc"]),
-                contributor["total_daf_usd_cents"],
-            )
-            top.append(user_result)
 
-        return {"total": summary["total"], "top": top}
+def serialize_funding_pool_contributors(
+    summary: FundingPoolContributorsSummary, context: dict
+) -> dict:
+    """A pool's `contributors` field: how many contributed, and each listed
+    contributor with their RSC/USD total, DAF dollars included.
+
+    The RFP page and the grant feed both use it, so they ship one shape. Name
+    the user fields in the context's `pch_dfps_get_contributors`.
+    """
+    fields = context.get("pch_dfps_get_contributors", {})
+    top = []
+    for contributor in summary["top"]:
+        user_result = DynamicUserSerializer(
+            contributor["user"], context=context, **fields
+        ).data
+        user_result["total_contribution"] = DynamicFundingPoolSerializer._with_daf_usd(
+            DynamicFundingPoolSerializer._amount_currency_dict(
+                contributor["total_rsc"]
+            ),
+            contributor["total_daf_usd_cents"],
+        )
+        top.append(user_result)
+
+    return {"total": summary["total"], "top": top}

@@ -26,6 +26,9 @@ class StakingYieldDetailsSerializer(serializers.Serializer):
     latest_accrual_date = serializers.DateField(allow_null=True)
     apy = serializers.FloatField()
     balance_lots = StakingBalanceLotSerializer(many=True)
+    # Yield already paid in advance that daily accruals are still drawing
+    # down. While positive, daily yield is recorded but not paid out.
+    prepaid_yield_remaining = serializers.DecimalField(max_digits=19, decimal_places=8)
 
 
 class StakingYieldEarnedSinceSerializer(serializers.Serializer):

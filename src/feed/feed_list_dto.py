@@ -19,6 +19,9 @@ from feed.services.proposal_ranking_service import ProposalRankingService
 from purchase.models import Fundraise, Grant
 from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
+from purchase.serializers.funding_pool_serializer import (
+    serialize_funding_pool_contributors,
+)
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
@@ -249,6 +252,11 @@ def serialize_slim_grant_applications(grant, context):
                 if application.preregistration_post
                 else None
             ),
+            "preregistration_post_slug": (
+                application.preregistration_post.slug
+                if application.preregistration_post
+                else None
+            ),
             "fundraise": _serialize_slim_application_fundraise(application, grant),
         }
         if include_key_insights:
@@ -268,8 +276,14 @@ def _rsc_usd_amount(rsc_amount):
     return {"rsc": rsc_amount, "usd": usd_amount}
 
 
-def _serialize_slim_funding_pool(pool):
-    return {
+# Serializer context key for a page's pool contributors (pool id -> summary).
+# The grant feed's view ranks them for the whole page in one batch, so a pool
+# ships its contributors without a query of its own.
+POOL_CONTRIBUTORS_CONTEXT_KEY = "funding_pool_contributors"
+
+
+def _serialize_slim_funding_pool(pool, context):
+    data = {
         "id": pool.id,
         "status": pool.status,
         "amount_holding": _rsc_usd_amount(pool.amount_holding),
@@ -277,6 +291,12 @@ def _serialize_slim_funding_pool(pool):
         "amount_raised": _pool_amount_raised(pool),
         "accepts_daf": pool.accepts_daf,
     }
+    summaries = context.get(POOL_CONTRIBUTORS_CONTEXT_KEY)
+    if summaries is not None:
+        data["contributors"] = serialize_funding_pool_contributors(
+            summaries.get(pool.id) or {"total": 0, "top": []}, context
+        )
+    return data
 
 
 def _pool_amount_raised(pool):
@@ -308,9 +328,11 @@ def _serialize_slim_grant(grant, context):
     data["applications"] = all_applications
 
     try:
-        data["funding_pool"] = _serialize_slim_funding_pool(grant.funding_pool)
+        pool = grant.funding_pool
     except ObjectDoesNotExist:
         data["funding_pool"] = None
+    else:
+        data["funding_pool"] = _serialize_slim_funding_pool(pool, context)
 
     return data
 

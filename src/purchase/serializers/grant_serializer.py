@@ -178,6 +178,11 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
                         if application.preregistration_post
                         else None
                     ),
+                    "preregistration_post_slug": (
+                        application.preregistration_post.slug
+                        if application.preregistration_post
+                        else None
+                    ),
                     "fundraise": self._serialize_application_fundraise(
                         application, grant
                     ),
@@ -239,8 +244,8 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             contributors.append(
                 {
                     "id": entry.user.id,
-                    "first_name": entry.user.first_name,
-                    "last_name": entry.user.last_name,
+                    "first_name": entry.user.public_first_name,
+                    "last_name": entry.user.public_last_name,
                     "profile_image": profile_image,
                     "total_contribution": {
                         "rsc": entry.total_rsc,
@@ -271,12 +276,15 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             for r in ud.reviews.all()
         ]
 
-        assessed_scores = [r["score"] for r in reviews if r["is_assessed"]]
+        # Like get_review_details: every assessed review counts, and the average
+        # skips reviews without a score (those answering a bounty's points).
+        assessed = [r for r in reviews if r["is_assessed"]]
+        assessed_scores = [r["score"] for r in assessed if r["score"] is not None]
         review_metrics = {
             "avg": (
                 sum(assessed_scores) / len(assessed_scores) if assessed_scores else 0
             ),
-            "count": len(assessed_scores),
+            "count": len(assessed),
         }
 
         return {
@@ -324,3 +332,21 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             "last_name": author.last_name,
             "profile_image": profile_image,
         }
+
+
+class DynamicGrantDetailSerializer(DynamicGrantSerializer):
+    """A single grant with the title and full text of its RFP.
+
+    Feeds serialize many grants with ``DynamicGrantSerializer``, and reading
+    each body is a storage read, so only the detail view adds it.
+    """
+
+    title = serializers.SerializerMethodField()
+    body = serializers.SerializerMethodField()
+
+    def get_title(self, grant):
+        posts = grant.unified_document.posts.all()
+        return posts[0].title if posts else None
+
+    def get_body(self, grant):
+        return grant.get_body()

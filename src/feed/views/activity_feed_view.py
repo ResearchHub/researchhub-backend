@@ -254,7 +254,7 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
         permission_classes=[IsAuthenticated],
         authentication_classes=[
             *api_settings.DEFAULT_AUTHENTICATION_CLASSES,
-            DelegatedTokenAuthentication,
+            DelegatedTokenAuthentication.with_scopes("read"),
         ],
         pagination_class=CountedFeedPagination,
     )
