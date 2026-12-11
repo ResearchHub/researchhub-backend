@@ -31,6 +31,11 @@ def sync_donate_gg_rfps():
     return DonateGgService().sync_batch()
 
 
+@app.task(queue=QUEUE_EXTERNAL_REPORTING)
+def refresh_donate_gg_rfp(post_id):
+    return DonateGgService().sync_post(post_id)
+
+
 @app.task(queue=QUEUE_PURCHASES)
 def complete_eligible_fundraises():
     """

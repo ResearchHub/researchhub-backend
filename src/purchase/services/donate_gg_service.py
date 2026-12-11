@@ -19,22 +19,57 @@ logger = logging.getLogger(__name__)
 class DonateGgService:
     # Donate.gg refreshes its totals once a day at an unknown time, so an
     # hourly pass over the whole catalog keeps each total at most an hour
-    # behind. Requests are spaced to stay under the partner's per-minute limit
-    # (public reads allow 20). The pass includes requestable RFPs, which a
-    # Donate user could activate at any time.
-    PUBLIC_REQUESTS_PER_MINUTE = 15
-    KEYED_REQUESTS_PER_MINUTE = 45
+    # behind. Opening an RFP's page refreshes that one sooner. The pass includes
+    # requestable RFPs, which a Donate user could activate at any time.
+    #
+    # Donate.gg allows 20 requests a minute without a key and 50 with one. The
+    # pass is spaced to use part of that and leaves the rest for page opens.
+    PUBLIC_REQUESTS_PER_MINUTE = 10
+    KEYED_REQUESTS_PER_MINUTE = 30
     # Beat starts a pass every hour. Stop early so passes never overlap; a
     # catalog too big for one pass continues, oldest first, in the next.
     RUN_SECONDS = 50 * 60
+    # However often a page is opened, or a pass is run by hand, each RFP is read
+    # at most once in this window.
+    RECHECK_AFTER = timedelta(minutes=5)
 
     def __init__(self, http=requests, sleep=time.sleep):
         self.http = http
         self.sleep = sleep
 
+    @classmethod
+    def needs_refresh(cls, post):
+        """Whether opening this RFP's page should refresh its Donate.gg total.
+
+        An RFP no pass has read yet waits for the pass, so environments without
+        the sync never queue a refresh.
+        """
+        return (post.external_source_id or "").startswith(
+            "partner:"
+        ) and FundingPool.objects.filter(
+            grant__unified_document_id=post.unified_document_id,
+            donate_gg_checked_at__lt=timezone.now() - cls.RECHECK_AFTER,
+        ).exists()
+
+    def sync_post(self, post_id):
+        """Refresh one RFP, unless it was read within RECHECK_AFTER."""
+        if not settings.DONATE_GG_PARTNER_ORGANIZATION:
+            return 0
+        rfp = (
+            self._pending_rfps(timezone.now())
+            .filter(grant__unified_document__posts__pk=post_id)
+            .first()
+        )
+        if rfp is None:
+            return 0
+        try:
+            return self._sync_rfp(*rfp)
+        except requests.HTTPError:
+            logger.warning("Donate.gg rate limit reached; RFP %s not read", post_id)
+            return 0
+
     def sync_batch(self):
-        namespace = settings.DONATE_GG_PARTNER_ORGANIZATION
-        if not namespace:
+        if not settings.DONATE_GG_PARTNER_ORGANIZATION:
             return 0
         started = timezone.now()
         deadline = started + timedelta(seconds=self.RUN_SECONDS)
@@ -43,37 +78,40 @@ class DonateGgService:
             if settings.DONATE_GG_API_KEY
             else self.PUBLIC_REQUESTS_PER_MINUTE
         )
-        batch = self._pending_rfps(
-            namespace, started, limit=per_minute * self.RUN_SECONDS // 60
-        )
+        batch = list(self._pending_rfps(started)[: per_minute * self.RUN_SECONDS // 60])
         updated = 0
-        for index, (post_id, pool_id, last_checked) in enumerate(batch):
+        for index, rfp in enumerate(batch):
             if index:
                 self.sleep(60 / per_minute)
-            now = timezone.now()
-            if now >= deadline:
+            if timezone.now() >= deadline:
                 break
-            # Claim before I/O, without holding a DB lock during an HTTP request.
-            if not FundingPool.objects.filter(
-                pk=pool_id, donate_gg_checked_at=last_checked
-            ).update(donate_gg_checked_at=now):
-                continue
             try:
-                snapshot = self._fetch(post_id)
+                updated += self._sync_rfp(*rfp)
             except requests.HTTPError:
                 logger.warning("Donate.gg rate limit reached; ending this pass")
                 break
-            if snapshot:
-                updated += self.apply_snapshot(pool_id, now, *snapshot)
         return updated
 
-    @staticmethod
-    def _pending_rfps(namespace, started, limit):
+    def _sync_rfp(self, post_id, pool_id, last_checked):
+        """Read one RFP and store its total. Returns 1 if the total changed."""
+        now = timezone.now()
+        # Claim before I/O, without holding a DB lock during an HTTP request. A
+        # pass and a page open that pick the same RFP read it once.
+        if not FundingPool.objects.filter(
+            pk=pool_id, donate_gg_checked_at=last_checked
+        ).update(donate_gg_checked_at=now):
+            return 0
+        snapshot = self._fetch(post_id)
+        return self.apply_snapshot(pool_id, now, *snapshot) if snapshot else 0
+
+    @classmethod
+    def _pending_rfps(cls, now):
         """(post, pool, last checked) for partner RFPs, least recently checked first."""
-        prefix = f"partner:{validate_partner_organization(namespace)}:"
-        # Skip RFPs a pass checked in the last half hour, so a run started by
-        # hand right after the scheduled one doesn't fetch everything again.
-        cutoff = started - timedelta(minutes=30)
+        namespace = validate_partner_organization(
+            settings.DONATE_GG_PARTNER_ORGANIZATION
+        )
+        prefix = f"partner:{namespace}:"
+        cutoff = now - cls.RECHECK_AFTER
         candidates = FundingPool.objects.filter(
             grant__unified_document__is_removed=False,
             grant__unified_document__posts__document_type=GRANT,
@@ -81,18 +119,16 @@ class DonateGgService:
         ).filter(
             Q(donate_gg_checked_at__isnull=True) | Q(donate_gg_checked_at__lt=cutoff)
         )
-        return list(
-            candidates.order_by(
-                F("donate_gg_checked_at").asc(nulls_first=True), "pk"
-            ).values_list(
-                "grant__unified_document__posts__pk", "pk", "donate_gg_checked_at"
-            )[:limit]
+        return candidates.order_by(
+            F("donate_gg_checked_at").asc(nulls_first=True), "pk"
+        ).values_list(
+            "grant__unified_document__posts__pk", "pk", "donate_gg_checked_at"
         )
 
     def _fetch(self, post_id):
         """(live, usd) for one RFP, or None without a usable answer.
 
-        Raises HTTPError only when Donate.gg rate-limits the pass.
+        Raises HTTPError only when Donate.gg rate-limits us.
         """
         key = settings.DONATE_GG_API_KEY
         try:

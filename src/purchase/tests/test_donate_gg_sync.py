@@ -1,8 +1,10 @@
+from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.core.cache import cache
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from purchase.models import FundingPool, RscExchangeRate
@@ -156,7 +158,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         first_pass = self.sync.sync_batch()
         second_pass = self.sync.sync_batch()
 
-        # Assert: both RFPs were read once, 4 seconds apart (15 a minute).
+        # Assert: both RFPs were read once, 6 seconds apart (10 a minute).
         self.assertEqual(first_pass, 2)
         self.assertEqual(second_pass, 0)
         self.assertEqual(
@@ -165,7 +167,36 @@ class DonateGgSyncTests(AWSMockTestCase):
             ),
             sorted([str(self.post.pk), str(second.pk)]),
         )
-        self.sleep.assert_called_once_with(4.0)
+        self.sleep.assert_called_once_with(6.0)
+
+    def test_opening_the_page_refreshes_a_stale_total(self):
+        # Arrange: a pass stored $1 ten minutes ago, and $2 has come in since.
+        self.poll("live", "1000000")
+        self.http.get.return_value.json.return_value["stats"]["totalUsdE6"] = "2000000"
+        FundingPool.objects.filter(pk=self.pool.pk).update(
+            donate_gg_checked_at=timezone.now() - timedelta(minutes=10)
+        )
+        self.http.get.reset_mock()
+
+        def open_page():
+            response = self.client.get(f"/api/researchhubpost/{self.post.pk}/")
+            self.assertEqual(response.status_code, 200)
+            return response.data["grant"]["funding_pool"]["donate_gg"]["usd"]
+
+        # Act: run the queued refresh as the worker would, after the response.
+        with patch(
+            "researchhub_document.views.researchhub_post_views.refresh_donate_gg_rfp"
+        ) as task:
+            opened = [open_page(), open_page()]
+            for call in task.delay.call_args_list:
+                self.sync.sync_post(*call.args)
+            opened.append(open_page())
+
+        # Assert: two opens queued two refreshes, but Donate.gg was read once, and
+        # the third open found a fresh total and queued nothing.
+        self.assertEqual(opened, [1, 1, 2])
+        self.assertEqual(task.delay.call_count, 2)
+        self.http.get.assert_called_once()
 
     @override_settings(DONATE_GG_PARTNER_ORGANIZATION="other")
     def test_other_partner_is_untouched(self):
