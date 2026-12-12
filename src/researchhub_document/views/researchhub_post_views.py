@@ -33,8 +33,10 @@ from purchase.serializers.fundraise_create_serializer import FundraiseCreateSeri
 from purchase.serializers.fundraise_serializer import DynamicFundraiseSerializer
 from purchase.serializers.grant_create_serializer import GrantCreateSerializer
 from purchase.serializers.grant_serializer import DynamicGrantSerializer
+from purchase.services.donate_gg_service import DonateGgService
 from purchase.services.fundraise_service import FundraiseService
 from purchase.services.grant_service import GrantModerationService
+from purchase.tasks import refresh_donate_gg_rfp
 from researchhub.settings import TESTING
 from researchhub_document.models import ResearchhubPost, ResearchhubUnifiedDocument
 from researchhub_document.permissions import HasDocumentEditingPermission
@@ -122,6 +124,14 @@ class ResearchhubPostViewSet(
             permission_classes = self.permission_classes
 
         return [permission() for permission in permission_classes]
+
+    def retrieve(self, request, *args, **kwargs):
+        post = self.get_object()
+        # Queued, so the page never waits on Donate.gg: this response carries
+        # the stored total and the next one the refreshed total.
+        if DonateGgService.needs_refresh(post):
+            refresh_donate_gg_rfp.delay(post.pk)
+        return Response(self.get_serializer(post).data)
 
     @track_event
     def create(self, request, *args, **kwargs):

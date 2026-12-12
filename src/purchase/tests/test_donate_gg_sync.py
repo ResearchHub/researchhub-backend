@@ -1,14 +1,18 @@
+from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+import requests
 from django.core.cache import cache
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from purchase.models import FundingPool, RscExchangeRate
 from purchase.services.donate_gg_service import DonateGgService
 from purchase.services.partner_rfp_catalog import PartnerRfpTopic
 from purchase.services.partner_rfp_import_service import PartnerRfpImportService
+from purchase.tasks import refresh_donate_gg_rfp
 from user.tests.helpers import create_random_authenticated_user
 from utils.test_helpers import AWSMockTestCase
 
@@ -156,7 +160,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         first_pass = self.sync.sync_batch()
         second_pass = self.sync.sync_batch()
 
-        # Assert: both RFPs were read once, 4 seconds apart (15 a minute).
+        # Assert: both RFPs were read once, 6 seconds apart (10 a minute).
         self.assertEqual(first_pass, 2)
         self.assertEqual(second_pass, 0)
         self.assertEqual(
@@ -165,7 +169,94 @@ class DonateGgSyncTests(AWSMockTestCase):
             ),
             sorted([str(self.post.pk), str(second.pk)]),
         )
-        self.sleep.assert_called_once_with(4.0)
+        self.sleep.assert_called_once_with(6.0)
+
+    def test_opening_the_page_refreshes_a_stale_total(self):
+        # Arrange: a pass stored $1 ten minutes ago, and $2 has come in since.
+        self.poll("live", "1000000")
+        self.http.get.return_value.json.return_value["stats"]["totalUsdE6"] = "2000000"
+        FundingPool.objects.filter(pk=self.pool.pk).update(
+            donate_gg_checked_at=timezone.now() - timedelta(minutes=10)
+        )
+        self.http.get.reset_mock()
+
+        def open_page():
+            response = self.client.get(f"/api/researchhubpost/{self.post.pk}/")
+            self.assertEqual(response.status_code, 200)
+            return response.data["grant"]["funding_pool"]["donate_gg"]["usd"]
+
+        # Act: run the queued refresh as the worker would, after the response.
+        with patch(
+            "researchhub_document.views.researchhub_post_views.refresh_donate_gg_rfp"
+        ) as task:
+            opened = [open_page(), open_page()]
+            for call in task.delay.call_args_list:
+                self.sync.sync_post(*call.args)
+            opened.append(open_page())
+
+        # Assert: two opens queued two refreshes, but Donate.gg was read once, and
+        # the third open found a fresh total and queued nothing.
+        self.assertEqual(opened, [1, 1, 2])
+        self.assertEqual(task.delay.call_count, 2)
+        self.http.get.assert_called_once()
+
+    def test_page_opens_over_the_budget_leave_rfps_for_the_next_pass(self):
+        # Arrange: one more unread RFP than page opens may read in a minute.
+        posts = [self.post] + [
+            self.importer.import_topic(
+                PartnerRfpTopic(f"Topic {n}", f"Topic {n} research", "Study it", ()),
+                owner=self.owner,
+            )[0]
+            for n in range(DonateGgService.PUBLIC_PAGE_READS_PER_MINUTE)
+        ]
+        self.http.get.return_value.status_code = 200
+        self.http.get.return_value.json.side_effect = lambda: {
+            "type": "research",
+            "id": self.http.get.call_args.args[0].rsplit("/", 1)[1],
+            "status": "live",
+            "stats": {"totalUsdE6": "1000000"},
+        }
+
+        # Act: open them all in the same minute, then run the pass.
+        with patch(
+            "purchase.services.donate_gg_service.timezone.now",
+            return_value=timezone.now(),
+        ):
+            opened = [self.sync.sync_post(post.pk) for post in posts]
+            passed = self.sync.sync_batch()
+
+        # Assert: only the one over the budget was left, and the pass read it.
+        self.assertEqual(opened, [1, 1, 1, 1, 0])
+        self.assertEqual(passed, 1)
+
+    def test_rate_limit_keeps_totals_and_ends_the_pass(self):
+        # Arrange: two RFPs with a stored, stale $1, and Donate.gg answering 429.
+        self.importer.import_topic(
+            PartnerRfpTopic("Oceans", "Ocean research", "Study the oceans", ()),
+            owner=self.owner,
+        )
+        pools = FundingPool.objects.all()
+        stale = timezone.now() - timedelta(minutes=10)
+        pools.update(
+            donate_gg_live=True, donate_gg_raised_usd=1, donate_gg_checked_at=stale
+        )
+        limited = requests.Response()
+        limited.status_code = 429
+
+        # Act: a page open's queued refresh, then a pass over both RFPs.
+        with patch("requests.get", return_value=limited) as get:
+            refresh_donate_gg_rfp(self.post.pk)
+            page_reads = get.call_count
+            pools.update(donate_gg_checked_at=stale)
+            DonateGgService(sleep=self.sleep).sync_batch()
+
+        # Assert: the pass stopped at its first 429 and no total was lost.
+        self.assertEqual(page_reads, 1)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(
+            list(pools.values_list("donate_gg_live", "donate_gg_raised_usd")),
+            [(True, Decimal(1))] * 2,
+        )
 
     @override_settings(DONATE_GG_PARTNER_ORGANIZATION="other")
     def test_other_partner_is_untouched(self):
