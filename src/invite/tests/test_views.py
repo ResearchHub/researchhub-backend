@@ -6,7 +6,7 @@ from rest_framework.test import APITestCase
 from invite.related_models.note_invitation import NoteInvitation
 from invite.related_models.organization_invitation import OrganizationInvitation
 from note.tests.helpers import create_note
-from researchhub_access_group.constants import EDITOR
+from researchhub_access_group.constants import ADMIN, EDITOR, MEMBER
 from user.constants.gatekeeper_constants import ELN
 
 
@@ -57,6 +57,60 @@ class OrganizationInvitationViewsTest(APITestCase):
         self.assertEqual(response.status_code, 200)
 
         self.assertEqual(len(response.data["results"]), 1)
+
+    def test_invites_cannot_be_created_or_changed_directly(self):
+        # Arrange
+        invite = OrganizationInvitation.create(
+            recipient=self.recipient,
+            recipient_email=self.recipient.email,
+            inviter=self.sender,
+            organization_id=self.org["id"],
+            invite_type=MEMBER,
+        )
+        self.client.force_authenticate(self.recipient)
+        payload = {
+            "organization": self.org["id"],
+            "invite_type": ADMIN,
+            "inviter": self.recipient.id,
+            "key": "custom-key",
+            "recipient_email": self.recipient.email,
+            "expiration_date": "2100-01-01T00:00:00Z",
+        }
+        detail_url = f"/api/invite/organization/{invite.id}/"
+
+        # Act
+        created = self.client.post("/api/invite/organization/", payload)
+        replaced = self.client.put(detail_url, payload)
+        updated = self.client.patch(detail_url, {"invite_type": ADMIN})
+        deleted = self.client.delete(detail_url)
+
+        # Assert
+        self.assertEqual(created.status_code, 405)
+        for response in (replaced, updated, deleted):
+            self.assertEqual(response.status_code, 404)
+
+        saved = OrganizationInvitation.objects.get()
+        self.assertEqual(saved.key, invite.key)
+        self.assertEqual(saved.invite_type, MEMBER)
+
+    def test_admin_invite_can_be_accepted(self):
+        # Arrange
+        self.client.post(
+            f"/api/organization/{self.org['id']}/invite_user/",
+            {"email": self.recipient.email, "access_type": MEMBER},
+        )
+        invite = OrganizationInvitation.objects.get(recipient=self.recipient)
+        self.client.force_authenticate(self.recipient)
+
+        # Act
+        response = self.client.post(
+            f"/api/invite/organization/{invite.key}/accept_invite/"
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        permission = invite.organization.permissions.get(user=self.recipient)
+        self.assertEqual(permission.access_type, MEMBER)
 
 
 class NoteInvitationViewsTest(APITestCase):
