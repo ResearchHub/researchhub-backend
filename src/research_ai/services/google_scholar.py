@@ -144,7 +144,7 @@ def parse_profile(html: str) -> dict:
         "name": _text(name),
         "affiliation": _text(affiliation),
         "interests": [_text(a) for a in soup.select("#gsc_prf_int a") if _text(a)],
-        "homepage": homepage["href"] if homepage else None,
+        "homepage": homepage.get("href") if homepage else None,
         "metrics": _metrics(soup),
         "articles": [_article(row) for row in soup.select("tr.gsc_a_tr")][
             :MAX_ARTICLES
