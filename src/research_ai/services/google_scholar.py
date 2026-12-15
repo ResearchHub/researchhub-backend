@@ -141,12 +141,12 @@ def parse_profile(html: str) -> dict:
     soup = BeautifulSoup(html, "lxml")
     name = soup.select_one("#gsc_prf_in")
     affiliation = soup.select_one("#gsc_prf_i .gsc_prf_il:not([id])")
-    homepage = soup.select_one("#gsc_prf_ivh a[href]")
+    homepages = [link["href"] for link in soup.select("#gsc_prf_ivh a[href]")]
     return {
         "name": _text(name),
         "affiliation": _text(affiliation),
         "interests": [_text(a) for a in soup.select("#gsc_prf_int a") if _text(a)],
-        "homepage": homepage.get("href") if homepage is not None else None,
+        "homepage": homepages[0] if homepages else None,
         "metrics": _metrics(soup),
         "articles": [_article(row) for row in soup.select("tr.gsc_a_tr")][
             :MAX_ARTICLES
