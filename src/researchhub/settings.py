@@ -868,6 +868,11 @@ REDIS_PORT = int(os.environ.get("REDIS_PORT", "6379"))
 
 # Cache Settings
 TEST_RUNNER = "utils.test_runner.IsolatedCacheRunner"
+# A test that takes longer than this many seconds fails the run. 0 turns the
+# check off.
+TEST_DURATION_CEILING_SECONDS = float(
+    os.environ.get("TEST_DURATION_CEILING_SECONDS", "15")
+)
 
 if TESTING:
     CACHES = {

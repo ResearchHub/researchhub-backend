@@ -14,7 +14,12 @@ jobs:
   test:
     # 4-core larger runner: private repos get 2 cores on the standard one
     runs-on: ubuntu-26.04-4core
-    timeout-minutes: 45
+    # About twice a normal run (7 minutes)
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # find the test durations of the last run on main
+      pull-requests: write # comment test durations on the pull request
 
     services:
       postgres:
@@ -79,6 +84,7 @@ jobs:
         env:
           APP_ENV: test
           COVERAGE_PROCESS_START: ../pyproject.toml
+          TEST_DURATIONS_FILE: test-durations.json
         working-directory: ./src
         run: |
           cp config/ci/* config
@@ -94,3 +100,25 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           file: ./src/coverage.xml
+
+      - name: Summarize test durations
+        if: always()
+        run: python3 src/utils/test_durations.py summary src/test-durations.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test durations as the baseline for pull requests
+        if: always() && github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-durations
+          path: src/test-durations.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Comment test durations on the pull request
+        # A fork's token cannot comment.
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: .github/scripts/comment-test-durations.sh "$PR_NUMBER" src/test-durations.json

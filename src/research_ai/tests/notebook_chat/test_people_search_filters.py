@@ -110,7 +110,7 @@ class PagedOpenAlex(FakeOpenAlex):
 
 
 def _page(start, size=200):
-    return [_solo(index) for index in range(start, start + size)]
+    return [_own_surname(index) for index in range(start, start + size)]
 
 
 def _check(**filters):
