@@ -1,13 +1,13 @@
 """Researcher-profile read tool for the notebook chat agent.
 
-Exposes the acting user's ``Expert.profile`` -- the grounded researcher
-profile the expert pipeline builds -- to the chat agent. Read-only and
+Prefers the user's selected OpenAlex author over inferred expert matches. Read-only and
 scoped to the conversation's user: no selector is accepted from the model,
 mirroring ``UserProfileToolset``'s identity boundary.
 """
 
 import logging
 
+from research_ai.models import AssistantProfile
 from research_ai.services.agent import Tool, Toolset
 from research_ai.services.researcher_profile.user_expert import expert_for_user
 from user.models import User
@@ -23,7 +23,8 @@ _PROFILE_KEYS = ("schema_version", "built_at", "resolution", "works", "capabilit
 class ResearcherProfileToolset:
     """Read the acting user's expert researcher profile."""
 
-    def __init__(self, *, user: User):
+    def __init__(self, *, user: User, selected_author_id: str | None = None):
+        self._selected_author_id = selected_author_id
         self._user = user
 
     def build_tools(self) -> list[Tool]:
@@ -47,8 +48,31 @@ class ResearcherProfileToolset:
     def as_toolset(self) -> Toolset:
         return Toolset(self.build_tools())
 
+    def _selected_profile(self):
+        selection = AssistantProfile.objects.filter(
+            user=self._user, openalex_author_id=self._selected_author_id
+        ).first()
+        profile = selection.profile if selection else {}
+        author = selection.author if selection else {}
+        return {
+            "status": "ready" if profile else "partial",
+            "profile": {
+                "resolution": {
+                    **author,
+                    "openalex_author_id": self._selected_author_id,
+                    "source": "user_selected",
+                },
+                "built_at": profile.get("built_at"),
+                "works": profile.get("works", []),
+                "capabilities": profile.get("capabilities", []),
+            },
+            "guidance": "Use get_author_works with the selected ID for more papers.",
+        }
+
     def _get_researcher_profile(self, _args: dict) -> dict:
         try:
+            if self._selected_author_id:
+                return self._selected_profile()
             expert = expert_for_user(self._user)
         except Exception:  # noqa: BLE001 - tool failures are model-readable
             logger.exception("researcher profile read failed")

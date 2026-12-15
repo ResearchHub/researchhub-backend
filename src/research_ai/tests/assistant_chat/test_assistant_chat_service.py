@@ -6,7 +6,7 @@ from django.test import TestCase, override_settings
 
 from note.models import GrantSettings, Note
 from note.tests.helpers import create_note
-from research_ai.models import AgentExecution
+from research_ai.models import AgentExecution, AssistantProfile
 from research_ai.services.agent.types import TurnUsage
 from research_ai.services.assistant_chat import WORKFLOW, AssistantChatService
 from research_ai.services.notebook_chat import NotebookChatService
@@ -82,6 +82,27 @@ class AssistantChatServiceTests(TestCase):
     def _activity(self, attempt_index):
         representation = self.service.representation(self.conversation)
         return representation["executions"][attempt_index]["activity"]
+
+    def test_selected_profile_applies_to_each_new_turn(self):
+        # Arrange
+        selection = AssistantProfile.objects.create(
+            user=self.user,
+            openalex_author_id="A123",
+            author={"display_name": "Test Person"},
+        )
+        # Act
+        execution, _ = self._submit()
+        provider = LazyProvider(
+            [tool_turn("t1", "get_researcher_profile", {}), text_turn("Done")]
+        )
+        _make_service(provider=provider).run_turn(execution.id)
+        selection.delete()
+        second, _ = self._submit()
+        # Assert
+        self.assertIn("A123", execution.system_prompt)
+        self.assertIn("Test Person", str(provider.calls[-1]))
+        self.assertNotIn("A123", second.system_prompt)
+        self.assertNotIn("openalex_author_id", second.configuration)
 
     def test_submit_message_prepares_a_note_less_turn(self):
         # Act

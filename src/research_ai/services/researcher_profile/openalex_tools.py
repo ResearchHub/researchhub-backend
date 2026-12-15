@@ -27,7 +27,12 @@ from research_ai.services.pdf_text import (
     extract_text_from_pdf_bytes,
     get_pdf_bytes_from_url,
 )
-from utils.openalex import OpenAlex, Work, normalize_openalex_id
+from utils.openalex import (
+    OpenAlex,
+    Work,
+    author_institution_names,
+    normalize_openalex_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,9 +68,8 @@ _UNKNOWN_WORK_ERROR = (
 def _institution_names(record: dict) -> list[str]:
     """Distinct institution display names for an author, most recent first."""
     names: list[str] = []
-    for affiliation in record.get("affiliations") or []:
-        institution = (affiliation or {}).get("institution") or {}
-        name = (institution.get("display_name") or "").strip()
+    for institution in author_institution_names(record):
+        name = institution.strip()
         if name and name not in names:
             names.append(name)
         if len(names) >= _MAX_INSTITUTIONS:
@@ -73,7 +77,7 @@ def _institution_names(record: dict) -> list[str]:
     return names
 
 
-def _author_view(record: dict) -> dict:
+def author_view(record: dict) -> dict:
     """Compact, model-friendly projection of an OpenAlex author entity."""
     topics = [
         (topic.get("display_name") or "").strip()
@@ -126,8 +130,10 @@ class OpenAlexToolset:
         pdf_text_fetcher: Callable[[str], str] | None = None,
         max_fulltext_fetches: int = _MAX_FULLTEXT_FETCHES,
         open_access_only_default: bool = True,
+        selected_author_id: str | None = None,
     ):
         self._oa = client or OpenAlex()
+        self._selected_author_id = selected_author_id
         self._open_access_only_default = open_access_only_default
         self._pdf_text_fetcher = pdf_text_fetcher or self._fetch_pdf_text
         self._max_fulltext_fetches = max_fulltext_fetches
@@ -329,7 +335,15 @@ class OpenAlexToolset:
 
     def as_toolset(self) -> Toolset:
         """Wrap ``build_tools()`` in a core ``Toolset`` for the ``Agent``."""
-        return Toolset(self.build_tools())
+        tools = self.build_tools()
+        if self._selected_author_id:
+            tools = [
+                tool
+                for tool in tools
+                if tool.name
+                not in {"get_author", "search_authors", "search_institutions"}
+            ]
+        return Toolset(tools)
 
     # -- handlers ---------------------------------------------------------
 
@@ -361,7 +375,7 @@ class OpenAlexToolset:
         institution_id = str(args.get("institution_id") or "").strip() or None
         resp = self._oa.search_authors_via_name(name, institution_id=institution_id)
         results = [
-            _author_view(rec)
+            author_view(rec)
             for rec in (resp or {}).get("results") or []
             if rec.get("id")
         ]
@@ -378,10 +392,13 @@ class OpenAlexToolset:
             return {"error": "provide openalex_author_id or orcid"}
         if not record:
             return {"error": "author not found"}
-        return _author_view(record)
+        return author_view(record)
 
     def _get_author_works(self, args: dict) -> dict:
         author_id = str(args.get("openalex_author_id") or "").strip()
+        if self._selected_author_id:
+            # Only works from this author may enter the grounding set.
+            author_id = self._selected_author_id
         if not author_id:
             return {"error": "openalex_author_id is required"}
         try:
@@ -490,6 +507,9 @@ class OpenAlexToolset:
         """The work at ``source_url``: one this toolset listed, else looked up."""
         if source_url in self.returned_works:
             return self.returned_works[source_url]
+        if self._selected_author_id:
+            # A personal profile can only draw on the selected author's works.
+            return None
         if source_url not in self._resolved_works:
             work = self._resolve_work(source_url)
             if work is None:

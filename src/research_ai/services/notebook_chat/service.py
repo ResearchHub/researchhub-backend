@@ -64,11 +64,13 @@ from research_ai.models import (
     AgentConversation,
     AgentConversationMessage,
     AgentExecution,
+    AssistantProfile,
 )
 from research_ai.models.agent import AgentExecutionMessage
 from research_ai.prompts.assistant_chat_prompts import (
     build_assistant_chat_system_prompt,
     build_created_notes_notice,
+    build_profile_notice,
 )
 from research_ai.prompts.notebook_chat_prompts import build_notebook_chat_system_prompt
 from research_ai.services.agent import (
@@ -728,6 +730,18 @@ class NotebookChatService:
                 if thinking is not None:
                     configuration["thinking"] = thinking
 
+                # Pin the choice for the prompt and both tools at submission.
+                if locked_conversation.workflow in (WORKFLOW, ASSISTANT_WORKFLOW):
+                    selected = (
+                        AssistantProfile.objects.filter(
+                            user_id=locked_conversation.user_id
+                        )
+                        .values_list("openalex_author_id", flat=True)
+                        .first()
+                    )
+                    if selected:
+                        configuration["openalex_author_id"] = selected
+
                 prepared = self.chat.prepare_turn(
                     locked_conversation,
                     text,
@@ -735,7 +749,11 @@ class NotebookChatService:
                     provider=provider_name,
                     model=model,
                     configuration=configuration,
-                    system_prompt=self._system_prompt_for(locked_conversation, note),
+                    system_prompt=self._system_prompt_for(
+                        locked_conversation,
+                        note,
+                        configuration.get("openalex_author_id"),
+                    ),
                 )
                 attached = self.files.attach(prepared.human_message, file_ids)
                 # Held until a worker claims the turn and takes over renewal.
@@ -1003,6 +1021,7 @@ class NotebookChatService:
                 conversation,
                 note,
                 note_toolset,
+                selected_author_id=stored_configuration.get("openalex_author_id"),
                 oa_client=oa_client,
                 web_fetch_toolset=web_fetch_toolset,
                 attachment_toolset=attachment_toolset,
@@ -1169,6 +1188,7 @@ class NotebookChatService:
         note: Note | None,
         note_toolset: NoteToolset,
         *,
+        selected_author_id: str | None,
         oa_client: OpenAlex,
         web_fetch_toolset: WebFetchToolset,
         attachment_toolset: AttachmentToolset,
@@ -1177,9 +1197,11 @@ class NotebookChatService:
         """The notebook and assistant chats' toolset for one turn."""
         return compose_notebook_toolset(
             note_toolset=note_toolset,
-            user_profile_toolset=UserProfileToolset(user=conversation.user),
+            user_profile_toolset=UserProfileToolset(
+                user=conversation.user, selected_author_id=selected_author_id
+            ),
             researcher_profile_toolset=self._researcher_profile_toolset_factory(
-                user=conversation.user
+                user=conversation.user, selected_author_id=selected_author_id
             ),
             grant_toolset=self._grant_toolset_factory(user=conversation.user),
             selected_rfp_toolset=(
@@ -1227,12 +1249,15 @@ class NotebookChatService:
         return default_chat_workflow(name)
 
     def _system_prompt_for(
-        self, conversation: AgentConversation, note: Note | None
+        self,
+        conversation: AgentConversation,
+        note: Note | None,
+        selected_author_id: str | None,
     ) -> str:
         chat_workflow = self._chat_workflow(conversation.workflow)
         if chat_workflow is not None:
             return chat_workflow.system_prompt()
-        return self._system_prompt(note)
+        return self._system_prompt(note) + build_profile_notice(selected_author_id)
 
     @staticmethod
     def _system_prompt(note: Note | None) -> str:

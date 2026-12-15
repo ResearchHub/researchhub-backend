@@ -20,6 +20,21 @@ def build_assistant_chat_system_prompt() -> str:
     )
 
 
+def build_profile_notice(author_id: str | None) -> str:
+    """Only the account preference at submission can establish a selection."""
+    if author_id:
+        return (
+            f"\n\nThe user selected OpenAlex author {author_id} for personalization. "
+            "This overrides earlier identities in chat. Use get_researcher_profile "
+            "and this ID for their works. This selection does not verify authorship."
+        )
+    return (
+        "\n\nNo OpenAlex author is selected. Ignore prior profile selections in "
+        "history. Check get_researcher_profile before identifying the user by "
+        "ORCID or by name and affiliation."
+    )
+
+
 def build_created_notes_notice(notes: Iterable) -> str | None:
     """The notice naming the notes a conversation has created; ``None`` for none."""
     listed = "; ".join(

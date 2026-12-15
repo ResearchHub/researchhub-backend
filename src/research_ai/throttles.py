@@ -3,6 +3,24 @@ from rest_framework.throttling import UserRateThrottle
 from utils.throttles import CloudflareClientIPMixin
 
 
+class AssistantProfileSearchThrottle(UserRateThrottle):
+    scope = "assistant_profile_search"
+    rate = "60/minute"
+
+
+class AssistantPublicationsThrottle(UserRateThrottle):
+    # Scrolling one page can reveal ten different authors.
+    scope = "assistant_publications"
+    rate = "120/minute"
+
+
+class AssistantProfileWriteThrottle(UserRateThrottle):
+    """A new selection queues a metered profile build."""
+
+    scope = "assistant_profile_write"
+    rate = "6/hour"
+
+
 class AgentFileCreateThrottle(UserRateThrottle):
     """Each upload a user starts can cost one stored object and one extraction."""
 

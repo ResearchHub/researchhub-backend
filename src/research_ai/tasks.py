@@ -5,8 +5,14 @@ from functools import partial
 from django.utils import timezone
 
 from research_ai.constants import VALID_EMAIL_TEMPLATE_KEYS
-from research_ai.models import ExpertSearch, GeneratedEmail, ProposalDraft
+from research_ai.models import (
+    AssistantProfile,
+    ExpertSearch,
+    GeneratedEmail,
+    ProposalDraft,
+)
 from research_ai.services.agent_files import AgentFileService
+from research_ai.services.assistant_profile_service import AssistantProfileService
 from research_ai.services.content_screening_service import ContentScreeningService
 from research_ai.services.cover_image_service import CoverImageService
 from research_ai.services.expert_finder import finder as expert_finder_mod
@@ -71,6 +77,20 @@ AGENT_FILE_PROCESSING_TIME_LIMIT = 5 * 60
 RECRUITING_EMAIL_LOOKUP_TIME_LIMIT = 5 * 60
 # Likewise: a refill bounds itself to a minute from when it was asked for.
 RECRUITING_REFILL_TIME_LIMIT = 2 * 60
+
+
+@app.task(queue=QUEUE_AGENTS, time_limit=15 * 60)
+def refresh_assistant_profile(pk: int):
+    AssistantProfileService().refresh(pk)
+
+
+@app.task(queue=QUEUE_AGENTS)
+def refresh_due_assistant_profiles():
+    due = AssistantProfile.objects.filter(refresh_at__lte=timezone.now()).order_by(
+        "refresh_at"
+    )
+    for pk in due.values_list("pk", flat=True)[:100]:
+        refresh_assistant_profile.delay(pk)
 
 
 def _update_search_progress(
