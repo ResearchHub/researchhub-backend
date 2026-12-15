@@ -323,6 +323,7 @@ class GoogleScholarProfileToolTests(SimpleTestCase):
         self.assertEqual(seen[0].url.params["user"], "ada123")
         self.assertEqual(seen[0].url.params["sortby"], "pubdate")
         self.assertEqual(seen[0].url.params["pagesize"], "100")
+        self.assertNotIn("cstart", seen[0].url.params)
         profile = result["profile"]
         self.assertEqual(profile["source"], "google_scholar")
         self.assertEqual(profile["name"], "Ada Lovelace")

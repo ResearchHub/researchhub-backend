@@ -84,7 +84,9 @@ class GoogleScholarClient:
         """
         if not _USER_ID.fullmatch(user_id or ""):
             raise ScholarUnavailableError("not a Google Scholar profile id")
-        params = {"user": user_id, "hl": "en", "cstart": 0, "pagesize": MAX_ARTICLES}
+        # Scholar's robots.txt allows /citations?user= but disallows any URL
+        # with cstart=, so the page is sized, never offset.
+        params = {"user": user_id, "hl": "en", "pagesize": MAX_ARTICLES}
         if sort == SORT_RECENT:
             params["sortby"] = "pubdate"
         url = str(httpx.URL(PROFILE_URL, params=params))
