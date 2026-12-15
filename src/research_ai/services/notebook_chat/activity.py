@@ -74,6 +74,11 @@ from research_ai.services.researcher_profile.openalex_tools import (
     GET_WORK_FULLTEXT,
     SEARCH_WORK_FULLTEXT,
 )
+from research_ai.services.user_profile_tools import (
+    GET_GOOGLE_SCHOLAR_PROFILE,
+    GET_ORCID_RECORD,
+    GET_USER_PROFILE,
+)
 
 WEB_SEARCH = "web_search"
 SEARCH_INSTITUTIONS = "search_institutions"
@@ -111,6 +116,9 @@ _LABELS = {
     GET_WORK_ABSTRACT: "Read a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searched a paper",
     GET_RESEARCHER_PROFILE: "Read your researcher profile",
+    GET_USER_PROFILE: "Read your profile",
+    GET_ORCID_RECORD: "Read your ORCID record",
+    GET_GOOGLE_SCHOLAR_PROFILE: "Read your Google Scholar profile",
     READ_ATTACHMENT: "Read an attached file",
     SEARCH_ATTACHMENT: "Searched attached files",
     VIEW_ATTACHMENT_PAGES: "Looked at pages of an attached file",
@@ -147,6 +155,9 @@ _ACTIVE_LABELS = {
     GET_WORK_ABSTRACT: "Reading a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searching a paper",
     GET_RESEARCHER_PROFILE: "Reading your researcher profile",
+    GET_USER_PROFILE: "Reading your profile",
+    GET_ORCID_RECORD: "Reading your ORCID record",
+    GET_GOOGLE_SCHOLAR_PROFILE: "Reading your Google Scholar profile",
     READ_ATTACHMENT: "Reading an attached file",
     SEARCH_ATTACHMENT: "Searching attached files",
     VIEW_ATTACHMENT_PAGES: "Looking at pages of an attached file",
