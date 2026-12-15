@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from django.db.models import Q
 
 from note.related_models.note_model import Note, NoteContent
+from user.models import User
 
 # Editor saves further apart than this start a new entry, even with nothing
 # else written in between.
@@ -39,6 +40,8 @@ class NoteHistoryEntry:
     # The earlier version the run began by restoring, if it did.
     restored_from_id: int | None = None
     restored_from_date: datetime | None = None
+    # Who wrote it; filled in once the entries are built.
+    created_by: User | None = None
 
 
 def _is_restore(version: dict, previous_id: int | None) -> bool:
@@ -106,4 +109,10 @@ def note_history(note: Note, max_entries: int = MAX_ENTRIES) -> list[NoteHistory
                 restored_from_date=dates.get(restored_from_id),
             )
         )
-    return list(reversed(entries[-max_entries:]))
+    listed = entries[-max_entries:]
+    author_ids = {entry.created_by_id for entry in listed} - {None}
+    authors = User.objects.only("id", "first_name", "last_name").in_bulk(author_ids)
+    return [
+        replace(entry, created_by=authors.get(entry.created_by_id))
+        for entry in reversed(listed)
+    ]

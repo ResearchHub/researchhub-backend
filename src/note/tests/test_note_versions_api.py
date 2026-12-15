@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.test import APITestCase
 
 from note.models import NoteContent
@@ -91,7 +92,7 @@ class NoteVersionsApiTests(APITestCase):
             {"id": self.author.id, "first_name": "Ada", "last_name": "Writer"},
         )
         self.assertEqual(
-            results[0]["first_created_date"],
+            parse_datetime(results[0]["first_created_date"]),
             NoteContent.objects.get(id=after_pause_start.id).created_date,
         )
         self.assertEqual(response.data["latest_version"], after_pause_end.id)

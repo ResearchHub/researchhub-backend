@@ -24,6 +24,7 @@ from note.models import Note, NoteContent, parse_note_json
 from note.serializers import (
     DynamicNoteSerializer,
     NoteContentSerializer,
+    NoteHistoryEntrySerializer,
     NoteSerializer,
 )
 from note.services.note_history_service import note_history
@@ -49,7 +50,7 @@ from researchhub_document.related_models.constants.document_type import (
     NOTE,
     REGISTERED_REPORT,
 )
-from user.models import Organization, User
+from user.models import Organization
 from utils.prosemirror import BLOCK_EDITOR, parse_document
 
 logger = logging.getLogger(__name__)
@@ -122,34 +123,10 @@ class NoteViewSet(ModelViewSet):
         ``note_content/<id>/``.
         """
         note = self.get_object()
-        entries = note_history(note)
-        author_ids = {entry.created_by_id for entry in entries} - {None}
-        authors = {
-            user["id"]: user
-            for user in User.objects.filter(id__in=author_ids).values(
-                "id", "first_name", "last_name"
-            )
-        }
-        results = [
-            {
-                "id": entry.version_id,
-                "created_date": entry.created_date,
-                "created_via": entry.created_via,
-                "created_by": authors.get(entry.created_by_id),
-                "first_created_date": entry.first_created_date,
-                "version_count": entry.version_count,
-                "restored_from": (
-                    None
-                    if entry.restored_from_id is None
-                    else {
-                        "id": entry.restored_from_id,
-                        "created_date": entry.restored_from_date,
-                    }
-                ),
-            }
-            for entry in entries
-        ]
-        return Response({"latest_version": note.latest_version_id, "results": results})
+        entries = NoteHistoryEntrySerializer(note_history(note), many=True)
+        return Response(
+            {"latest_version": note.latest_version_id, "results": entries.data}
+        )
 
     @action(detail=False, methods=["get"], permission_classes=[IsAuthenticated])
     def accessible(self, request):
