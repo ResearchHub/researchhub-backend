@@ -89,12 +89,11 @@ def author_view(record: dict) -> dict:
         (topic.get("display_name") or "").strip()
         for topic in (record.get("topics") or [])
     ]
+    alternatives = record.get("display_name_alternatives") or []
     return {
         "openalex_author_id": record.get("id"),
         "display_name": record.get("display_name"),
-        "display_name_alternatives": (record.get("display_name_alternatives") or [])[
-            :5
-        ],
+        "display_name_alternatives": alternatives[:5],
         "orcid": record.get("orcid"),
         "institutions": _institution_names(record),
         "top_topics": [t for t in topics if t][:8],
