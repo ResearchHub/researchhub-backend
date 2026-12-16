@@ -387,16 +387,23 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(self.breakdown(), ([], 0.0))
         self.assertEqual(self.http.get.call_count, 1)
 
-    def test_without_a_coins_route_the_gross_total_shows(self):
-        # Arrange: Donate.gg production does not serve coins yet.
+    def test_rfp_without_a_coins_answer_keeps_its_total(self):
+        # Arrange: Donate.gg does not serve this RFP's coins yet.
         self.coins_route = False
 
         # Act
         self.poll("live", "20000000")
+        before_any_coins = self.donate_gg()
+        self.coins_route = True
+        self.poll("live", "20000000")
+        self.coins_route = False
+        self.poll("live", "30000000")
 
-        # Assert: Donate.gg's $20 gross, less our 9% fee, with no coins.
+        # Assert: no total until the coins answer. Then $20 less our 9% fee,
+        # kept while they stop answering.
+        self.assertEqual(before_any_coins["live"], True)
+        self.assertEqual(before_any_coins["usd"], 0.0)
         self.assertEqual(self.donate_gg()["usd"], 18.2)
-        self.assertEqual(self.breakdown(), ([], 18.2))
 
     def test_moderators_hide_a_coin_and_its_money_stays_unnamed(self):
         # Arrange

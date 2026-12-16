@@ -17,9 +17,6 @@ from researchhub_document.related_models.constants.document_type import GRANT
 
 logger = logging.getLogger(__name__)
 
-# What a coin read answers when Donate.gg has no coins route.
-NO_COINS_ROUTE = object()
-
 
 class DonateGgService:
     # Donate.gg totals change throughout the day. Opening an RFP's page, the only
@@ -145,9 +142,6 @@ class DonateGgService:
             return 0
         live, gross_usd = snapshot
         coins = self._fetch_coins(post_id, take_request) if gross_usd else []
-        if coins is NO_COINS_ROUTE:
-            # Donate.gg production has no coins route yet: show its gross total.
-            return self.apply_snapshot(pool_id, now, live, gross_usd)
         if coins is None:
             return self.apply_snapshot(pool_id, now, live)
         self.apply_coins(pool_id, coins)
@@ -157,15 +151,15 @@ class DonateGgService:
     def _fetch_coins(self, post_id, take_request):
         """Every coin that gave to one RFP, with its net share.
 
-        None without a full answer, or NO_COINS_ROUTE when Donate.gg has none.
+        None without a full answer.
         """
         coins, cursor = [], None
         for _ in range(self.COIN_PAGES):
             if not take_request():
                 return None
             page = self._fetch_coin_page(post_id, cursor)
-            if page is None or page is NO_COINS_ROUTE:
-                return page
+            if page is None:
+                return None
             items, cursor = page
             coins += items
             if cursor is None:
@@ -186,8 +180,8 @@ class DonateGgService:
                 timeout=5,
             )
             if response.status_code == 404:
-                logger.info("Donate.gg has no coins route for RFP %s", post_id)
-                return NO_COINS_ROUTE
+                logger.warning("Donate.gg has no coins for RFP %s", post_id)
+                return None
             response.raise_for_status()
             return self.parse_coins(response.json())
         except requests.HTTPError as error:
@@ -304,7 +298,8 @@ class DonateGgService:
 
     # Totals are what Donate.gg has settled: paid out to the RFP's nonprofit.
     # Pending gifts can still change before they land, so they wait. This read
-    # is gross; the coins give the net total.
+    # is gross, so it only tells whether there is any; the coins give the net
+    # total.
     @staticmethod
     def parse_response(post_id, data):
         if (
