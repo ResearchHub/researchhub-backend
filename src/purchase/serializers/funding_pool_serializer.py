@@ -143,10 +143,8 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         for coin in pool.donate_gg_coins.all():
             if not (coin.name or coin.symbol) or (coin.hidden and not is_moderator):
                 continue
-            usd = coin.rfp_raised_usd
-            if usd is not None:
-                usd *= DONATE_GG_NET_SHARE
-            if usd is not None and not coin.hidden:
+            usd = coin.raised_usd * DONATE_GG_NET_SHARE
+            if not coin.hidden:
                 named_usd += usd
             coins.append(
                 {
@@ -154,10 +152,10 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
                     "name": coin.name,
                     "symbol": coin.symbol,
                     "hidden": coin.hidden,
-                    "amount": None if usd is None else _amount(usd, to_rsc),
+                    "amount": _amount(usd, to_rsc),
                 }
             )
-        coins.sort(key=lambda c: -(c["amount"] or {"usd": -1})["usd"])
+        coins.sort(key=lambda c: -c["amount"]["usd"])
         total = pool.donate_gg_raised_usd * DONATE_GG_NET_SHARE
         # The total and the coins are read at different times, so a coin can
         # briefly add up to more than the total.

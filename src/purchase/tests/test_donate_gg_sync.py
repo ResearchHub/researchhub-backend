@@ -55,8 +55,8 @@ class DonateGgSyncTests(AWSMockTestCase):
         )
         self.pool = self.post.unified_document.grants.get().funding_pool
         self.http = Mock()
-        # Every pass first reads the coins that fund research; other reads get
-        # the research answer each test sets on `return_value`.
+        # An RFP with money also has its coins read; other reads get the
+        # research answer each test sets on `return_value`.
         self.coins = []
         coin_page = Mock(status_code=200)
         coin_page.json.side_effect = lambda: {"items": self.coins, "nextCursor": None}
@@ -98,7 +98,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(self.poll("requestable", "0"), 1)
         self.assertEqual(self.feed(), [])
         self.assertEqual(self.poll("live", "1260991"), 1)
-        self.http.get.assert_called_with(
+        self.http.get.assert_any_call(
             f"https://api.donate.fun/api/v2/research/{self.post.pk}",
             headers={},
             timeout=5,
@@ -194,7 +194,8 @@ class DonateGgSyncTests(AWSMockTestCase):
         first_pass = self.sync.sync_batch()
         second_pass = self.sync.sync_batch()
 
-        # Assert: both RFPs were read once, 6 seconds apart (10 a minute).
+        # Assert: both RFPs and their coins were read once, 6 seconds apart
+        # (10 a minute).
         self.assertEqual(first_pass, 2)
         self.assertEqual(second_pass, 0)
         reads = [
@@ -203,7 +204,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(
             sorted(reads), sorted(["coins", "coins", str(self.post.pk), str(second.pk)])
         )
-        self.assertEqual(self.sleep.call_args_list, [((6.0,),)] * 4)
+        self.assertEqual(self.sleep.call_args_list, [((6.0,),)] * 3)
 
     def test_opening_the_page_refreshes_a_stale_total(self):
         # Arrange: a pass stored $1 ten minutes ago, and $2 has come in since.
@@ -228,14 +229,19 @@ class DonateGgSyncTests(AWSMockTestCase):
                 self.sync.sync_post(*call.args)
             opened.append(open_page())
 
-        # Assert: two opens queued two refreshes, but Donate.gg was read once, and
-        # the third open found a fresh total and queued nothing.
+        # Assert: two opens queued two refreshes, but Donate.gg was read once
+        # (the total, then its coins), and the third open found a fresh total
+        # and queued nothing.
         self.assertEqual(opened, [0.91, 0.91, 1.82])  # After our 9% fee.
         self.assertEqual(task.delay.call_count, 2)
-        self.http.get.assert_called_once()
+        self.assertEqual(
+            [call.args[0].rsplit("/", 1)[1] for call in self.http.get.call_args_list],
+            [str(self.post.pk), "coins"],
+        )
 
     def test_page_opens_over_the_budget_leave_rfps_for_the_next_pass(self):
-        # Arrange: one more unread RFP than page opens may read in a minute.
+        # Arrange: five unread RFPs with money, so each costs two reads (the
+        # total and its coins) out of the four page opens may make a minute.
         posts = [self.post] + [
             self.importer.import_topic(
                 PartnerRfpTopic(f"Topic {n}", f"Topic {n} research", "Study it", ()),
@@ -259,9 +265,9 @@ class DonateGgSyncTests(AWSMockTestCase):
             opened = [self.sync.sync_post(post.pk) for post in posts]
             passed = self.sync.sync_batch()
 
-        # Assert: only the one over the budget was left, and the pass read it.
-        self.assertEqual(opened, [1, 1, 1, 1, 0])
-        self.assertEqual(passed, 1)
+        # Assert: the two that fit were read; the pass read the other three.
+        self.assertEqual(opened, [1, 1, 0, 0, 0])
+        self.assertEqual(passed, 3)
 
     def test_rate_limit_keeps_totals_and_ends_the_pass(self):
         # Arrange: two RFPs with a stored, stale $1, and Donate.gg answering 429.
@@ -298,17 +304,14 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(self.sync.sync_batch(), 0)
         self.http.get.assert_not_called()
 
-    def coin(self, address, symbol, micros, *post_ids):
+    def coin(self, address, symbol, micros):
+        """A coin as Donate.gg lists it for this RFP, with this RFP's share."""
         return {
             "chainId": 101,
             "address": address,
             "name": f"{symbol} coin" if symbol else None,
             "symbol": symbol,
             "stats": stats(micros),
-            "fundedBeneficiaries": [
-                {"type": "research", "id": str(post_id)} for post_id in post_ids
-            ]
-            + [{"type": "charity", "id": "charity_1"}],
         }
 
     def donate_gg(self):
@@ -327,41 +330,43 @@ class DonateGgSyncTests(AWSMockTestCase):
 
     def test_rfp_breaks_its_total_down_by_coin(self):
         # Arrange: Donate.gg reports $40 for this RFP. Three coins gave $15,
-        # $10 and $10, one gave $5 under a name Donate.gg withholds, and two
-        # more fund other RFPs only or several at once.
+        # $10 and $10, and one gave $5 under a name Donate.gg withholds.
         self.coins = [
-            self.coin("b", "B", "10000000", self.post.pk),
-            self.coin("a", "A", "15000000", self.post.pk),
-            self.coin("c", "C", "10000000", self.post.pk),
-            self.coin("withheld", None, "5000000", self.post.pk),
-            self.coin("elsewhere", "AWAY", "7000000", 999999),
+            self.coin("b", "B", "10000000"),
+            self.coin("a", "A", "15000000"),
+            self.coin("c", "C", "10000000"),
+            self.coin("withheld", None, "5000000"),
         ]
 
         # Act
         self.poll("live", "40000000")
 
         # Assert: biggest first, after our 9% fee; what no named coin explains
-        # is the rest.
+        # is the rest. Coins Donate.gg hides are not asked for.
         self.assertEqual(
             self.breakdown(),
             ([("A", 13.65, False), ("B", 9.1, False), ("C", 9.1, False)], 4.55),
         )
-
-        # Act: a coin that later gives to a second RFP has no per-RFP amount.
-        self.coins[0] = self.coin("b", "B", "12000000", self.post.pk, 999999)
-        self.poll("live", "40000000")
-
-        # Assert: it is still named, and its money moves to the rest.
-        self.assertEqual(
-            self.breakdown(),
-            ([("A", 13.65, False), ("C", 9.1, False), ("B", None, False)], 13.65),
+        self.http.get.assert_any_call(
+            f"https://api.donate.fun/api/v2/research/{self.post.pk}/coins",
+            params={"moderation": "visible", "statsMode": "gross", "limit": 100},
+            headers={},
+            timeout=5,
         )
+
+        # Act: Donate.gg settles the RFP down to $0, as after a refund.
+        self.http.get.reset_mock()
+        self.poll("live", "0")
+
+        # Assert: its coins are dropped without asking for them.
+        self.assertEqual(self.breakdown(), ([], 0.0))
+        self.assertEqual(self.http.get.call_count, 1)
 
     def test_moderators_hide_a_coin_and_its_money_stays_unnamed(self):
         # Arrange
         self.coins = [
-            self.coin("a", "A", "15000000", self.post.pk),
-            self.coin("rude", "RUDE", "5000000", self.post.pk),
+            self.coin("a", "A", "15000000"),
+            self.coin("rude", "RUDE", "5000000"),
         ]
         self.poll("live", "20000000")
         moderator = create_random_authenticated_user("donate_gg_mod", moderator=True)
@@ -399,8 +404,8 @@ class DonateGgSyncTests(AWSMockTestCase):
     def test_coins_donate_gg_stops_listing_or_cannot_read_are_kept_apart(self):
         # Arrange
         self.coins = [
-            self.coin("a", "A", "15000000", self.post.pk),
-            self.coin("b", "B", "5000000", self.post.pk),
+            self.coin("a", "A", "15000000"),
+            self.coin("b", "B", "5000000"),
         ]
         self.poll("live", "20000000")
 
@@ -409,7 +414,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.poll("live", "20000000")
         after_bad_read = self.breakdown()
         # Act: Donate.gg stops listing B, as it does when it hides a coin.
-        self.coins = [self.coin("a", "A", "15000000", self.post.pk)]
+        self.coins = [self.coin("a", "A", "15000000")]
         self.poll("live", "20000000")
 
         # Assert
