@@ -226,9 +226,10 @@ class DonateGgService:
     @staticmethod
     @transaction.atomic
     def apply_coins(pool_id, coins):
-        """Store an RFP's coins; ones Donate.gg no longer lists are dropped.
+        """Store an RFP's coins; ones Donate.gg no longer lists drop to $0.
 
-        A moderator's choice to hide a coin is kept.
+        Their rows stay, so a moderator's choice to hide a coin outlasts the
+        coin leaving and coming back.
         """
         kept = []
         for coin in coins:
@@ -245,7 +246,7 @@ class DonateGgService:
             kept.append(stored.pk)
         DonateGgCoin.objects.filter(funding_pool_id=pool_id).exclude(
             pk__in=kept
-        ).delete()
+        ).update(raised_usd=0)
 
     @staticmethod
     def _partner_pools():

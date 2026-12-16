@@ -2,64 +2,48 @@ import django.db.models.deletion
 from django.db import migrations, models
 
 
-class Migration(migrations.Migration):
-    """Store each coin once per RFP, with that RFP's amount.
+def clear_coins(apps, schema_editor):
+    # The rows only cache what Donate.gg reports, per coin rather than per
+    # RFP; the next pass reads them again.
+    apps.get_model("purchase", "DonateGgCoin").objects.all().delete()
 
-    The table only caches what Donate.gg reports, and the next pass reads it
-    again, so it is recreated rather than converted.
-    """
+
+class Migration(migrations.Migration):
+    """Store each coin once per RFP, with that RFP's amount."""
 
     dependencies = [
         ("purchase", "0071_donate_gg_coin"),
     ]
 
     operations = [
-        migrations.DeleteModel(name="DonateGgCoin"),
-        migrations.CreateModel(
-            name="DonateGgCoin",
-            fields=[
-                (
-                    "id",
-                    models.AutoField(
-                        auto_created=True,
-                        primary_key=True,
-                        serialize=False,
-                        verbose_name="ID",
-                    ),
-                ),
-                ("created_date", models.DateTimeField(auto_now_add=True)),
-                ("updated_date", models.DateTimeField(auto_now=True)),
-                ("chain_id", models.IntegerField()),
-                ("address", models.CharField(max_length=128)),
-                ("name", models.CharField(max_length=255, null=True)),
-                ("symbol", models.CharField(max_length=64, null=True)),
-                (
-                    "raised_usd",
-                    models.DecimalField(decimal_places=6, default=0, max_digits=19),
-                ),
-                (
-                    "hidden",
-                    models.BooleanField(
-                        db_comment="A moderator hid this coin; its money shows as unnamed",
-                        default=False,
-                    ),
-                ),
-                (
-                    "funding_pool",
-                    models.ForeignKey(
-                        on_delete=django.db.models.deletion.CASCADE,
-                        related_name="donate_gg_coins",
-                        to="purchase.fundingpool",
-                    ),
-                ),
-            ],
-            options={
-                "constraints": [
-                    models.UniqueConstraint(
-                        fields=("funding_pool", "chain_id", "address"),
-                        name="unique_donate_gg_coin_per_pool",
-                    )
-                ],
-            },
+        migrations.RunPython(clear_coins, migrations.RunPython.noop),
+        migrations.RemoveConstraint(
+            model_name="donateggcoin", name="unique_donate_gg_coin"
+        ),
+        migrations.RemoveField(model_name="donateggcoin", name="funding_pools"),
+        migrations.RemoveField(model_name="donateggcoin", name="research_rfp_count"),
+        migrations.RenameField(
+            model_name="donateggcoin",
+            old_name="research_raised_usd",
+            new_name="raised_usd",
+        ),
+        migrations.AddField(
+            model_name="donateggcoin",
+            name="funding_pool",
+            # The table is empty here, so no row takes this default.
+            field=models.ForeignKey(
+                default=0,
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="donate_gg_coins",
+                to="purchase.fundingpool",
+            ),
+            preserve_default=False,
+        ),
+        migrations.AddConstraint(
+            model_name="donateggcoin",
+            constraint=models.UniqueConstraint(
+                fields=("funding_pool", "chain_id", "address"),
+                name="unique_donate_gg_coin_per_pool",
+            ),
         ),
     ]

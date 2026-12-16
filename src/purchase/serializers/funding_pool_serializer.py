@@ -141,7 +141,8 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         is_moderator = bool(request and getattr(request.user, "moderator", False))
         coins, named_usd = [], Decimal(0)
         for coin in pool.donate_gg_coins.all():
-            if not (coin.name or coin.symbol) or (coin.hidden and not is_moderator):
+            unnamed = not (coin.name or coin.symbol)
+            if unnamed or not coin.raised_usd or (coin.hidden and not is_moderator):
                 continue
             usd = coin.raised_usd * DONATE_GG_NET_SHARE
             if not coin.hidden:

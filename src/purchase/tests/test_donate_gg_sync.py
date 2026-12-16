@@ -434,6 +434,17 @@ class DonateGgSyncTests(AWSMockTestCase):
             moderator_view, ([("A", 13.65, False), ("RUDE", 4.55, True)], 4.55)
         )
 
+        # Act: the coin leaves the RFP, as after a refund, then comes back.
+        rude = self.coins.pop()
+        self.poll("live", "20000000")
+        while_gone = self.breakdown()
+        self.coins.append(rude)
+        self.poll("live", "20000000")
+
+        # Assert: it stays hidden.
+        self.assertEqual(while_gone, ([("A", 13.65, False)], 0.0))
+        self.assertEqual(self.breakdown(), ([("A", 13.65, False)], 4.55))
+
         # Act: shown again.
         self.client.force_authenticate(moderator)
         self.client.post(url, {"hidden": False}, format="json")
