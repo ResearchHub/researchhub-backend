@@ -125,9 +125,10 @@ class DonateGgService:
     def sync_coins(self, wait):
         """Store the coins that fund partner RFPs, and which RFPs each funds.
 
-        Donate.gg lists coins with the research RFPs they have funded, not how
-        much went to each, so an RFP names its coins without amounts. A coin
-        Donate.gg stops listing, as it does for coins it hides, loses its RFPs.
+        Donate.gg lists each coin with the research RFPs it has funded and what
+        it gave to research in all, not to each. A coin funds one RFP as a rule,
+        and then that total is what the RFP got from it. A coin Donate.gg stops
+        listing, as it does for coins it hides, loses its RFPs.
         Calls `wait` before each page; raises HTTPError only on a rate limit.
         """
         coins, cursor = [], None
@@ -162,6 +163,7 @@ class DonateGgService:
                         "name": coin["name"],
                         "symbol": coin["symbol"],
                         "research_raised_usd": coin["usd"],
+                        "research_rfp_count": len(coin["post_ids"]),
                     },
                 )
                 stored.funding_pools.set(pools)

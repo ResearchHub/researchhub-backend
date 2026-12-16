@@ -96,7 +96,13 @@ class DonateGgSyncTests(AWSMockTestCase):
         ):
             self.assertEqual(
                 data["donate_gg"],
-                {"live": True, "usd": 1.260991, "rsc": 2.521982, "coins": []},
+                {
+                    "live": True,
+                    "usd": 1.260991,
+                    "rsc": 2.521982,
+                    "coins": [],
+                    "other": {"usd": 1.260991, "rsc": 2.521982},
+                },
             )
             self.assertEqual(data["amount_raised"]["usd"], 5)
         self.assertEqual(self.poll("live", "1260991"), 0)
@@ -286,63 +292,106 @@ class DonateGgSyncTests(AWSMockTestCase):
             + [{"type": "charity", "id": "charity_1"}],
         }
 
-    def shown_coins(self):
-        pool = self.client.get(f"/api/researchhubpost/{self.post.pk}/").data["grant"][
+    def donate_gg(self):
+        return self.client.get(f"/api/researchhubpost/{self.post.pk}/").data["grant"][
             "funding_pool"
-        ]
-        return [(c["symbol"], c["name"]) for c in pool["donate_gg"]["coins"]]
+        ]["donate_gg"]
 
-    def test_rfp_names_the_coins_that_funded_it_and_moderators_can_mask_one(self):
-        # Arrange: three coins fund this RFP, one only another RFP, and one
-        # has a name Donate.gg withholds.
+    def breakdown(self):
+        """(symbol, usd, hidden) per listed coin, then the unnamed rest in USD."""
+        data = self.donate_gg()
+        coins = [
+            (c["symbol"], c["amount"] and c["amount"]["usd"], c["hidden"])
+            for c in data["coins"]
+        ]
+        return coins, data["other"]["usd"]
+
+    def test_rfp_breaks_its_total_down_by_coin(self):
+        # Arrange: Donate.gg reports $40 for this RFP. Three coins gave $15,
+        # $10 and $10, one gave $5 under a name Donate.gg withholds, and two
+        # more fund other RFPs only or several at once.
         self.coins = [
-            self.coin("small", "SMOL", "1000000", self.post.pk),
-            self.coin("big", "BIG", "9000000", self.post.pk, 999999),
-            self.coin("elsewhere", "AWAY", "5000000", 999999),
-            self.coin("withheld", None, "7000000", self.post.pk),
+            self.coin("b", "B", "10000000", self.post.pk),
+            self.coin("a", "A", "15000000", self.post.pk),
+            self.coin("c", "C", "10000000", self.post.pk),
+            self.coin("withheld", None, "5000000", self.post.pk),
+            self.coin("elsewhere", "AWAY", "7000000", 999999),
         ]
-        moderator = create_random_authenticated_user("donate_gg_mod", moderator=True)
-        user = create_random_authenticated_user("donate_gg_user")
 
-        # Act: a pass stores the coins.
-        self.poll("live", "10000000")
+        # Act
+        self.poll("live", "40000000")
 
-        # Assert: the RFP names its coins, biggest givers first.
+        # Assert: biggest first; what no named coin explains is the rest.
         self.assertEqual(
-            self.shown_coins(), [("BIG", "BIG coin"), ("SMOL", "SMOL coin")]
+            self.breakdown(),
+            ([("A", 15.0, False), ("B", 10.0, False), ("C", 10.0, False)], 5.0),
         )
 
-        # Act: a user cannot mask a name; a moderator can, and can undo it.
-        big = DonateGgCoin.objects.get(address="big")
-        url = f"/api/donate_gg_coin/{big.pk}/censor/"
+        # Act: a coin that later gives to a second RFP has no per-RFP amount.
+        self.coins[0] = self.coin("b", "B", "12000000", self.post.pk, 999999)
+        self.poll("live", "40000000")
+
+        # Assert: it is still named, and its money moves to the rest.
+        self.assertEqual(
+            self.breakdown(),
+            ([("A", 15.0, False), ("C", 10.0, False), ("B", None, False)], 15.0),
+        )
+
+    def test_moderators_hide_a_coin_and_its_money_stays_unnamed(self):
+        # Arrange
+        self.coins = [
+            self.coin("a", "A", "15000000", self.post.pk),
+            self.coin("rude", "RUDE", "5000000", self.post.pk),
+        ]
+        self.poll("live", "20000000")
+        moderator = create_random_authenticated_user("donate_gg_mod", moderator=True)
+        user = create_random_authenticated_user("donate_gg_user")
+        url = f"/api/donate_gg_coin/{DonateGgCoin.objects.get(address='rude').pk}/hide/"
+
+        # Act
         self.client.force_authenticate(user)
         forbidden = self.client.post(url, {}, format="json")
         self.client.force_authenticate(moderator)
-        masked = self.client.post(url, {}, format="json")
-        shown_masked = self.shown_coins()
-        self.client.post(url, {"censored": False}, format="json")
+        hidden = self.client.post(url, {}, format="json")
+        moderator_view = self.breakdown()
+        self.client.force_authenticate(None)
+        public_view = self.breakdown()
 
-        # Assert
+        # Assert: the public sees $5 unnamed; moderators also see the coin, to
+        # show it again.
         self.assertEqual(forbidden.status_code, 403)
-        self.assertEqual(masked.status_code, 200)
-        self.assertEqual(shown_masked, [("B**", "B*******"), ("SMOL", "SMOL coin")])
-        self.assertEqual(self.shown_coins()[0], ("BIG", "BIG coin"))
+        self.assertEqual(hidden.status_code, 200)
+        self.assertEqual(public_view, ([("A", 15.0, False)], 5.0))
+        self.assertEqual(
+            moderator_view, ([("A", 15.0, False), ("RUDE", 5.0, True)], 5.0)
+        )
 
-        # Act: Donate.gg stops listing a coin, as it does when it hides one.
-        self.coins = self.coins[1:]
-        self.poll("live", "10000000")
+        # Act: shown again.
+        self.client.force_authenticate(moderator)
+        self.client.post(url, {"hidden": False}, format="json")
+        self.client.force_authenticate(None)
 
         # Assert
-        self.assertEqual(self.shown_coins(), [("BIG", "BIG coin")])
+        self.assertEqual(
+            self.breakdown(), ([("A", 15.0, False), ("RUDE", 5.0, False)], 0.0)
+        )
 
-    def test_failed_coin_read_keeps_the_stored_coins(self):
+    def test_coins_donate_gg_stops_listing_or_cannot_read_are_kept_apart(self):
         # Arrange
-        self.coins = [self.coin("big", "BIG", "9000000", self.post.pk)]
-        self.poll("live", "10000000")
-        self.coins = [{"chainId": 101}]
+        self.coins = [
+            self.coin("a", "A", "15000000", self.post.pk),
+            self.coin("b", "B", "5000000", self.post.pk),
+        ]
+        self.poll("live", "20000000")
 
-        # Act
-        self.poll("live", "10000000")
+        # Act: a malformed read changes nothing.
+        self.coins = [{"chainId": 101}]
+        self.poll("live", "20000000")
+        after_bad_read = self.breakdown()
+        # Act: Donate.gg stops listing B, as it does when it hides a coin.
+        self.coins = [self.coin("a", "A", "15000000", self.post.pk)]
+        self.poll("live", "20000000")
 
         # Assert
-        self.assertEqual(self.shown_coins(), [("BIG", "BIG coin")])
+        self.assertEqual(after_bad_read, ([("A", 15.0, False), ("B", 5.0, False)], 0.0))
+        self.assertEqual(self.breakdown(), ([("A", 15.0, False)], 5.0))

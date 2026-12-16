@@ -6,7 +6,7 @@ from utils.models import DefaultModel
 class DonateGgCoin(DefaultModel):
     """A coin whose fees have funded ResearchHub RFPs through Donate.gg.
 
-    RFP pages name these coins as where the Donate.gg money came from.
+    RFP pages break their Donate.gg total down by these coins.
     """
 
     chain_id = models.IntegerField()
@@ -14,14 +14,17 @@ class DonateGgCoin(DefaultModel):
     # Donate.gg withholds a name or symbol it will not show.
     name = models.CharField(max_length=255, null=True)
     symbol = models.CharField(max_length=64, null=True)
-    # What the coin has given to research RFPs, across all of them; Donate.gg
-    # does not split it by RFP. It orders an RFP's coins.
+    # What the coin has given to research RFPs, all of them together; Donate.gg
+    # does not split it by RFP.
     research_raised_usd = models.DecimalField(
         max_digits=19, decimal_places=6, default=0
     )
-    censored = models.BooleanField(
+    # How many research RFPs, of any partner, the coin has given to. With one,
+    # research_raised_usd is what that RFP got from it.
+    research_rfp_count = models.PositiveIntegerField(default=0)
+    hidden = models.BooleanField(
         default=False,
-        db_comment="A moderator masked this coin's name on ResearchHub",
+        db_comment="A moderator hid this coin; its money shows as unnamed",
     )
     funding_pools = models.ManyToManyField(
         "purchase.FundingPool", related_name="donate_gg_coins", blank=True
@@ -35,14 +38,6 @@ class DonateGgCoin(DefaultModel):
         ]
 
     @property
-    def display_name(self):
-        return mask(self.name) if self.censored else self.name
-
-    @property
-    def display_symbol(self):
-        return mask(self.symbol) if self.censored else self.symbol
-
-
-def mask(text):
-    """Keep the first character and star the rest: "Word" becomes "W***"."""
-    return text[:1] + "*" * (len(text) - 1) if text else text
+    def rfp_raised_usd(self):
+        """What its one RFP got from it, or None when it gave to several."""
+        return self.research_raised_usd if self.research_rfp_count == 1 else None
