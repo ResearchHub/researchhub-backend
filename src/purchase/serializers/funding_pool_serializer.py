@@ -7,6 +7,7 @@ from purchase.related_models.constants import (
     MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS,
 )
 from purchase.related_models.constants.currency import RSC, USD
+from purchase.related_models.constants.fundraise import USD_FUNDRAISE_FEE_PERCENT
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.services.funding_pool_contributors_service import (
     FundingPoolContributorsService,
@@ -101,6 +102,11 @@ class FundingPoolDistributeDafSerializer(serializers.Serializer):
     application_id = serializers.IntegerField()
 
 
+# Donate.gg reports what it pays an RFP after its own fee. Like DAF gifts, RFP
+# pages show what goes to the research, so our USD fee comes off.
+DONATE_GG_NET_SHARE = Decimal(100 - USD_FUNDRAISE_FEE_PERCENT) / 100
+
+
 class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
     donate_gg = serializers.SerializerMethodField()
     created_by = serializers.SerializerMethodField()
@@ -138,6 +144,8 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
             if not (coin.name or coin.symbol) or (coin.hidden and not is_moderator):
                 continue
             usd = coin.rfp_raised_usd
+            if usd is not None:
+                usd *= DONATE_GG_NET_SHARE
             if usd is not None and not coin.hidden:
                 named_usd += usd
             coins.append(
@@ -150,7 +158,7 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
                 }
             )
         coins.sort(key=lambda c: -(c["amount"] or {"usd": -1})["usd"])
-        total = pool.donate_gg_raised_usd
+        total = pool.donate_gg_raised_usd * DONATE_GG_NET_SHARE
         # The total and the coins are read at different times, so a coin can
         # briefly add up to more than the total.
         other = max(Decimal(0), total - named_usd)

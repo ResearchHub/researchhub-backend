@@ -96,12 +96,13 @@ class DonateGgSyncTests(AWSMockTestCase):
         ):
             self.assertEqual(
                 data["donate_gg"],
+                # Donate.gg's $1.260991, less our 9% fee.
                 {
                     "live": True,
-                    "usd": 1.260991,
-                    "rsc": 2.521982,
+                    "usd": 1.14750181,
+                    "rsc": 2.29500362,
                     "coins": [],
-                    "other": {"usd": 1.260991, "rsc": 2.521982},
+                    "other": {"usd": 1.14750181, "rsc": 2.29500362},
                 },
             )
             self.assertEqual(data["amount_raised"]["usd"], 5)
@@ -211,7 +212,7 @@ class DonateGgSyncTests(AWSMockTestCase):
 
         # Assert: two opens queued two refreshes, but Donate.gg was read once, and
         # the third open found a fresh total and queued nothing.
-        self.assertEqual(opened, [1, 1, 2])
+        self.assertEqual(opened, [0.91, 0.91, 1.82])  # After our 9% fee.
         self.assertEqual(task.delay.call_count, 2)
         self.http.get.assert_called_once()
 
@@ -321,10 +322,11 @@ class DonateGgSyncTests(AWSMockTestCase):
         # Act
         self.poll("live", "40000000")
 
-        # Assert: biggest first; what no named coin explains is the rest.
+        # Assert: biggest first, after our 9% fee; what no named coin explains
+        # is the rest.
         self.assertEqual(
             self.breakdown(),
-            ([("A", 15.0, False), ("B", 10.0, False), ("C", 10.0, False)], 5.0),
+            ([("A", 13.65, False), ("B", 9.1, False), ("C", 9.1, False)], 4.55),
         )
 
         # Act: a coin that later gives to a second RFP has no per-RFP amount.
@@ -334,7 +336,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         # Assert: it is still named, and its money moves to the rest.
         self.assertEqual(
             self.breakdown(),
-            ([("A", 15.0, False), ("C", 10.0, False), ("B", None, False)], 15.0),
+            ([("A", 13.65, False), ("C", 9.1, False), ("B", None, False)], 13.65),
         )
 
     def test_moderators_hide_a_coin_and_its_money_stays_unnamed(self):
@@ -361,9 +363,9 @@ class DonateGgSyncTests(AWSMockTestCase):
         # show it again.
         self.assertEqual(forbidden.status_code, 403)
         self.assertEqual(hidden.status_code, 200)
-        self.assertEqual(public_view, ([("A", 15.0, False)], 5.0))
+        self.assertEqual(public_view, ([("A", 13.65, False)], 4.55))
         self.assertEqual(
-            moderator_view, ([("A", 15.0, False), ("RUDE", 5.0, True)], 5.0)
+            moderator_view, ([("A", 13.65, False), ("RUDE", 4.55, True)], 4.55)
         )
 
         # Act: shown again.
@@ -373,7 +375,7 @@ class DonateGgSyncTests(AWSMockTestCase):
 
         # Assert
         self.assertEqual(
-            self.breakdown(), ([("A", 15.0, False), ("RUDE", 5.0, False)], 0.0)
+            self.breakdown(), ([("A", 13.65, False), ("RUDE", 4.55, False)], 0.0)
         )
 
     def test_coins_donate_gg_stops_listing_or_cannot_read_are_kept_apart(self):
@@ -393,5 +395,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.poll("live", "20000000")
 
         # Assert
-        self.assertEqual(after_bad_read, ([("A", 15.0, False), ("B", 5.0, False)], 0.0))
-        self.assertEqual(self.breakdown(), ([("A", 15.0, False)], 5.0))
+        self.assertEqual(
+            after_bad_read, ([("A", 13.65, False), ("B", 4.55, False)], 0.0)
+        )
+        self.assertEqual(self.breakdown(), ([("A", 13.65, False)], 4.55))
