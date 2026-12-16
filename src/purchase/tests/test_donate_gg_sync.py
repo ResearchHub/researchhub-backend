@@ -55,17 +55,32 @@ class DonateGgSyncTests(AWSMockTestCase):
         )
         self.pool = self.post.unified_document.grants.get().funding_pool
         self.http = Mock()
-        # An RFP with money also has its coins read; other reads get the
-        # research answer each test sets on `return_value`.
-        self.coins = []
-        coin_page = Mock(status_code=200)
-        coin_page.json.side_effect = lambda: {"items": self.coins, "nextCursor": None}
+        # An RFP with money also has its coins read, in pages of 3 here; other
+        # reads get the research answer each test sets on `return_value`.
+        # Without `self.coins`, one unnamed coin carries the RFP's whole total.
+        self.coins = None
+        self.coins_route = True
         self.http.get.side_effect = lambda url, **kwargs: (
-            coin_page if url.endswith("/coins") else DEFAULT
+            self.coin_page(**kwargs) if url.endswith("/coins") else DEFAULT
         )
         self.sleep = Mock()
         self.sync = DonateGgService(http=self.http, sleep=self.sleep)
         self.client = APIClient()
+
+    def coin_page(self, params, **kwargs):
+        if not self.coins_route:
+            return Mock(status_code=404)
+        coins = self.coins
+        if coins is None:
+            research = self.http.get.return_value.json()
+            coins = [self.coin("all", None, research["stats"]["settledUsdE6"])]
+        start = int(params.get("cursor", 0))
+        more = start + 3 < len(coins)
+        page = {
+            "items": coins[start : start + 3],
+            "nextCursor": f"{start + 3}" if more else None,
+        }
+        return Mock(status_code=200, json=Mock(return_value=page))
 
     def poll(self, status, micros, *, http_status=200):
         FundingPool.objects.filter(pk=self.pool.pk).update(donate_gg_checked_at=None)
@@ -304,14 +319,21 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(self.sync.sync_batch(), 0)
         self.http.get.assert_not_called()
 
-    def coin(self, address, symbol, micros):
-        """A coin as Donate.gg lists it for this RFP, with this RFP's share."""
+    def coin(self, address, symbol, micros, *, hidden=False, flagged=False):
+        """A coin as Donate.gg lists it for this RFP, with this RFP's net share."""
         return {
             "chainId": 101,
             "address": address,
             "name": f"{symbol} coin" if symbol else None,
             "symbol": symbol,
+            "hidden": hidden,
             "stats": stats(micros),
+            "moderation": {
+                "nameFlagged": flagged,
+                "imageFlagged": False,
+                "hiddenReasons": ["INAPPROPRIATE_NAME"] if hidden else [],
+                "source": "AI" if hidden or flagged else None,
+            },
         }
 
     def donate_gg(self):
@@ -328,30 +350,33 @@ class DonateGgSyncTests(AWSMockTestCase):
         ]
         return coins, data["other"]["usd"]
 
-    def test_rfp_breaks_its_total_down_by_coin(self):
-        # Arrange: Donate.gg reports $40 for this RFP. Three coins gave $15,
-        # $10 and $10, and one gave $5 under a name Donate.gg withholds.
+    def test_rfp_total_is_the_net_sum_of_its_coins(self):
+        # Arrange: Donate.gg reports $50 gross for this RFP. After its fees,
+        # three coins gave $15, $10 and $10, one $3 under a flagged name and one
+        # $2 that Donate.gg hides.
         self.coins = [
             self.coin("b", "B", "10000000"),
             self.coin("a", "A", "15000000"),
             self.coin("c", "C", "10000000"),
-            self.coin("withheld", None, "5000000"),
+            self.coin("flagged", "RUDE", "3000000", flagged=True),
+            self.coin("hidden", "WORSE", "2000000", hidden=True),
         ]
 
         # Act
-        self.poll("live", "40000000")
+        self.poll("live", "50000000")
 
-        # Assert: biggest first, after our 9% fee; what no named coin explains
-        # is the rest. Coins Donate.gg hides are not asked for.
+        # Assert: the total is the coins' $40, less our 9% fee. Named coins come
+        # biggest first; the flagged and hidden ones are the rest, unnamed.
         self.assertEqual(
             self.breakdown(),
             ([("A", 13.65, False), ("B", 9.1, False), ("C", 9.1, False)], 4.55),
         )
+        self.assertEqual(self.donate_gg()["usd"], 36.4)
+        coins_url = f"https://api.donate.fun/api/v2/research/{self.post.pk}/coins"
+        query = {"moderation": "all", "statsMode": "net", "limit": 100}
+        self.http.get.assert_any_call(coins_url, params=query, headers={}, timeout=5)
         self.http.get.assert_any_call(
-            f"https://api.donate.fun/api/v2/research/{self.post.pk}/coins",
-            params={"moderation": "visible", "statsMode": "gross", "limit": 100},
-            headers={},
-            timeout=5,
+            coins_url, params={**query, "cursor": "3"}, headers={}, timeout=5
         )
 
         # Act: Donate.gg settles the RFP down to $0, as after a refund.
@@ -361,6 +386,17 @@ class DonateGgSyncTests(AWSMockTestCase):
         # Assert: its coins are dropped without asking for them.
         self.assertEqual(self.breakdown(), ([], 0.0))
         self.assertEqual(self.http.get.call_count, 1)
+
+    def test_without_a_coins_route_the_gross_total_shows(self):
+        # Arrange: Donate.gg production does not serve coins yet.
+        self.coins_route = False
+
+        # Act
+        self.poll("live", "20000000")
+
+        # Assert: Donate.gg's $20 gross, less our 9% fee, with no coins.
+        self.assertEqual(self.donate_gg()["usd"], 18.2)
+        self.assertEqual(self.breakdown(), ([], 18.2))
 
     def test_moderators_hide_a_coin_and_its_money_stays_unnamed(self):
         # Arrange
@@ -401,7 +437,7 @@ class DonateGgSyncTests(AWSMockTestCase):
             self.breakdown(), ([("A", 13.65, False), ("RUDE", 4.55, False)], 0.0)
         )
 
-    def test_coins_donate_gg_stops_listing_or_cannot_read_are_kept_apart(self):
+    def test_coins_donate_gg_hides_drops_or_cannot_read(self):
         # Arrange
         self.coins = [
             self.coin("a", "A", "15000000"),
@@ -410,15 +446,22 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.poll("live", "20000000")
 
         # Act: a malformed read changes nothing.
-        self.coins = [{"chainId": 101}]
+        good_coins, self.coins = self.coins, [{"chainId": 101}]
         self.poll("live", "20000000")
         after_bad_read = self.breakdown()
-        # Act: Donate.gg stops listing B, as it does when it hides a coin.
+        # Act: Donate.gg hides B.
+        self.coins = good_coins
+        self.coins[1] = self.coin("b", "B", "5000000", hidden=True)
+        self.poll("live", "20000000")
+        after_hiding = self.breakdown()
+        # Act: B stops backing the RFP.
         self.coins = [self.coin("a", "A", "15000000")]
         self.poll("live", "20000000")
 
-        # Assert
+        # Assert: a hidden coin's money stays, unnamed; a coin that is gone
+        # takes its money with it.
         self.assertEqual(
             after_bad_read, ([("A", 13.65, False), ("B", 4.55, False)], 0.0)
         )
-        self.assertEqual(self.breakdown(), ([("A", 13.65, False)], 4.55))
+        self.assertEqual(after_hiding, ([("A", 13.65, False)], 4.55))
+        self.assertEqual(self.breakdown(), ([("A", 13.65, False)], 0.0))

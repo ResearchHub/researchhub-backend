@@ -157,8 +157,7 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
             )
         coins.sort(key=lambda c: -c["amount"]["usd"])
         total = pool.donate_gg_raised_usd * DONATE_GG_NET_SHARE
-        # The total and the coins are read at different times, so a coin can
-        # briefly add up to more than the total.
+        # The total is its coins' sum; this only guards against a mismatch.
         other = max(Decimal(0), total - named_usd)
         return {
             "live": pool.donate_gg_live,

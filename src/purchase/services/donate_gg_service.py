@@ -17,6 +17,9 @@ from researchhub_document.related_models.constants.document_type import GRANT
 
 logger = logging.getLogger(__name__)
 
+# What a coin read answers when Donate.gg has no coins route.
+NO_COINS_ROUTE = object()
+
 
 class DonateGgService:
     # Donate.gg totals change throughout the day. Opening an RFP's page, the only
@@ -38,13 +41,12 @@ class DonateGgService:
     # However often a page is opened, or a pass is run by hand, each RFP is read
     # at most once in this window.
     RECHECK_AFTER = timedelta(minutes=1)
-    # An RFP with money on Donate.gg also has its coins read, as one more
-    # request in the same budget. One page holds the 100 biggest; the rest of
-    # the money shows unnamed.
-    COINS_PER_RFP = 100
-    # Coin amounts come in Donate.gg's gross mode, before its fee, to match the
-    # RFP total: the RFP read has no net mode yet. Both switch to "net" together.
-    STATS_MODE = "gross"
+    # An RFP with money on Donate.gg also has its coins read, a page of 100 per
+    # request in the same budget. All of an RFP's money comes through coins, so
+    # their net amounts, after Donate.gg's fees, add up to its total. An RFP
+    # with more pages than this keeps its stored total.
+    COINS_PER_PAGE = 100
+    COIN_PAGES = 10
 
     def __init__(self, http=requests, sleep=time.sleep):
         self.http = http
@@ -128,7 +130,7 @@ class DonateGgService:
     def _sync_rfp(self, post_id, pool_id, last_checked, take_request):
         """Read one RFP and store its total and coins. Returns 1 if the total changed.
 
-        `take_request` is called before the coins read and returns whether it
+        `take_request` is called before each coin page and returns whether it
         may go ahead. Raises HTTPError only when Donate.gg rate-limits us.
         """
         now = timezone.now()
@@ -141,36 +143,51 @@ class DonateGgService:
         snapshot = self._fetch(post_id)
         if not snapshot:
             return 0
-        changed = self.apply_snapshot(pool_id, now, *snapshot)
-        _, usd = snapshot
-        if not usd:
-            DonateGgCoin.objects.filter(funding_pool_id=pool_id).delete()
-        elif take_request():
-            coins = self._fetch_coins(post_id)
-            if coins is not None:
-                self.apply_coins(pool_id, coins)
-        return changed
+        live, gross_usd = snapshot
+        coins = self._fetch_coins(post_id, take_request) if gross_usd else []
+        if coins is NO_COINS_ROUTE:
+            # Donate.gg production has no coins route yet: show its gross total.
+            return self.apply_snapshot(pool_id, now, live, gross_usd)
+        if coins is None:
+            return self.apply_snapshot(pool_id, now, live)
+        self.apply_coins(pool_id, coins)
+        net_usd = sum((coin["usd"] for coin in coins), Decimal(0))
+        return self.apply_snapshot(pool_id, now, live, net_usd)
 
-    def _fetch_coins(self, post_id):
-        """The coins that gave to one RFP, biggest first, or None without an answer.
+    def _fetch_coins(self, post_id, take_request):
+        """Every coin that gave to one RFP, with its net share.
 
-        Coins Donate.gg hides are left out, so their money shows unnamed.
+        None without a full answer, or NO_COINS_ROUTE when Donate.gg has none.
         """
+        coins, cursor = [], None
+        for _ in range(self.COIN_PAGES):
+            if not take_request():
+                return None
+            page = self._fetch_coin_page(post_id, cursor)
+            if page is None or page is NO_COINS_ROUTE:
+                return page
+            items, cursor = page
+            coins += items
+            if cursor is None:
+                return coins
+        logger.warning("Donate.gg RFP %s has too many coins to read", post_id)
+        return None
+
+    def _fetch_coin_page(self, post_id, cursor):
         key = settings.DONATE_GG_API_KEY
+        params = {"moderation": "all", "statsMode": "net", "limit": self.COINS_PER_PAGE}
+        if cursor:
+            params["cursor"] = cursor
         try:
             response = self.http.get(
                 f"{settings.DONATE_GG_API_URL}/research/{post_id}/coins",
-                params={
-                    "moderation": "visible",
-                    "statsMode": self.STATS_MODE,
-                    "limit": self.COINS_PER_RFP,
-                },
+                params=params,
                 headers={"donate-api-key": key} if key else {},
                 timeout=5,
             )
             if response.status_code == 404:
                 logger.info("Donate.gg has no coins route for RFP %s", post_id)
-                return None
+                return NO_COINS_ROUTE
             response.raise_for_status()
             return self.parse_coins(response.json())
         except requests.HTTPError as error:
@@ -183,6 +200,11 @@ class DonateGgService:
 
     @staticmethod
     def parse_coins(data):
+        """(coins, next cursor) from a page of an RFP's coins.
+
+        A coin Donate.gg hides, or whose name or ticker it flags, is kept
+        without a name, so its money shows unnamed.
+        """
         coins = []
         for item in data["items"]:
             micros = item["stats"]["settledUsdE6"]
@@ -190,16 +212,22 @@ class DonateGgService:
                 r"\d{1,19}", micros, re.ASCII
             ):
                 raise ValueError("Invalid Donate.gg coin amount")
+            named = (
+                item["hidden"] is False and item["moderation"]["nameFlagged"] is False
+            )
             coins.append(
                 {
                     "chain_id": int(item["chainId"]),
                     "address": str(item["address"]),
-                    "name": _text(item.get("name"), 255),
-                    "symbol": _text(item.get("symbol"), 64),
+                    "name": _text(item.get("name"), 255) if named else None,
+                    "symbol": _text(item.get("symbol"), 64) if named else None,
                     "usd": Decimal(micros).scaleb(-6),
                 }
             )
-        return coins
+        cursor = data["nextCursor"]
+        if cursor is not None and not isinstance(cursor, str):
+            raise ValueError("Invalid Donate.gg cursor")
+        return coins, cursor or None
 
     @staticmethod
     @transaction.atomic
@@ -275,7 +303,8 @@ class DonateGgService:
         return None
 
     # Totals are what Donate.gg has settled: paid out to the RFP's nonprofit.
-    # Pending gifts can still change before they land, so they wait.
+    # Pending gifts can still change before they land, so they wait. This read
+    # is gross; the coins give the net total.
     @staticmethod
     def parse_response(post_id, data):
         if (
@@ -295,11 +324,16 @@ class DonateGgService:
         return data["status"] == "live", Decimal(micros).scaleb(-6)
 
     @staticmethod
-    def apply_snapshot(pool_id, checked_at, live, usd):
-        return (
-            FundingPool.objects.filter(pk=pool_id, donate_gg_checked_at=checked_at)
-            .exclude(donate_gg_live=live, donate_gg_raised_usd=usd)
-            .update(donate_gg_live=live, donate_gg_raised_usd=usd)
+    def apply_snapshot(pool_id, checked_at, live, usd=None):
+        """Store a read, unless a newer one has claimed the RFP.
+
+        Without `usd` the stored total is kept.
+        """
+        pools = FundingPool.objects.filter(pk=pool_id, donate_gg_checked_at=checked_at)
+        if usd is None:
+            return pools.exclude(donate_gg_live=live).update(donate_gg_live=live)
+        return pools.exclude(donate_gg_live=live, donate_gg_raised_usd=usd).update(
+            donate_gg_live=live, donate_gg_raised_usd=usd
         )
 
 
