@@ -64,7 +64,6 @@ from research_ai.models import (
     AgentConversation,
     AgentConversationMessage,
     AgentExecution,
-    AssistantProfile,
 )
 from research_ai.models.agent import AgentExecutionMessage
 from research_ai.prompts.assistant_chat_prompts import (
@@ -172,6 +171,7 @@ from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
 )
+from user.models import ResearcherProfile
 from utils.openalex import OpenAlex
 
 logger = logging.getLogger(__name__)
@@ -732,12 +732,8 @@ class NotebookChatService:
 
                 # Pin the choice for the prompt and both tools at submission.
                 if locked_conversation.workflow in (WORKFLOW, ASSISTANT_WORKFLOW):
-                    selected = (
-                        AssistantProfile.objects.filter(
-                            user_id=locked_conversation.user_id
-                        )
-                        .values_list("openalex_author_id", flat=True)
-                        .first()
+                    selected = ResearcherProfile.selected_author_id(
+                        locked_conversation.user_id
                     )
                     if selected:
                         configuration["openalex_author_id"] = selected

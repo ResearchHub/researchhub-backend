@@ -1,25 +1,17 @@
-"""Private OpenAlex selection and cached research context for assistant turns."""
+"""Search OpenAlex and manage an authenticated account’s researcher identity."""
 
 import re
-from datetime import timedelta
-from functools import partial
 
 from allauth.socialaccount.models import SocialAccount
 from allauth.socialaccount.providers.orcid.provider import OrcidProvider
 from django.core.cache import cache
-from django.db import transaction
-from django.utils import timezone
 
 from orcid.identifiers import normalize_orcid
-from research_ai.models import AssistantProfile
-from research_ai.services.researcher_profile.agent import run_profile_agent
-from research_ai.services.researcher_profile.openalex_tools import author_view
-from utils.openalex import OpenAlex, normalize_openalex_id
+from user.models import ResearcherProfile
+from utils.openalex import OpenAlex, author_view, normalize_openalex_id
 
 AUTHOR_ID = re.compile(r"\AA[0-9]{1,31}\Z")
 MAX_AUTHOR_PAGE = 1000  # OpenAlex basic paging, ten authors per page.
-REFRESH_INTERVAL = timedelta(days=30)
-RETRY_INTERVAL = timedelta(hours=6)
 
 
 def _candidate(record):
@@ -37,7 +29,7 @@ class AuthorNotFoundError(Exception):
     pass
 
 
-class AssistantProfileService:
+class ResearcherProfileService:
     def __init__(self, client=None):
         self.client = client or OpenAlex()
 
@@ -63,7 +55,7 @@ class AssistantProfileService:
 
     def recent_publications(self, identifier):
         # Cache only public titles, never the account-to-author link.
-        key = f"assistant:recent-publications:{identifier}"
+        key = f"user:recent-publications:{identifier}"
         titles = cache.get(key)
         if titles is None:
             works, _ = self.client.get_works(
@@ -122,57 +114,23 @@ class AssistantProfileService:
             "has_more": bool(candidates) and more and page < MAX_AUTHOR_PAGE,
         }
 
-    def _author(self, identifier):
+    def fetch_author(self, identifier):
         candidate = _candidate(self.client.get_author(identifier))
         if not candidate or candidate["openalex_author_id"] != identifier:
             raise AuthorNotFoundError
         return candidate
 
     def select(self, user, identifier):
-        from research_ai.tasks import refresh_assistant_profile
-
         if identifier is None:
-            AssistantProfile.objects.filter(user=user).delete()
+            ResearcherProfile.objects.filter(user=user).delete()
             return None
-        current = AssistantProfile.objects.filter(
+        current = ResearcherProfile.objects.filter(
             user=user, openalex_author_id=identifier
         ).first()
         if current:
             return current.author
-        author = self._author(identifier)
-        selection, _ = AssistantProfile.objects.update_or_create(
-            user=user,
-            defaults={
-                "openalex_author_id": identifier,
-                "author": author,
-                "profile": {},
-                "refresh_at": timezone.now(),
-            },
-        )
-        # A broker outage must not undo a saved choice. Beat also picks up due rows.
-        transaction.on_commit(
-            partial(refresh_assistant_profile.delay, selection.pk), robust=True
+        author = self.fetch_author(identifier)
+        ResearcherProfile.objects.update_or_create(
+            user=user, defaults={"openalex_author_id": identifier, "author": author}
         )
         return author
-
-    def refresh(self, pk):
-        # Claim once, without holding a DB transaction over external calls.
-        # A failed or lost task leaves the last good profile available for retry.
-        now = timezone.now()
-        claim = now + RETRY_INTERVAL
-        rows = AssistantProfile.objects.filter(pk=pk)
-        if not rows.filter(refresh_at__lte=now).update(refresh_at=claim):
-            return
-        claimed = rows.filter(refresh_at=claim)
-        selection = claimed.first()
-        if not selection:
-            return
-        author = self._author(selection.openalex_author_id)
-        profile = run_profile_agent(selected_author=author, oa_client=self.client)
-        if profile["resolution"]["openalex_author_id"] != selection.openalex_author_id:
-            return
-        if selection.profile.get("works") and not profile["works"]:
-            return
-        claimed.filter(openalex_author_id=selection.openalex_author_id).update(
-            author=author, profile=profile, refresh_at=now + REFRESH_INTERVAL
-        )

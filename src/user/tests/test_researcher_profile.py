@@ -1,27 +1,20 @@
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from allauth.socialaccount.models import SocialAccount
 from allauth.socialaccount.providers.orcid.provider import OrcidProvider
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.utils import timezone
 from requests import HTTPError, Response, Timeout
 from rest_framework.test import APITestCase
 
-from research_ai.models import AssistantProfile, Expert
-from research_ai.services.assistant_profile_service import AssistantProfileService
-from research_ai.services.notebook_chat.researcher_profile_tools import (
-    ResearcherProfileToolset,
-)
-from research_ai.services.recruiting_chat.institution_search import (
+from institution.search_service import (
     InstitutionSearchService,
 )
-from research_ai.services.user_profile_tools import UserProfileToolset
-from research_ai.tasks import refresh_assistant_profile, refresh_due_assistant_profiles
+from user.models import ResearcherProfile
 from utils.openalex import OpenAlex
 
-URL = "/api/research_ai/assistant/profile/"
-BASE = "/api/research_ai/assistant/openalex/"
+URL = "/api/user/researcher-profile/"
+BASE = "/api/user/openalex/"
 SEARCH = BASE + "search/"
 ORCID = BASE + "orcid/"
 INSTITUTIONS = BASE + "institutions/"
@@ -31,14 +24,9 @@ AUTHOR = {
     "display_name": "Lee",
     "topics": [{"display_name": "Ecology"}],
 }
-PROFILE = {
-    "resolution": {"openalex_author_id": "A123"},
-    "works": [{"title": "Paper"}],
-    "capabilities": [{"name": "Imaging"}],
-}
 
 
-class AssistantProfileTests(APITestCase):
+class ResearcherProfileTests(APITestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(
             username="lee@example.org", email="lee@example.org", password="password"
@@ -89,15 +77,12 @@ class AssistantProfileTests(APITestCase):
         # Act
         with (
             patch.object(OpenAlex, "get_author", return_value=AUTHOR) as lookup,
-            patch.object(refresh_assistant_profile, "delay") as queue,
-            self.captureOnCommitCallbacks(execute=True),
         ):
             saved = self.select("A123")
             self.select("A123")
         # Assert
         self.assertEqual(saved.status_code, 200)
         lookup.assert_called_once_with("A123")
-        queue.assert_called_once_with(AssistantProfile.objects.get(user=self.user).pk)
         self.client.force_authenticate(other)
         self.assertIsNone(self.client.get(URL).data["author"])
         self.select(None)
@@ -107,7 +92,7 @@ class AssistantProfileTests(APITestCase):
         )
         self.assertEqual(self.user.author_profile.openalex_ids, [])
         self.assertEqual(self.select(None).data, {"author": None})
-        self.assertFalse(AssistantProfile.objects.exists())
+        self.assertFalse(ResearcherProfile.objects.exists())
 
     def test_direct_id_lookup_is_normalized_and_uses_latest_affiliation(self):
         # Arrange
@@ -171,7 +156,7 @@ class AssistantProfileTests(APITestCase):
         lookup.assert_called_once_with(orcid)
         self.assertIsNone(before.data["author"])
         self.assertEqual(after.data["author"]["openalex_author_id"], "A123")
-        self.assertFalse(AssistantProfile.objects.exists())
+        self.assertFalse(ResearcherProfile.objects.exists())
 
     def test_inconsistent_orcid_is_not_suggested(self):
         # Arrange
@@ -190,7 +175,7 @@ class AssistantProfileTests(APITestCase):
 
     def test_publications_are_recent_bounded_and_cached_by_author(self):
         # Arrange
-        key = "assistant:recent-publications:A123"
+        key = "user:recent-publications:A123"
         cache.delete(key)
         self.addCleanup(cache.delete, key)
         works = [{"display_name": f"Paper {n}"} for n in range(4)]
@@ -223,7 +208,7 @@ class AssistantProfileTests(APITestCase):
 
     def test_invalid_change_preserves_choice(self):
         # Arrange
-        AssistantProfile.objects.create(
+        ResearcherProfile.objects.create(
             user=self.user, openalex_author_id="A123", author=AUTHOR
         )
         # Act & Assert
@@ -234,106 +219,3 @@ class AssistantProfileTests(APITestCase):
             lookup.side_effect = Timeout
             self.assertEqual(self.select("A456").status_code, 503)
         self.assertEqual(self.client.get(URL).data["author"], AUTHOR)
-
-    def test_refresh_is_claimed_once_and_exposed_instead_of_expert(self):
-        # Arrange
-        Expert.objects.create(
-            email=self.user.email,
-            registered_user=self.user,
-            profile={"works": [{"title": "Wrong"}]},
-        )
-        row = AssistantProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}
-        )
-        tool = ResearcherProfileToolset(
-            user=self.user, selected_author_id="A123"
-        ).build_tools()[0]
-        public = UserProfileToolset(
-            user=self.user, selected_author_id="A123"
-        ).build_tools()[0]
-        self.assertEqual(tool.handler({})["profile"]["works"], [])
-        self.assertEqual(public.handler({})["identifiers"]["openalex"], [AUTHOR["id"]])
-        # Act
-        with (
-            patch.object(OpenAlex, "get_author", return_value=AUTHOR),
-            patch(
-                "research_ai.services.assistant_profile_service.run_profile_agent",
-                return_value=PROFILE,
-            ) as build,
-        ):
-            refresh_assistant_profile(row.pk)
-            refresh_assistant_profile(row.pk)
-        # Assert
-        build.assert_called_once()
-        row.refresh_from_db()
-        self.assertGreater(row.refresh_at, timezone.now())
-        result = tool.handler({})["profile"]
-        self.assertEqual(result["works"], PROFILE["works"])
-        self.assertEqual(result["capabilities"], PROFILE["capabilities"])
-        self.assertEqual(result["resolution"]["top_topics"], ["Ecology"])
-
-    def test_old_build_cannot_overwrite_replacement(self):
-        # Arrange
-        row = AssistantProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}
-        )
-        client = Mock()
-        client.get_author.side_effect = [AUTHOR, {**AUTHOR, "id": "A456"}]
-        service = AssistantProfileService(client)
-
-        def replace(*args, **kwargs):
-            service.select(self.user, "A456")
-            return PROFILE
-
-        # Act
-        with patch(
-            "research_ai.services.assistant_profile_service.run_profile_agent",
-            side_effect=replace,
-        ):
-            service.refresh(row.pk)
-        # Assert
-        row.refresh_from_db()
-        self.assertEqual(row.openalex_author_id, "A456")
-        self.assertEqual(row.profile, {})
-
-    def test_disconnect_while_refreshing_does_not_restore_selection(self):
-        # Arrange
-        row = AssistantProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}
-        )
-
-        def disconnect(**kwargs):
-            self.select(None)
-            return PROFILE
-
-        # Act
-        with (
-            patch.object(OpenAlex, "get_author", return_value=AUTHOR),
-            patch(
-                "research_ai.services.assistant_profile_service.run_profile_agent",
-                side_effect=disconnect,
-            ),
-        ):
-            refresh_assistant_profile(row.pk)
-        # Assert
-        self.assertFalse(AssistantProfile.objects.filter(user=self.user).exists())
-
-    def test_sweep_and_failure_preserve_previous_profile(self):
-        # Arrange
-        row = AssistantProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}, profile=PROFILE
-        )
-        # Act
-        with patch.object(refresh_assistant_profile, "delay") as queue:
-            refresh_due_assistant_profiles()
-            with (
-                patch.object(OpenAlex, "get_author", side_effect=Timeout),
-                self.assertRaises(Timeout),
-            ):
-                refresh_assistant_profile(row.pk)
-            refresh_due_assistant_profiles()
-        # Assert
-        queue.assert_called_once_with(row.pk)
-        row.refresh_from_db()
-        self.assertEqual(row.profile, PROFILE)
-        self.assertGreater(row.refresh_at, timezone.now())

@@ -71,6 +71,38 @@ def author_institution_names(entity: dict) -> list[str]:
     return names
 
 
+def _institution_names(record: dict) -> list[str]:
+    """Distinct institution display names for an author, most recent first."""
+    names: list[str] = []
+    for institution in author_institution_names(record):
+        name = institution.strip()
+        if name and name not in names:
+            names.append(name)
+        if len(names) >= 5:
+            break
+    return names
+
+
+def author_view(record: dict) -> dict:
+    """Compact projection of an OpenAlex author entity."""
+    topics = [
+        (topic.get("display_name") or "").strip()
+        for topic in (record.get("topics") or [])
+    ]
+    return {
+        "openalex_author_id": record.get("id"),
+        "display_name": record.get("display_name"),
+        "display_name_alternatives": (record.get("display_name_alternatives") or [])[
+            :5
+        ],
+        "orcid": record.get("orcid"),
+        "institutions": _institution_names(record),
+        "top_topics": [t for t in topics if t][:8],
+        "works_count": record.get("works_count"),
+        "cited_by_count": record.get("cited_by_count"),
+    }
+
+
 def work_author_names(entity: dict) -> list[str]:
     """Author display names on an OpenAlex work entity, in authorship order.
 

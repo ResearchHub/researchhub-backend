@@ -13,13 +13,6 @@ from research_ai.views.assistant_chat_views import (
     AssistantChatListCreateView,
     AssistantChatMessageView,
 )
-from research_ai.views.assistant_profile_views import (
-    AssistantAuthorSearchView,
-    AssistantInstitutionView,
-    AssistantOrcidView,
-    AssistantProfileView,
-    AssistantPublicationsView,
-)
 from research_ai.views.cover_image_views import (
     CoverImageGenerationCreateView,
     CoverImageGenerationDetailView,
@@ -196,14 +189,6 @@ urlpatterns = [
     path(
         "notebook/notes/<int:note_id>/chats/<int:conversation_id>/cancel/",
         NotebookChatCancelView.as_view(),
-    ),
-    path("assistant/profile/", AssistantProfileView.as_view()),
-    path("assistant/openalex/search/", AssistantAuthorSearchView.as_view()),
-    path("assistant/openalex/institutions/", AssistantInstitutionView.as_view()),
-    path("assistant/openalex/orcid/", AssistantOrcidView.as_view()),
-    path(
-        "assistant/openalex/<str:author_id>/publications/",
-        AssistantPublicationsView.as_view(),
     ),
     path("assistant/chats/", AssistantChatListCreateView.as_view()),
     path(

@@ -6,7 +6,7 @@ from django.test import TestCase, override_settings
 
 from note.models import GrantSettings, Note
 from note.tests.helpers import create_note
-from research_ai.models import AgentExecution, AssistantProfile
+from research_ai.models import AgentExecution
 from research_ai.services.agent.types import TurnUsage
 from research_ai.services.assistant_chat import WORKFLOW, AssistantChatService
 from research_ai.services.notebook_chat import NotebookChatService
@@ -22,6 +22,7 @@ from researchhub_document.related_models.constants.document_type import (
     NOTE,
     PREREGISTRATION,
 )
+from user.models import ResearcherProfile
 
 MODEL_SETTINGS = {
     "ANTHROPIC_AWS_WORKSPACE_ID": "ws-test",
@@ -85,7 +86,7 @@ class AssistantChatServiceTests(TestCase):
 
     def test_selected_profile_applies_to_each_new_turn(self):
         # Arrange
-        selection = AssistantProfile.objects.create(
+        selection = ResearcherProfile.objects.create(
             user=self.user,
             openalex_author_id="A123",
             author={"display_name": "Test Person"},

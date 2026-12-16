@@ -229,8 +229,8 @@ app.conf.beat_schedule = {
         },
     },
     # Research AI
-    "research-ai-refresh-assistant-profiles": {
-        "task": "research_ai.tasks.refresh_due_assistant_profiles",
+    "research-ai-refresh-researcher-profiles": {
+        "task": "research_ai.tasks.refresh_due_researcher_profiles",
         "schedule": crontab(minute=35),
         "options": {"queue": QUEUE_AGENTS, "expires": 55 * 60},
     },

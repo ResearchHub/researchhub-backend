@@ -1,4 +1,5 @@
 import logging
+from functools import partial
 
 from allauth.account.signals import email_confirmed, user_signed_up
 from django.contrib.auth import get_user_model
@@ -6,15 +7,21 @@ from django.db import transaction
 from django.db.models import F
 from django.db.models.signals import post_save
 from django.dispatch import receiver
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django_ses.signals import bounce_received, complaint_received, open_received
 
 from purchase.events import one_off_pass_paid, subscription_invoice_paid
 from purchase.related_models.payment_model import PaymentPurpose
-from research_ai.models import GeneratedEmail
+from research_ai.models import GeneratedEmail, ResearcherProfileEnrichment
 from research_ai.services.recruiting_chat.pass_service import RecruitingPassService
-from research_ai.tasks import link_experts_after_signup, screen_comment_task
+from research_ai.tasks import (
+    link_experts_after_signup,
+    refresh_researcher_profile,
+    screen_comment_task,
+)
 from researchhub_comment.events import CommentSubmittedEvent, comment_submitted
+from user.models import ResearcherProfile
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
@@ -186,3 +193,20 @@ def _get_generated_email(ses_message_id: str) -> GeneratedEmail | None:
     except GeneratedEmail.MultipleObjectsReturned:
         logger.error("Multiple GeneratedEmail for SES message ID=%s", ses_message_id)
         return None
+
+
+@receiver(
+    post_save, sender=ResearcherProfile, dispatch_uid="refresh_researcher_profile"
+)
+def on_researcher_profile_saved(sender, instance, raw, update_fields, **kwargs):
+    """Invalidate the previous author's context in the selection transaction."""
+    if raw or (update_fields is not None and "openalex_author_id" not in update_fields):
+        return
+    ResearcherProfileEnrichment.objects.update_or_create(
+        researcher_profile=instance,
+        defaults={"profile": {}, "refresh_at": timezone.now()},
+    )
+    # Beat also picks up due rows if the broker is unavailable at commit time.
+    transaction.on_commit(
+        partial(refresh_researcher_profile.delay, instance.pk), robust=True
+    )

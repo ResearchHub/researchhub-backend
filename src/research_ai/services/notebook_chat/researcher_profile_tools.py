@@ -7,10 +7,9 @@ mirroring ``UserProfileToolset``'s identity boundary.
 
 import logging
 
-from research_ai.models import AssistantProfile
 from research_ai.services.agent import Tool, Toolset
 from research_ai.services.researcher_profile.user_expert import expert_for_user
-from user.models import User
+from user.models import ResearcherProfile, User
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +48,13 @@ class ResearcherProfileToolset:
         return Toolset(self.build_tools())
 
     def _selected_profile(self):
-        selection = AssistantProfile.objects.filter(
-            user=self._user, openalex_author_id=self._selected_author_id
-        ).first()
-        profile = selection.profile if selection else {}
+        selection = (
+            ResearcherProfile.objects.select_related("ai_enrichment")
+            .filter(user=self._user, openalex_author_id=self._selected_author_id)
+            .first()
+        )
+        enrichment = getattr(selection, "ai_enrichment", None)
+        profile = enrichment.profile if enrichment else {}
         author = selection.author if selection else {}
         return {
             "status": "ready" if profile else "partial",

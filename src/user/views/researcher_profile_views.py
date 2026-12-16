@@ -1,25 +1,25 @@
 from requests import HTTPError, RequestException
 from rest_framework import serializers, status
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from research_ai.models import AssistantProfile
-from research_ai.services.assistant_profile_service import (
-    AUTHOR_ID,
-    MAX_AUTHOR_PAGE,
-    AssistantProfileService,
-    AuthorNotFoundError,
-)
-from research_ai.services.recruiting_chat.institution_search import (
+from institution.search_service import (
     InstitutionSearchError,
     InstitutionSearchService,
 )
-from research_ai.throttles import (
-    AssistantProfileSearchThrottle,
-    AssistantProfileWriteThrottle,
-    AssistantPublicationsThrottle,
+from user.models import ResearcherProfile
+from user.services.researcher_profile_service import (
+    AUTHOR_ID,
+    MAX_AUTHOR_PAGE,
+    AuthorNotFoundError,
+    ResearcherProfileService,
 )
-from research_ai.views.assistant_chat_views import ASSISTANT_CHAT_PERMISSIONS
+from user.throttles import (
+    OpenAlexPublicationsThrottle,
+    ResearcherProfileSearchThrottle,
+    ResearcherProfileWriteThrottle,
+)
 
 
 class SearchSerializer(serializers.Serializer):
@@ -41,9 +41,9 @@ def _unavailable():
     )
 
 
-class AssistantLookupView(APIView):
-    permission_classes = ASSISTANT_CHAT_PERMISSIONS
-    throttle_classes = [AssistantProfileSearchThrottle]
+class OpenAlexLookupView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ResearcherProfileSearchThrottle]
 
     def handle_exception(self, exc):
         if (
@@ -57,27 +57,27 @@ class AssistantLookupView(APIView):
         return super().handle_exception(exc)
 
 
-class AssistantAuthorSearchView(AssistantLookupView):
+class OpenAlexAuthorSearchView(OpenAlexLookupView):
     empty_result = {"results": [], "has_more": False}
 
     def get(self, request):
         serializer = SearchSerializer(data=request.query_params)
         serializer.is_valid(raise_exception=True)
         return Response(
-            AssistantProfileService().search(request.user, **serializer.validated_data)
+            ResearcherProfileService().search(request.user, **serializer.validated_data)
         )
 
 
-class AssistantOrcidView(AssistantLookupView):
+class OpenAlexOrcidView(OpenAlexLookupView):
     empty_result = {"author": None}
 
     def get(self, request):
         return Response(
-            {"author": AssistantProfileService().orcid_suggestion(request.user)}
+            {"author": ResearcherProfileService().orcid_suggestion(request.user)}
         )
 
 
-class AssistantInstitutionView(AssistantLookupView):
+class OpenAlexInstitutionView(OpenAlexLookupView):
     empty_result = {"results": []}
 
     def get(self, request):
@@ -90,8 +90,8 @@ class AssistantInstitutionView(AssistantLookupView):
         return Response({"results": results})
 
 
-class AssistantPublicationsView(AssistantLookupView):
-    throttle_classes = [AssistantPublicationsThrottle]
+class OpenAlexPublicationsView(OpenAlexLookupView):
+    throttle_classes = [OpenAlexPublicationsThrottle]
     empty_result = {"titles": []}
 
     def get(self, request, author_id):
@@ -100,12 +100,12 @@ class AssistantPublicationsView(AssistantLookupView):
                 {"author_id": "Invalid OpenAlex author ID."}
             )
         return Response(
-            {"titles": AssistantProfileService().recent_publications(author_id)}
+            {"titles": ResearcherProfileService().recent_publications(author_id)}
         )
 
 
-class AssistantProfileView(APIView):
-    permission_classes = ASSISTANT_CHAT_PERMISSIONS
+class ResearcherProfileView(APIView):
+    permission_classes = [IsAuthenticated]
 
     def get_throttles(self):
         if (
@@ -113,12 +113,12 @@ class AssistantProfileView(APIView):
             and isinstance(self.request.data, dict)
             and self.request.data.get("openalex_author_id") is not None
         ):
-            return [AssistantProfileWriteThrottle()]
+            return [ResearcherProfileWriteThrottle()]
         return super().get_throttles()
 
     def get(self, request):
         author = (
-            AssistantProfile.objects.filter(user=request.user)
+            ResearcherProfile.objects.filter(user=request.user)
             .values_list("author", flat=True)
             .first()
         )
@@ -128,7 +128,7 @@ class AssistantProfileView(APIView):
         serializer = SelectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            author = AssistantProfileService().select(
+            author = ResearcherProfileService().select(
                 request.user, serializer.validated_data["openalex_author_id"]
             )
         except (AuthorNotFoundError, RequestException) as exc:

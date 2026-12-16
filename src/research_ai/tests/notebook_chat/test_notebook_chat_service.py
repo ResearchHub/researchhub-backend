@@ -12,7 +12,6 @@ from note.tests.helpers import create_note
 from research_ai.models import (
     AgentConversation,
     AgentExecution,
-    AssistantProfile,
     Expert,
     ExpertSearch,
     NoteAgentConversation,
@@ -61,6 +60,7 @@ from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
 )
+from user.models import ResearcherProfile
 
 # edit_note input: block operations in the compact dialect (a bare string
 # block is a paragraph).
@@ -126,7 +126,7 @@ class NotebookChatServiceTests(TestCase):
 
     def test_document_turn_uses_selected_profile(self):
         # Arrange
-        AssistantProfile.objects.create(
+        ResearcherProfile.objects.create(
             user=self.user, openalex_author_id="A123", author={}
         )
         # Act

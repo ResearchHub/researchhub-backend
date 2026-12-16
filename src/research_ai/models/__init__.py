@@ -7,7 +7,6 @@ from .agent import (
     NoteAgentConversation,
 )
 from .agent_file import AgentFile
-from .assistant_profile import AssistantProfile
 from .content_screening import ContentScreening
 from .cover_image_generation import CoverImageGeneration, NoteCoverLogo
 from .email_template import EmailTemplate
@@ -33,6 +32,7 @@ from .recruiting import (
     RecruitingPassInvite,
     RecruitingRefillJob,
 )
+from .researcher_profile_enrichment import ResearcherProfileEnrichment
 from .search_expert import SearchExpert
 from .usage_event import LLMUsageEvent
 
@@ -44,7 +44,6 @@ __all__ = [
     "AgentExecutionMessage",
     "AgentFile",
     "AgentMessageScreening",
-    "AssistantProfile",
     "ContentScreening",
     "CoverImageGeneration",
     "EmailTemplate",
@@ -68,5 +67,6 @@ __all__ = [
     "RecruitingPass",
     "RecruitingPassInvite",
     "RecruitingRefillJob",
+    "ResearcherProfileEnrichment",
     "SearchExpert",
 ]

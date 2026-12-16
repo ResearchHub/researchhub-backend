@@ -30,7 +30,7 @@ from research_ai.services.pdf_text import (
 from utils.openalex import (
     OpenAlex,
     Work,
-    author_institution_names,
+    author_view,
     normalize_openalex_id,
 )
 
@@ -46,9 +46,7 @@ GET_WORK_ABSTRACT = "get_work_abstract"
 SEARCH_WORK_FULLTEXT = "search_work_fulltext"
 
 _MAX_AUTHOR_CANDIDATES = 10  # author search results surfaced to the model
-_MAX_ALTERNATIVES = 5
 _MAX_INSTITUTIONS = 5
-_MAX_TOPICS = 8
 _MAX_WORKS_PER_CALL = 50  # ceiling on a single get_author_works fetch
 _MAX_FULLTEXT_FETCHES = 6  # per-run ceiling on full-text reads
 _MAX_FULLTEXT_SOURCE_CHARS = 120000
@@ -63,38 +61,6 @@ _UNKNOWN_WORK_ERROR = (
     "No OpenAlex work matches this source_url; pass the work's DOI or "
     "OpenAlex work URL."
 )
-
-
-def _institution_names(record: dict) -> list[str]:
-    """Distinct institution display names for an author, most recent first."""
-    names: list[str] = []
-    for institution in author_institution_names(record):
-        name = institution.strip()
-        if name and name not in names:
-            names.append(name)
-        if len(names) >= _MAX_INSTITUTIONS:
-            break
-    return names
-
-
-def author_view(record: dict) -> dict:
-    """Compact, model-friendly projection of an OpenAlex author entity."""
-    topics = [
-        (topic.get("display_name") or "").strip()
-        for topic in (record.get("topics") or [])
-    ]
-    return {
-        "openalex_author_id": record.get("id"),
-        "display_name": record.get("display_name"),
-        "display_name_alternatives": (record.get("display_name_alternatives") or [])[
-            :_MAX_ALTERNATIVES
-        ],
-        "orcid": record.get("orcid"),
-        "institutions": _institution_names(record),
-        "top_topics": [t for t in topics if t][:_MAX_TOPICS],
-        "works_count": record.get("works_count"),
-        "cited_by_count": record.get("cited_by_count"),
-    }
 
 
 def _attribution(work: dict) -> dict:
