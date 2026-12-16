@@ -144,9 +144,18 @@ class DonateGgService:
         coins = self._fetch_coins(post_id, take_request) if gross_usd else []
         if coins is None:
             return self.apply_snapshot(pool_id, now, live)
-        self.apply_coins(pool_id, coins)
         net_usd = sum((coin["usd"] for coin in coins), Decimal(0))
-        return self.apply_snapshot(pool_id, now, live, net_usd)
+        with transaction.atomic():
+            # A read that outlasts RECHECK_AFTER can lose its claim to a newer
+            # one; the lock keeps that from happening between check and write.
+            if (
+                not FundingPool.objects.select_for_update()
+                .filter(pk=pool_id, donate_gg_checked_at=now)
+                .exists()
+            ):
+                return 0
+            self.apply_coins(pool_id, coins)
+            return self.apply_snapshot(pool_id, now, live, net_usd)
 
     def _fetch_coins(self, post_id, take_request):
         """Every coin that gave to one RFP, with its net share.

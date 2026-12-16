@@ -405,6 +405,28 @@ class DonateGgSyncTests(AWSMockTestCase):
         self.assertEqual(before_any_coins["usd"], 0.0)
         self.assertEqual(self.donate_gg()["usd"], 18.2)
 
+    def test_read_that_loses_its_claim_stores_nothing(self):
+        # Arrange: $15 of coins stored, then a slow read sees $20 while a newer
+        # read claims the RFP.
+        self.coins = [self.coin("a", "A", "15000000")]
+        self.poll("live", "15000000")
+        page = self.coin_page
+
+        def slow_page(**kwargs):
+            FundingPool.objects.filter(pk=self.pool.pk).update(
+                donate_gg_checked_at=timezone.now() + timedelta(minutes=2)
+            )
+            return page(**kwargs)
+
+        self.coin_page = slow_page
+        self.coins = [self.coin("a", "A", "20000000")]
+
+        # Act
+        self.poll("live", "20000000")
+
+        # Assert: neither the total nor the coins changed.
+        self.assertEqual(self.breakdown(), ([("A", 13.65, False)], 0.0))
+
     def test_moderators_hide_a_coin_and_its_money_stays_unnamed(self):
         # Arrange
         self.coins = [
