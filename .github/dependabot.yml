@@ -15,7 +15,7 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      - dependency-name: "python"
+      - dependency-name: "*python" # also matches the ECR Public mirror path
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: "github-actions"
     directory: "/"
