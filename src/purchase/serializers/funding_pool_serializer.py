@@ -7,6 +7,7 @@ from purchase.related_models.constants import (
     MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS,
 )
 from purchase.related_models.constants.currency import RSC, USD
+from purchase.related_models.constants.fundraise import USD_FUNDRAISE_FEE_PERCENT
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.services.funding_pool_contributors_service import (
     FundingPoolContributorsService,
@@ -101,6 +102,11 @@ class FundingPoolDistributeDafSerializer(serializers.Serializer):
     application_id = serializers.IntegerField()
 
 
+# Donate.gg reports what it pays an RFP after its own fee. Like DAF gifts, RFP
+# pages show what goes to the research, so our USD fee comes off.
+DONATE_GG_NET_SHARE = Decimal(100 - USD_FUNDRAISE_FEE_PERCENT) / 100
+
+
 class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
     donate_gg = serializers.SerializerMethodField()
     created_by = serializers.SerializerMethodField()
@@ -127,16 +133,41 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
             self.fields.pop("contributors", None)
             self.fields.pop("donate_gg", None)
 
-    @staticmethod
-    def get_donate_gg(pool):
+    def get_donate_gg(self, pool):
         if pool.donate_gg_live is None:
             return None
-        usd = float(pool.donate_gg_raised_usd)
-        try:
-            rsc = RscExchangeRate.usd_to_rsc(usd) if usd else 0
-        except AttributeError:
-            rsc = None
-        return {"live": pool.donate_gg_live, "usd": usd, "rsc": rsc}
+        to_rsc = _usd_to_rsc_or_none()
+        request = self.context.get("request")
+        is_moderator = bool(request and getattr(request.user, "moderator", False))
+        coins, named_usd = [], Decimal(0)
+        for coin in pool.donate_gg_coins.all():
+            if not (coin.name or coin.symbol) or (coin.hidden and not is_moderator):
+                continue
+            usd = coin.rfp_raised_usd
+            if usd is not None:
+                usd *= DONATE_GG_NET_SHARE
+            if usd is not None and not coin.hidden:
+                named_usd += usd
+            coins.append(
+                {
+                    "id": coin.id,
+                    "name": coin.name,
+                    "symbol": coin.symbol,
+                    "hidden": coin.hidden,
+                    "amount": None if usd is None else _amount(usd, to_rsc),
+                }
+            )
+        coins.sort(key=lambda c: -(c["amount"] or {"usd": -1})["usd"])
+        total = pool.donate_gg_raised_usd * DONATE_GG_NET_SHARE
+        # The total and the coins are read at different times, so a coin can
+        # briefly add up to more than the total.
+        other = max(Decimal(0), total - named_usd)
+        return {
+            "live": pool.donate_gg_live,
+            **_amount(total, to_rsc),
+            "coins": coins,
+            "other": _amount(other, to_rsc),
+        }
 
     def get_created_by(self, pool):
         context = self.context
@@ -244,3 +275,20 @@ def serialize_funding_pool_contributors(
         top.append(user_result)
 
     return {"total": summary["total"], "top": top}
+
+
+def _usd_to_rsc_or_none():
+    """A USD to RSC converter, or one that gives None without an exchange rate."""
+
+    def convert(usd):
+        try:
+            return RscExchangeRate.usd_to_rsc(usd) if usd else 0
+        except AttributeError:
+            return None
+
+    return convert
+
+
+def _amount(usd, to_rsc):
+    usd = float(usd)
+    return {"usd": usd, "rsc": to_rsc(usd)}
