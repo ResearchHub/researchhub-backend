@@ -136,7 +136,17 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
             rsc = RscExchangeRate.usd_to_rsc(usd) if usd else 0
         except AttributeError:
             rsc = None
-        return {"live": pool.donate_gg_live, "usd": usd, "rsc": rsc}
+        coins = [
+            {
+                "id": coin.id,
+                "name": coin.display_name,
+                "symbol": coin.display_symbol,
+                "censored": coin.censored,
+            }
+            for coin in pool.donate_gg_coins.order_by("-research_raised_usd", "pk")
+            if coin.name or coin.symbol
+        ]
+        return {"live": pool.donate_gg_live, "usd": usd, "rsc": rsc, "coins": coins}
 
     def get_created_by(self, pool):
         context = self.context

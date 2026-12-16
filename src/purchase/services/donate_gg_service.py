@@ -7,10 +7,11 @@ from decimal import Decimal
 import requests
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
-from purchase.models import FundingPool
+from purchase.models import DonateGgCoin, FundingPool
 from purchase.services.partner_rfp_catalog import validate_partner_organization
 from researchhub_document.related_models.constants.document_type import GRANT
 
@@ -37,6 +38,9 @@ class DonateGgService:
     # However often a page is opened, or a pass is run by hand, each RFP is read
     # at most once in this window.
     RECHECK_AFTER = timedelta(minutes=1)
+    # Each pass first reads the coins that fund research, at most this many
+    # pages of 100, as part of its own request budget.
+    COIN_PAGES = 5
 
     def __init__(self, http=requests, sleep=time.sleep):
         self.http = http
@@ -98,11 +102,17 @@ class DonateGgService:
             if settings.DONATE_GG_API_KEY
             else self.PUBLIC_REQUESTS_PER_MINUTE
         )
+        if not self._partner_pools().exists():
+            return 0
+        try:
+            self.sync_coins(lambda: self.sleep(60 / per_minute))
+        except requests.HTTPError:
+            logger.warning("Donate.gg rate limit reached; ending this pass")
+            return 0
         batch = list(self._pending_rfps(started)[: per_minute * self.RUN_SECONDS // 60])
         updated = 0
-        for index, rfp in enumerate(batch):
-            if index:
-                self.sleep(60 / per_minute)
+        for rfp in batch:
+            self.sleep(60 / per_minute)
             if timezone.now() >= deadline:
                 break
             try:
@@ -111,6 +121,104 @@ class DonateGgService:
                 logger.warning("Donate.gg rate limit reached; ending this pass")
                 break
         return updated
+
+    def sync_coins(self, wait):
+        """Store the coins that fund partner RFPs, and which RFPs each funds.
+
+        Donate.gg lists coins with the research RFPs they have funded, not how
+        much went to each, so an RFP names its coins without amounts. A coin
+        Donate.gg stops listing, as it does for coins it hides, loses its RFPs.
+        Calls `wait` before each page; raises HTTPError only on a rate limit.
+        """
+        coins, cursor = [], None
+        for _ in range(self.COIN_PAGES):
+            wait()
+            items, cursor = self._fetch_coin_page(cursor)
+            if items is None:
+                return
+            coins += items
+            if cursor is None:
+                break
+        else:
+            logger.warning("Donate.gg lists more research coins than one pass reads")
+            return
+
+        post_ids = {post_id for coin in coins for post_id in coin["post_ids"]}
+        pool_by_post = dict(
+            self._partner_pools()
+            .filter(grant__unified_document__posts__pk__in=post_ids)
+            .values_list("grant__unified_document__posts__pk", "pk")
+        )
+        with transaction.atomic():
+            kept = []
+            for coin in coins:
+                pools = {pool_by_post[p] for p in coin["post_ids"] if p in pool_by_post}
+                if not pools:
+                    continue  # It funds another partner's research only.
+                stored, _ = DonateGgCoin.objects.update_or_create(
+                    chain_id=coin["chain_id"],
+                    address=coin["address"],
+                    defaults={
+                        "name": coin["name"],
+                        "symbol": coin["symbol"],
+                        "research_raised_usd": coin["usd"],
+                    },
+                )
+                stored.funding_pools.set(pools)
+                kept.append(stored.pk)
+            DonateGgCoin.funding_pools.through.objects.exclude(
+                donateggcoin_id__in=kept
+            ).delete()
+
+    def _fetch_coin_page(self, cursor):
+        """(coins, next cursor) for one page of research coins, or (None, None)."""
+        key = settings.DONATE_GG_API_KEY
+        params = {"beneficiaryType": "research", "limit": 100}
+        if cursor:
+            params["cursor"] = cursor
+        try:
+            response = self.http.get(
+                f"{settings.DONATE_GG_API_URL}/coins",
+                params=params,
+                headers={"donate-api-key": key} if key else {},
+                timeout=5,
+            )
+            response.raise_for_status()
+            return self.parse_coin_page(response.json())
+        except requests.HTTPError as error:
+            if error.response.status_code == 429:
+                raise
+            logger.warning("Donate.gg coin read failed: %s", error)
+        except (ValueError, TypeError, KeyError, requests.RequestException) as error:
+            logger.warning("Donate.gg coin read failed: %s", error)
+        return None, None
+
+    @staticmethod
+    def parse_coin_page(data):
+        coins = []
+        for item in data["items"]:
+            micros = item["stats"]["totalUsdE6"]
+            if not isinstance(micros, str) or not re.fullmatch(
+                r"\d{1,19}", micros, re.ASCII
+            ):
+                raise ValueError("Invalid Donate.gg coin total")
+            coins.append(
+                {
+                    "chain_id": int(item["chainId"]),
+                    "address": str(item["address"]),
+                    "name": _text(item.get("name"), 255),
+                    "symbol": _text(item.get("symbol"), 64),
+                    "usd": Decimal(micros).scaleb(-6),
+                    "post_ids": {
+                        int(beneficiary["id"])
+                        for beneficiary in item["fundedBeneficiaries"]
+                        if beneficiary.get("type") == "research"
+                        and str(beneficiary.get("id")).isdigit()
+                    },
+                }
+            )
+        cursor = data.get("nextCursor")
+        return coins, str(cursor) if cursor else None
 
     def _sync_rfp(self, post_id, pool_id, last_checked):
         """Read one RFP and store its total. Returns 1 if the total changed."""
@@ -124,19 +232,23 @@ class DonateGgService:
         snapshot = self._fetch(post_id)
         return self.apply_snapshot(pool_id, now, *snapshot) if snapshot else 0
 
-    @classmethod
-    def _pending_rfps(cls, now):
-        """(post, pool, last checked) for partner RFPs, least recently checked first."""
+    @staticmethod
+    def _partner_pools():
         namespace = validate_partner_organization(
             settings.DONATE_GG_PARTNER_ORGANIZATION
         )
         prefix = f"partner:{namespace}:"
-        cutoff = now - cls.RECHECK_AFTER
-        candidates = FundingPool.objects.filter(
+        return FundingPool.objects.filter(
             grant__unified_document__is_removed=False,
             grant__unified_document__posts__document_type=GRANT,
             grant__unified_document__posts__external_source_id__startswith=prefix,
-        ).filter(
+        )
+
+    @classmethod
+    def _pending_rfps(cls, now):
+        """(post, pool, last checked) for partner RFPs, least recently checked first."""
+        cutoff = now - cls.RECHECK_AFTER
+        candidates = cls._partner_pools().filter(
             Q(donate_gg_checked_at__isnull=True) | Q(donate_gg_checked_at__lt=cutoff)
         )
         return candidates.order_by(
@@ -194,3 +306,8 @@ class DonateGgService:
             .exclude(donate_gg_live=live, donate_gg_raised_usd=usd)
             .update(donate_gg_live=live, donate_gg_raised_usd=usd)
         )
+
+
+def _text(value, max_length):
+    """A display string from Donate.gg, or None when it withholds one."""
+    return value.strip()[:max_length] or None if isinstance(value, str) else None

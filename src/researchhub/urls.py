@@ -101,6 +101,12 @@ router.register(
 
 router.register(r"purchase", purchase.views.PurchaseViewSet, basename="purchase")
 
+router.register(
+    r"donate_gg_coin",
+    purchase.views.DonateGgCoinViewSet,
+    basename="donate_gg_coin",
+)
+
 router.register(r"endaoment", EndaomentViewSet, basename="endaoment")
 
 router.register(r"transactions", purchase.views.BalanceViewSet, basename="transactions")
