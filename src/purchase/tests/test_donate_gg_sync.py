@@ -17,6 +17,24 @@ from user.tests.helpers import create_random_authenticated_user
 from utils.test_helpers import AWSMockTestCase
 
 
+def stats(settled_micros):
+    """Donate.gg stats with `settled_micros` paid out and $5 more still pending.
+
+    A malformed `settled_micros` is passed through as is, for the total too.
+    """
+    pending = 5_000_000
+    total = (
+        str(int(settled_micros) + pending)
+        if settled_micros.isdigit()
+        else settled_micros
+    )
+    return {
+        "totalUsdE6": total,
+        "pendingUsdE6": str(pending),
+        "settledUsdE6": settled_micros,
+    }
+
+
 @override_settings(
     DONATE_GG_PARTNER_ORGANIZATION="donate.gg",
     DONATE_GG_API_KEY="",
@@ -57,7 +75,7 @@ class DonateGgSyncTests(AWSMockTestCase):
             "type": "research",
             "id": str(self.post.pk),
             "status": status,
-            "stats": {"totalUsdE6": micros},
+            "stats": stats(micros),
         }
         return self.sync.sync_batch()
 
@@ -169,7 +187,7 @@ class DonateGgSyncTests(AWSMockTestCase):
             "type": "research",
             "id": self.http.get.call_args.args[0].rsplit("/", 1)[1],
             "status": "live",
-            "stats": {"totalUsdE6": "1000000"},
+            "stats": stats("1000000"),
         }
 
         # Act: a scheduled pass, then a second run soon after.
@@ -190,7 +208,7 @@ class DonateGgSyncTests(AWSMockTestCase):
     def test_opening_the_page_refreshes_a_stale_total(self):
         # Arrange: a pass stored $1 ten minutes ago, and $2 has come in since.
         self.poll("live", "1000000")
-        self.http.get.return_value.json.return_value["stats"]["totalUsdE6"] = "2000000"
+        self.http.get.return_value.json.return_value["stats"] = stats("2000000")
         FundingPool.objects.filter(pk=self.pool.pk).update(
             donate_gg_checked_at=timezone.now() - timedelta(minutes=10)
         )
@@ -230,7 +248,7 @@ class DonateGgSyncTests(AWSMockTestCase):
             "type": "research",
             "id": self.http.get.call_args.args[0].rsplit("/", 1)[1],
             "status": "live",
-            "stats": {"totalUsdE6": "1000000"},
+            "stats": stats("1000000"),
         }
 
         # Act: open them all in the same minute, then run the pass.
@@ -286,7 +304,7 @@ class DonateGgSyncTests(AWSMockTestCase):
             "address": address,
             "name": f"{symbol} coin" if symbol else None,
             "symbol": symbol,
-            "stats": {"totalUsdE6": micros},
+            "stats": stats(micros),
             "fundedBeneficiaries": [
                 {"type": "research", "id": str(post_id)} for post_id in post_ids
             ]

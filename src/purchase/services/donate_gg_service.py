@@ -199,7 +199,7 @@ class DonateGgService:
     def parse_coin_page(data):
         coins = []
         for item in data["items"]:
-            micros = item["stats"]["totalUsdE6"]
+            micros = item["stats"]["settledUsdE6"]
             if not isinstance(micros, str) or not re.fullmatch(
                 r"\d{1,19}", micros, re.ASCII
             ):
@@ -283,6 +283,8 @@ class DonateGgService:
             logger.warning("Donate.gg sync failed for RFP %s: %s", post_id, error)
         return None
 
+    # Totals are what Donate.gg has settled: paid out to the RFP's nonprofit.
+    # Pending gifts can still change before they land, so they wait.
     @staticmethod
     def parse_response(post_id, data):
         if (
@@ -294,7 +296,7 @@ class DonateGgService:
         if data.get("status") not in ("live", "requestable"):
             raise ValueError("Unknown Donate.gg RFP status")
         stats = data.get("stats")
-        micros = stats.get("totalUsdE6") if isinstance(stats, dict) else None
+        micros = stats.get("settledUsdE6") if isinstance(stats, dict) else None
         if not isinstance(micros, str) or not re.fullmatch(
             r"\d{1,19}", micros, re.ASCII
         ):
