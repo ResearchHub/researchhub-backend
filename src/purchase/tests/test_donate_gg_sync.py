@@ -1,8 +1,14 @@
+import base64
+import hashlib
+import hmac
+import json
+import time
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
 import requests
+from celery.exceptions import Retry
 from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
@@ -12,14 +18,35 @@ from purchase.models import FundingPool, RscExchangeRate
 from purchase.services.donate_gg_service import DonateGgService
 from purchase.services.partner_rfp_catalog import PartnerRfpTopic
 from purchase.services.partner_rfp_import_service import PartnerRfpImportService
-from purchase.tasks import refresh_donate_gg_rfp
+from purchase.tasks import refresh_donate_gg_rfp, refresh_donate_gg_rfp_after_webhook
 from user.tests.helpers import create_random_authenticated_user
 from utils.test_helpers import AWSMockTestCase
+
+WEBHOOK_KEY = b"donate-gg-test-signing-key"
+
+
+def signed_event(event_type, data, *, key=WEBHOOK_KEY, sent_at=None):
+    """A webhook request body and headers, signed as Donate.gg signs them."""
+    webhook_id = f"evt_{event_type}_{time.monotonic_ns()}"
+    timestamp = str(int(time.time() if sent_at is None else sent_at))
+    body = json.dumps(
+        {"id": webhook_id, "version": "v2", "type": event_type, "data": data}
+    ).encode()
+    signature = hmac.new(
+        key, f"{webhook_id}.{timestamp}.".encode() + body, hashlib.sha256
+    ).digest()
+    headers = {
+        "webhook-id": webhook_id,
+        "webhook-timestamp": timestamp,
+        "webhook-signature": "v1," + base64.b64encode(signature).decode(),
+    }
+    return body, headers
 
 
 @override_settings(
     DONATE_GG_PARTNER_ORGANIZATION="donate.gg",
     DONATE_GG_API_KEY="",
+    DONATE_GG_WEBHOOK_SECRET="whsec_" + base64.b64encode(WEBHOOK_KEY).decode(),
     STORAGES={"default": {"BACKEND": "django.core.files.storage.InMemoryStorage"}},
 )
 class DonateGgSyncTests(AWSMockTestCase):
@@ -263,3 +290,97 @@ class DonateGgSyncTests(AWSMockTestCase):
         # Act / Assert
         self.assertEqual(self.sync.sync_batch(), 0)
         self.http.get.assert_not_called()
+
+    def post_webhook(self, body, headers):
+        return self.client.post(
+            "/webhooks/donate-gg/",
+            body,
+            content_type="application/json",
+            headers=headers,
+        )
+
+    def test_webhook_test_event_proves_the_shared_secret(self):
+        # Arrange
+        body, headers = signed_event("webhook.test", None)
+        expected = hmac.new(
+            WEBHOOK_KEY,
+            f"donate.verify.v2.{headers['webhook-id']}".encode(),
+            hashlib.sha256,
+        ).digest()
+
+        # Act
+        response = self.post_webhook(body, headers)
+
+        # Assert
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(
+            response.headers["webhook-verification"],
+            "v1," + base64.b64encode(expected).decode(),
+        )
+
+    def test_webhook_rejects_wrong_key_and_old_timestamp(self):
+        # Arrange
+        data = {"type": "research", "id": str(self.post.pk)}
+        requests_to_reject = [
+            signed_event("beneficiary.updated", data, key=b"someone else"),
+            signed_event("beneficiary.updated", data, sent_at=time.time() - 301),
+        ]
+
+        # Act
+        with patch.object(refresh_donate_gg_rfp_after_webhook, "apply_async") as task:
+            statuses = [
+                self.post_webhook(*request).status_code
+                for request in requests_to_reject
+            ]
+
+        # Assert
+        self.assertEqual(statuses, [401, 401])
+        task.assert_not_called()
+
+    def test_gift_events_refresh_the_total_once_a_minute_later(self):
+        # Arrange: a page open stored $1 seconds ago, then a $1 gift came in.
+        self.poll("live", "1000000")
+        self.http.get.return_value.json.return_value["stats"]["totalUsdE6"] = "2000000"
+        self.http.get.reset_mock()
+        gift = {
+            "id": "don_1",
+            "amountUsdE6": "1000000",
+            "beneficiaries": [
+                {"type": "research", "id": str(self.post.pk), "amountUsdE6": "1000000"},
+                {"type": "charity", "id": "123", "amountUsdE6": "1000000"},
+            ],
+        }
+        received = signed_event("donation.received", gift)
+
+        # Act: the gift is received, delivered twice, then settled.
+        with patch.object(refresh_donate_gg_rfp_after_webhook, "apply_async") as task:
+            statuses = [
+                self.post_webhook(*received).status_code,
+                self.post_webhook(*received).status_code,
+                self.post_webhook(*signed_event("donation.settled", gift)).status_code,
+            ]
+        for call in task.call_args_list:
+            self.sync.sync_post(*call.args[0], after_webhook=True)
+
+        # Assert: one refresh, a minute later, read the new total despite the
+        # recent read.
+        self.assertEqual(statuses, [204, 204, 204])
+        task.assert_called_once_with((self.post.pk,), countdown=60.0)
+        self.http.get.assert_called_once()
+        response = self.client.get(f"/api/researchhubpost/{self.post.pk}/")
+        self.assertEqual(response.data["grant"]["funding_pool"]["donate_gg"]["usd"], 2)
+
+    def test_webhook_refresh_over_the_budget_retries(self):
+        # Arrange: page opens spent this minute's reads.
+        self.poll("live", "1000000")
+        with patch(
+            "purchase.services.donate_gg_service.timezone.now",
+            return_value=timezone.now(),
+        ):
+            for _ in range(DonateGgService.PUBLIC_PAGE_READS_PER_MINUTE):
+                DonateGgService._take_page_read()
+
+            # Act / Assert
+            with patch("requests.get") as get, self.assertRaises(Retry):
+                refresh_donate_gg_rfp_after_webhook(self.post.pk)
+        get.assert_not_called()

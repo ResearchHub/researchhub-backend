@@ -35,6 +35,8 @@ DONATE_GG_API_URL = (
     "https://api.donate.gg/api/v2" if PRODUCTION else "https://api.donate.fun/api/v2"
 )
 DONATE_GG_API_KEY = os.getenv("DONATE_GG_API_KEY", "")
+# Signing secret (whsec_...) of this environment's Donate.gg webhook endpoint.
+DONATE_GG_WEBHOOK_SECRET = os.getenv("DONATE_GG_WEBHOOK_SECRET", "")
 
 CELERY_WORKER = os.environ.get("CELERY_WORKER", "false").strip().lower() == "true"
 ELASTIC_APM_OFF = os.environ.get("ELASTIC_APM_OFF", False)

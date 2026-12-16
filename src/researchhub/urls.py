@@ -47,6 +47,7 @@ from organizations.views import NonprofitFundraiseLinkViewSet, NonprofitOrgViewS
 from purchase.views import (
     CircleWebhookView,
     DepositAddressView,
+    DonateGgWebhookView,
     EndaomentCallbackView,
     EndaomentConnectView,
     EndaomentDisconnectView,
@@ -335,6 +336,11 @@ urlpatterns = [
         "webhooks/circle/",
         CircleWebhookView.as_view(),
         name="circle_webhook",
+    ),
+    path(
+        "webhooks/donate-gg/",
+        DonateGgWebhookView.as_view(),
+        name="donate_gg_webhook",
     ),
     path(
         "webhooks/persona/",
