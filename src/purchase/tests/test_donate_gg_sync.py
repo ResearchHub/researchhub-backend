@@ -443,7 +443,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         # Assert: one refresh, seconds later, read the RFP and its coins
         # despite the recent read, and shows the new total less our fee.
         self.assertEqual(statuses, [204, 204, 204])
-        task.assert_called_once_with((self.post.pk,), countdown=10.0)
+        task.assert_called_once_with((self.post.pk,), countdown=20.0)
         self.assertEqual(
             [call.args[0].rsplit("/", 1)[1] for call in self.http.get.call_args_list],
             [str(self.post.pk), "coins"],
@@ -479,7 +479,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         # Assert: the retry queued the refresh the first attempt could not.
         self.assertEqual(retried.status_code, 204)
         self.assertEqual(task.call_count, 2)
-        task.assert_called_with((self.post.pk,), countdown=10.0)
+        task.assert_called_with((self.post.pk,), countdown=20.0)
 
     def test_webhook_refresh_over_the_budget_retries(self):
         # Arrange: page opens spent this minute's reads.
