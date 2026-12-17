@@ -28,14 +28,14 @@ class DonateGgService:
     # catalog keeps the rest about an hour behind at most. The pass includes
     # requestable RFPs, which a Donate user could activate at any time.
     #
-    # Donate.gg allows 20 requests in any minute without a key and 50 with one.
-    # The pass and page opens each have their own share of that. Page opens are
-    # counted per clock minute, so two full counts can land within one minute:
-    # the pass plus twice the page share must stay under the limit.
+    # Donate.gg allows 20 requests in any minute without a key, and our key
+    # 1,000. The pass and page opens each have their own share of that. Page
+    # opens are counted per clock minute, so two full counts can land within
+    # one minute: the pass plus twice the page share must stay under the limit.
     PUBLIC_REQUESTS_PER_MINUTE = 10
-    KEYED_REQUESTS_PER_MINUTE = 30
+    KEYED_REQUESTS_PER_MINUTE = 600
     PUBLIC_PAGE_READS_PER_MINUTE = 4
-    KEYED_PAGE_READS_PER_MINUTE = 8
+    KEYED_PAGE_READS_PER_MINUTE = 150
     # Beat starts a pass every hour. Stop early so passes never overlap; a
     # catalog too big for one pass continues, oldest first, in the next.
     RUN_SECONDS = 50 * 60
