@@ -58,7 +58,13 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
     filter_backends = [DjangoFilterBackend, FundOrderingFilter]
     is_grant_view = True
     DEFAULT_CACHE_TIMEOUT = FEED_CACHE_TIMEOUT
-    ordering_fields = ["newest", "upvotes", "most_applicants", "amount_raised"]
+    ordering_fields = [
+        "newest",
+        "upvotes",
+        "most_applicants",
+        "amount_raised",
+        "featured",
+    ]
     ordering = "newest"  # Default ordering
     # A card shows a row of up to three funders' faces, so each pool ships its
     # top three contributors along with the count of everyone who gave.
