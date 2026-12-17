@@ -33,6 +33,7 @@ from researchhub_document.related_models.constants.document_type import (
     REGISTERED_REPORT,
 )
 from researchhub_document.related_models.document_filter_model import DocumentFilter
+from review.models import Review
 from user.models import Author
 from utils.models import DefaultModel, ModeratedDocumentMixin, SoftDeletableModel
 
@@ -305,7 +306,34 @@ class ResearchhubUnifiedDocument(
            soft-deleted.
         3. The review has been assessed by the foundation (`is_assessed=True`).
         """
+        reviews = self._counted_reviews(self.reviews.all())
+        details = reviews.aggregate(avg=Avg("score"), count=Count("id"))
+        return {"avg": details["avg"] or 0, "count": details["count"]}
 
+    @classmethod
+    def get_review_details_by_id(cls, document_ids: list[int]) -> dict[int, dict]:
+        """``get_review_details`` for each of ``document_ids`` in one query."""
+        details = {document_id: {"avg": 0, "count": 0} for document_id in document_ids}
+        if not document_ids:
+            return details
+        rows = (
+            cls._counted_reviews(
+                Review.objects.filter(unified_document_id__in=document_ids)
+            )
+            .order_by()
+            .values("unified_document_id")
+            .annotate(avg=Avg("score"), count=Count("id"))
+        )
+        for row in rows:
+            details[row["unified_document_id"]] = {
+                "avg": row["avg"] or 0,
+                "count": row["count"],
+            }
+        return details
+
+    @staticmethod
+    def _counted_reviews(reviews):
+        """The reviews ``get_review_details`` counts, out of ``reviews``."""
         comment_content_type = ContentType.objects.get_for_model(RhCommentModel)
 
         # query comments that have not been removed
@@ -313,14 +341,11 @@ class ResearchhubUnifiedDocument(
             id=OuterRef("object_id"), is_removed=False
         )
 
-        reviews = self.reviews.filter(
+        return reviews.filter(
             is_removed=False,
             is_assessed=True,
             content_type=comment_content_type,
         ).filter(Exists(active_comment))
-
-        details = reviews.aggregate(avg=Avg("score"), count=Count("id"))
-        return {"avg": details["avg"] or 0, "count": details["count"]}
 
     def frontend_view_link(self):
         doc = self.get_document()
