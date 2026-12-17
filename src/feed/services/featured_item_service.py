@@ -1,12 +1,10 @@
 from collections.abc import Callable
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 from feed.models import FeaturedItem
-from feed.views.funding_cache_mixin import FundingCacheMixin
-from feed.views.grant_cache_mixin import GrantCacheMixin
 from purchase.models import Fundraise, Grant
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
@@ -16,6 +14,20 @@ from researchhub_document.related_models.researchhub_unified_document_model impo
     ResearchhubUnifiedDocument,
 )
 from user.models import User
+
+
+def _invalidate_grant_feed_cache() -> None:
+    # Imported here: feed.views imports the Featured view, which imports this
+    # module, so a top-level import would be circular.
+    from feed.views.grant_cache_mixin import GrantCacheMixin
+
+    GrantCacheMixin.invalidate_grant_feed_cache()
+
+
+def _invalidate_funding_feed_cache() -> None:
+    from feed.views.funding_cache_mixin import FundingCacheMixin
+
+    FundingCacheMixin.invalidate_funding_feed_cache()
 
 
 class FeaturedItemError(ValueError):
@@ -31,10 +43,10 @@ class FeaturedItemService:
         funding_cache_invalidator: Callable[[], None] | None = None,
     ) -> None:
         self.grant_cache_invalidator = (
-            grant_cache_invalidator or GrantCacheMixin.invalidate_grant_feed_cache
+            grant_cache_invalidator or _invalidate_grant_feed_cache
         )
         self.funding_cache_invalidator = (
-            funding_cache_invalidator or FundingCacheMixin.invalidate_funding_feed_cache
+            funding_cache_invalidator or _invalidate_funding_feed_cache
         )
 
     def list_items(self, item_type: str) -> QuerySet[FeaturedItem]:
@@ -66,6 +78,7 @@ class FeaturedItemService:
             raise FeaturedItemError("An item is in the list twice.")
 
         with transaction.atomic():
+            self._lock_item_type(item_type)
             rows = list(
                 FeaturedItem.objects.select_for_update()
                 .filter(item_type=item_type)
@@ -121,6 +134,19 @@ class FeaturedItemService:
                 self._invalidate_on_commit(item_type)
 
         return list(self.list_items(item_type))
+
+    @staticmethod
+    def _lock_item_type(item_type: str) -> None:
+        """Hold a per-type lock until the transaction ends, so saves run one at a time.
+
+        Row locks alone lock nothing while the list is empty, so two first
+        saves could both start from no rows and merge.
+        """
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                [f"feed.featured_item:{item_type}"],
+            )
 
     @staticmethod
     def _check_item_type(item_type: str) -> None:

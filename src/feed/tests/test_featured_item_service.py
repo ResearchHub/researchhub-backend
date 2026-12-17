@@ -1,8 +1,9 @@
+import threading
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import Mock
 
-from django.db import transaction
+from django.db import connection, connections, transaction
 from django.utils import timezone
 
 from feed.models import FeaturedItem
@@ -285,3 +286,36 @@ class FeaturedItemServiceTests(AWSMockTransactionTestCase):
         )
         self.assertEqual(positions, {other.id: 1, closing.id: 2})
         self.assertTrue(FeaturedItem.objects.filter(pk=closing_item.pk).exists())
+
+    def test_saves_of_one_type_hold_a_lock_other_saves_wait_for(self):
+        # Arrange
+        results = {}
+
+        def try_lock(item_type):
+            # Another request: its own thread, so its own database connection.
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_try_advisory_lock(hashtext(%s))",
+                    [f"feed.featured_item:{item_type}"],
+                )
+                got = cursor.fetchone()[0]
+                if got:
+                    cursor.execute(
+                        "SELECT pg_advisory_unlock(hashtext(%s))",
+                        [f"feed.featured_item:{item_type}"],
+                    )
+            results[item_type] = got
+            connections.close_all()
+
+        # Act
+        with transaction.atomic():
+            FeaturedItemService._lock_item_type(FeaturedItem.RFP)
+            for item_type in (FeaturedItem.RFP, FeaturedItem.PROPOSAL):
+                thread = threading.Thread(target=try_lock, args=(item_type,))
+                thread.start()
+                thread.join()
+
+        # Assert
+        self.assertEqual(
+            results, {FeaturedItem.RFP: False, FeaturedItem.PROPOSAL: True}
+        )
