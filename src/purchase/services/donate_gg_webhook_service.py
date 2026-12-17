@@ -3,13 +3,18 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
+import re
 import time
+from decimal import Decimal
 
 from django.conf import settings
 from django.core.cache import cache
 
 from purchase.services.donate_gg_service import DonateGgService
 from purchase.tasks import refresh_donate_gg_rfp_after_webhook
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidDonateGgWebhookError(Exception):
@@ -89,11 +94,13 @@ class DonateGgWebhookService:
         Events for an RFP within one delay share the refresh already queued, which
         runs after all of them arrived.
         """
+        post_ids = self._research_ids(event.get("data"))
+        self._log(event, post_ids)
         if event.get("type") not in self.REFRESH_EVENTS:
             return []
         delay = DonateGgService.WEBHOOK_REFRESH_DELAY.total_seconds()
         queued = []
-        for post_id in self._research_ids(event.get("data")):
+        for post_id in post_ids:
             key = f"donate_gg_webhook_refresh:{post_id}"
             if cache.add(key, 1, timeout=delay):
                 try:
@@ -105,6 +112,33 @@ class DonateGgWebhookService:
                     raise
                 queued.append(post_id)
         return queued
+
+    @staticmethod
+    def _log(event, post_ids):
+        """One line per event, to match against the reads it queues.
+
+        A settled gift's net share to each RFP shows whether the read that
+        follows already includes it.
+        """
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        coin = data.get("coin") if isinstance(data.get("coin"), dict) else {}
+        rows = data.get("beneficiaries")
+        net = [
+            f"RFP {str(row.get('id'))[:19]} ${Decimal(row['netUsdE6']).scaleb(-6):f}"
+            for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, dict)
+            and row.get("type") == "research"
+            and isinstance(row.get("netUsdE6"), str)
+            and re.fullmatch(r"\d{1,19}", row["netUsdE6"], re.ASCII)
+        ]
+        logger.info(
+            "Donate.gg webhook %s %s for RFPs %s: coin %s, net settled %s",
+            str(event.get("id"))[:64],
+            str(event.get("type"))[:64],
+            post_ids,
+            str(coin.get("address"))[:64] if coin.get("address") else None,
+            ", ".join(net) or None,
+        )
 
     @staticmethod
     def _research_ids(data):
