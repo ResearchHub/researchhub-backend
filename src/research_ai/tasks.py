@@ -31,6 +31,9 @@ from research_ai.services.proposal_draft.cancel_service import ACTIVE_STATUSES
 from research_ai.services.proposal_draft.liveness_service import (
     ProposalDraftLivenessService,
 )
+from research_ai.services.prospect_signals.account_lookup import (
+    ProspectAccountLookupService,
+)
 from research_ai.services.prospect_signals.config import (
     RUN_SECONDS as PROSPECT_SIGNALS_RUN_SECONDS,
 )
@@ -342,6 +345,15 @@ def run_prospect_signals_task(
     if trigger != "schedule":
         raise ValueError(f"a {trigger} run needs a run_id")
     return {"status": service.run_scheduled(include_grok=include_grok)}
+
+
+@app.task(queue=QUEUE_AGENTS)
+def look_up_prospect_accounts_task():
+    """
+    Look up on X the watchlist accounts a moderator added. Queued on the
+    agents queue, whose worker holds the X token.
+    """
+    return {"settled": ProspectAccountLookupService().look_up_unchecked()}
 
 
 @app.task(queue=QUEUE_AGENTS)

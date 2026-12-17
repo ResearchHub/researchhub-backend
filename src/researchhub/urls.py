@@ -47,6 +47,7 @@ from organizations.views import NonprofitFundraiseLinkViewSet, NonprofitOrgViewS
 from purchase.views import (
     CircleWebhookView,
     DepositAddressView,
+    DonateGgWebhookView,
     EndaomentCallbackView,
     EndaomentConnectView,
     EndaomentDisconnectView,
@@ -100,6 +101,12 @@ router.register(
 )
 
 router.register(r"purchase", purchase.views.PurchaseViewSet, basename="purchase")
+
+router.register(
+    r"donate_gg_coin",
+    purchase.views.DonateGgCoinViewSet,
+    basename="donate_gg_coin",
+)
 
 router.register(r"endaoment", EndaomentViewSet, basename="endaoment")
 
@@ -335,6 +342,11 @@ urlpatterns = [
         "webhooks/circle/",
         CircleWebhookView.as_view(),
         name="circle_webhook",
+    ),
+    path(
+        "webhooks/donate-gg/",
+        DonateGgWebhookView.as_view(),
+        name="donate_gg_webhook",
     ),
     path(
         "webhooks/persona/",

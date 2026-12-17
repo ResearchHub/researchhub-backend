@@ -41,9 +41,22 @@ class ProspectWatchlistAccount(DefaultModel, SoftDeletableModel):
         INTENT = "intent", "Intent phrase search"
         GROK = "grok", "Grok search"
 
+    class XStatus(models.TextChoices):
+        UNCHECKED = "unchecked", "Not looked up yet"
+        FOUND = "found", "Found on X"
+        NOT_FOUND = "not_found", "Not found on X"
+
     handle = models.CharField(max_length=15, db_comment="X handle, without the @.")
     name = models.CharField(max_length=255, blank=True)
+    bio = models.TextField(blank=True)
     followers = models.PositiveIntegerField(default=0)
+    x_status = models.CharField(
+        max_length=16,
+        choices=XStatus.choices,
+        default=XStatus.UNCHECKED,
+        db_comment="Whether X knows the handle: not_found when it is mistyped, "
+        "renamed or suspended. Runs do not read not_found accounts.",
+    )
     kind = models.CharField(
         max_length=32,
         blank=True,
@@ -171,7 +184,7 @@ class ProspectLead(DefaultModel):
     context = models.JSONField(
         null=True,
         blank=True,
-        db_comment="The post it quotes or replies to: kind, author, text.",
+        db_comment="The post it quotes or replies to: kind, author, author_name, text.",
     )
     posted_at = models.DateTimeField(null=True, blank=True)
     likes = models.PositiveIntegerField(default=0)
@@ -182,6 +195,11 @@ class ProspectLead(DefaultModel):
     author_followers = models.PositiveIntegerField(default=0)
     author_verified = models.CharField(
         max_length=32, blank=True, db_comment="X's verified_type, or none."
+    )
+    author_avatar_url = models.CharField(
+        max_length=255,
+        blank=True,
+        db_comment="X profile picture URL; blank for leads saved before it was kept.",
     )
     signal = models.CharField(max_length=16, choices=Signal.choices)
     confidence = models.CharField(max_length=16, choices=Confidence.choices)

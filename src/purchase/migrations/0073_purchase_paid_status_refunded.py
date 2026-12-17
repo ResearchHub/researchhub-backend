@@ -27,7 +27,7 @@ def backfill_refunded_contributions(apps, schema_editor):
 class Migration(migrations.Migration):
     dependencies = [
         ("contenttypes", "0002_remove_content_type_name"),
-        ("purchase", "0070_donate_gg_rfp_stats"),
+        ("purchase", "0072_donate_gg_coin_per_rfp"),
     ]
 
     operations = [

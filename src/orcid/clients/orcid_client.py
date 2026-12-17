@@ -53,6 +53,16 @@ class OrcidClient:
             )
             return {}
 
+    def get_record(self, orcid_id: str) -> dict:
+        """Fetch a public ORCID record. Raises ``requests.RequestException``."""
+        response = self.session.get(
+            f"{ORCID_API_URL}/v3.0/{orcid_id}/record",
+            headers={"Accept": APPLICATION_JSON},
+            timeout=REQUEST_TIMEOUT,
+        )
+        response.raise_for_status()
+        return response.json()
+
     def get_works(self, orcid_id: str) -> dict:
         """Fetch user's works from ORCID. Returns empty dict on error."""
         try:

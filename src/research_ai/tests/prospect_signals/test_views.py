@@ -41,6 +41,8 @@ class AccessTests(APITestCase):
         responses = [
             self.client.get(f"{BASE}/leads/"),
             self.client.patch(f"{BASE}/leads/{lead.id}/", {"status": "contacted"}),
+            self.client.get(f"{BASE}/people/"),
+            self.client.patch(f"{BASE}/people/ex_author/", {"status": "contacted"}),
             self.client.get(f"{BASE}/watchlist/"),
             self.client.post(f"{BASE}/watchlist/", {"handle": "ex_new"}),
             self.client.get(f"{BASE}/runs/"),
@@ -97,6 +99,7 @@ class LeadTests(ModeratorTestCase):
                 "bio": "",
                 "followers": 20_000,
                 "verified": "blue",
+                "avatar_url": "",
             },
         )
         self.assertEqual(
@@ -210,6 +213,129 @@ class LeadTests(ModeratorTestCase):
         self.assertEqual((unknown.status_code, bad.status_code), (404, 400))
 
 
+class PeopleTests(ModeratorTestCase):
+    def test_groups_leads_by_person_best_first(self):
+        # Arrange
+        _lead("1", author_username="ex_author", score=12.0)
+        _lead("2", author_username="Ex_Author", score=14.0)
+        _lead("3", author_username="ex_funder", score=20.0)
+        _lead(
+            "4",
+            author_username="ex_author",
+            score=9.0,
+            status="contacted",
+            status_changed_at=timezone.now(),
+        )
+
+        # Act
+        response = self.client.get(f"{BASE}/people/")
+
+        # Assert: the default is every status; the page wants New on its own.
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((response.data["count"], response.data["page_size"]), (2, 25))
+        people = response.data["results"]
+        self.assertEqual([p["username"] for p in people], ["ex_funder", "ex_author"])
+        self.assertEqual(set(people[1]), {"username", "contacted_at", "leads"})
+        self.assertEqual(
+            [lead["post_id"] for lead in people[1]["leads"]], ["2", "1", "4"]
+        )
+        self.assertIsNotNone(people[1]["contacted_at"])
+        self.assertIsNone(people[0]["contacted_at"])
+
+    def test_shows_only_the_leads_that_match_the_filters(self):
+        # Arrange
+        _lead(
+            "1",
+            author_username="ex_author",
+            status="contacted",
+            status_changed_at=timezone.now(),
+        )
+        _lead("2", author_username="ex_author", research_area="sleep")
+        _lead(
+            "3", author_username="ex_funder", research_area="sleep", signal="interest"
+        )
+
+        # Act
+        response = self.client.get(f"{BASE}/people/?status=new&signal=wish&q=sleep")
+
+        # Assert
+        people = response.data["results"]
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual([lead["post_id"] for lead in people[0]["leads"]], ["2"])
+        # A person contacted earlier still says so.
+        self.assertIsNotNone(people[0]["contacted_at"])
+
+    def test_sorts_people_by_their_newest_lead_and_pages_by_25(self):
+        # Arrange
+        for number in range(26):
+            _lead(
+                str(number),
+                author_username=f"ex_{number}",
+                found_at=timezone.now() - timedelta(hours=number),
+            )
+
+        # Act
+        first = self.client.get(f"{BASE}/people/?sort=newest")
+        second = self.client.get(f"{BASE}/people/?sort=newest&page=2")
+
+        # Assert
+        self.assertEqual(first.data["results"][0]["username"], "ex_0")
+        self.assertEqual(len(first.data["results"]), 25)
+        self.assertEqual([p["username"] for p in second.data["results"]], ["ex_25"])
+
+    def test_newest_lists_each_persons_posts_newest_first(self):
+        # Arrange
+        now = timezone.now()
+        _lead("1", posted_at=now - timedelta(days=3), score=20.0)
+        _lead("2", posted_at=now - timedelta(days=1), score=10.0)
+        _lead("3", posted_at=now - timedelta(days=2), score=15.0)
+
+        # Act
+        newest = self.client.get(f"{BASE}/people/?sort=newest")
+        best = self.client.get(f"{BASE}/people/")
+
+        # Assert
+        def post_ids(response):
+            return [lead["post_id"] for lead in response.data["results"][0]["leads"]]
+
+        self.assertEqual(post_ids(newest), ["2", "3", "1"])
+        self.assertEqual(post_ids(best), ["1", "3", "2"])
+
+    def test_sets_the_status_of_all_a_persons_leads(self):
+        # Arrange
+        _lead("1", author_username="ex_author")
+        _lead("2", author_username="Ex_Author", status="dismissed")
+        other = _lead("3", author_username="ex_funder")
+
+        # Act
+        response = self.client.patch(
+            f"{BASE}/people/EX_AUTHOR/", {"status": "contacted"}, format="json"
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        leads = ProspectLead.objects.filter(author_username__iexact="ex_author")
+        self.assertEqual({lead.status for lead in leads}, {"contacted"})
+        self.assertEqual({lead.status_changed_by for lead in leads}, {self.moderator})
+        other.refresh_from_db()
+        self.assertEqual(other.status, "new")
+
+    def test_person_status_errors(self):
+        # Arrange
+        _lead("1", author_username="ex_author")
+
+        # Act
+        unknown = self.client.patch(
+            f"{BASE}/people/ex_nobody/", {"status": "contacted"}, format="json"
+        )
+        bad = self.client.patch(
+            f"{BASE}/people/ex_author/", {"status": "lost"}, format="json"
+        )
+
+        # Assert
+        self.assertEqual((unknown.status_code, bad.status_code), (404, 400))
+
+
 class WatchlistTests(ModeratorTestCase):
     def test_lists_accounts_by_handle_ignoring_case(self):
         # Arrange
@@ -237,7 +363,9 @@ class WatchlistTests(ModeratorTestCase):
                 "id",
                 "handle",
                 "name",
+                "bio",
                 "followers",
+                "x_status",
                 "kind",
                 "source",
                 "found_by",
@@ -268,6 +396,40 @@ class WatchlistTests(ModeratorTestCase):
         )
         account = ProspectWatchlistAccount.objects.get(handle="ex_new")
         self.assertEqual(account.added_by, self.moderator)
+        self.assertEqual(added[0]["x_status"], "unchecked")
+
+    @patch("research_ai.tasks.look_up_prospect_accounts_task")
+    def test_queues_one_x_lookup_when_accounts_are_added(self, task):
+        # Arrange
+        ProspectWatchlistAccount.objects.create(handle="ex_funder", source="found")
+
+        # Act
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(
+                f"{BASE}/watchlist/", {"handles": ["ex_a", "ex_b"]}, format="json"
+            )
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(
+                f"{BASE}/watchlist/", {"handles": ["ex_funder"]}, format="json"
+            )
+
+        # Assert: nothing added, nothing to look up.
+        task.delay.assert_called_once_with()
+
+    def test_restoring_an_account_x_did_not_know_looks_it_up_again(self):
+        # Arrange
+        account = ProspectWatchlistAccount.objects.create(
+            handle="ex_typo", source="manual", x_status="not_found"
+        )
+        account.delete()
+
+        # Act
+        response = self.client.post(
+            f"{BASE}/watchlist/", {"handles": ["ex_typo"]}, format="json"
+        )
+
+        # Assert
+        self.assertEqual(response.data["added"][0]["x_status"], "unchecked")
 
     def test_adds_what_it_can_and_says_what_it_left_out(self):
         # Arrange
