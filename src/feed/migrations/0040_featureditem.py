@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ("feed", "0039_hiddenfeedentry"),
-        ("researchhub_document", "0086_researchhubpost_external_source_id"),
+        ("researchhub_document", "0068_alter_researchhubpost_document_type_and_more"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

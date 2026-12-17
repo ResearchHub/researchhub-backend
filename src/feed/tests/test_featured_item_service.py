@@ -1,8 +1,8 @@
 from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
-from django.test import TestCase
+from django.db import transaction
 from django.utils import timezone
 
 from feed.models import FeaturedItem
@@ -15,16 +15,12 @@ from researchhub_document.related_models.constants.document_type import (
     PREREGISTRATION,
 )
 from user.tests.helpers import create_random_default_user
+from utils.test_helpers import AWSMockTransactionTestCase
 
 
-class FeaturedItemServiceTests(TestCase):
+class FeaturedItemServiceTests(AWSMockTransactionTestCase):
     def setUp(self):
-        on_commit_patcher = patch(
-            "feed.services.featured_item_service.transaction.on_commit",
-            side_effect=lambda func, **kwargs: func(),
-        )
-        on_commit_patcher.start()
-        self.addCleanup(on_commit_patcher.stop)
+        super().setUp()
         self.grant_cache_invalidator = Mock()
         self.funding_cache_invalidator = Mock()
         self.service = FeaturedItemService(
@@ -78,6 +74,32 @@ class FeaturedItemServiceTests(TestCase):
         self.assertEqual(self._ids(FeaturedItem.RFP), [first.id, second.id])
         self.assertEqual(self.grant_cache_invalidator.call_count, 2)
         self.funding_cache_invalidator.assert_not_called()
+
+    def test_add_clears_cache_only_after_commit(self):
+        # Arrange
+        doc = self._create_rfp()
+
+        # Act
+        with transaction.atomic():
+            self.service.add(FeaturedItem.RFP, doc.id, self.moderator)
+            called_inside_transaction = self.grant_cache_invalidator.called
+
+        # Assert
+        self.assertFalse(called_inside_transaction)
+        self.grant_cache_invalidator.assert_called_once()
+
+    def test_rolled_back_add_does_not_clear_cache(self):
+        # Arrange
+        doc = self._create_rfp()
+
+        # Act
+        with self.assertRaises(RuntimeError), transaction.atomic():
+            self.service.add(FeaturedItem.RFP, doc.id, self.moderator)
+            raise RuntimeError("roll back")
+
+        # Assert
+        self.assertFalse(FeaturedItem.objects.exists())
+        self.grant_cache_invalidator.assert_not_called()
 
     def test_add_proposal_clears_funding_cache(self):
         # Arrange
