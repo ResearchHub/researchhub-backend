@@ -25,13 +25,19 @@ from utils.test_helpers import AWSMockTestCase
 WEBHOOK_KEY = b"donate-gg-test-signing-key"
 
 
-def signed_event(event_type, data, *, key=WEBHOOK_KEY, sent_at=None):
-    """A webhook request body and headers, signed as Donate.gg signs them."""
+def signed_event(
+    event_type, data, *, key=WEBHOOK_KEY, sent_at=None, version="v2", body=None
+):
+    """A webhook request body and headers, signed as Donate.gg signs them.
+
+    `body` replaces the event's JSON, to sign a malformed delivery.
+    """
     webhook_id = f"evt_{event_type}_{time.monotonic_ns()}"
     timestamp = str(int(time.time() if sent_at is None else sent_at))
-    body = json.dumps(
-        {"id": webhook_id, "version": "v2", "type": event_type, "data": data}
-    ).encode()
+    if body is None:
+        body = json.dumps(
+            {"id": webhook_id, "version": version, "type": event_type, "data": data}
+        ).encode()
     signature = hmac.new(
         key, f"{webhook_id}.{timestamp}.".encode() + body, hashlib.sha256
     ).digest()
@@ -373,12 +379,15 @@ class DonateGgSyncTests(AWSMockTestCase):
             "v1," + base64.b64encode(expected).decode(),
         )
 
-    def test_webhook_rejects_wrong_key_and_old_timestamp(self):
-        # Arrange
+    def test_webhook_rejects_unsigned_and_malformed_deliveries(self):
+        # Arrange: a wrong key and an old timestamp, then two correctly signed
+        # bodies that are not JSON or not a v2 event.
         data = {"type": "research", "id": str(self.post.pk)}
         requests_to_reject = [
             signed_event("beneficiary.updated", data, key=b"someone else"),
             signed_event("beneficiary.updated", data, sent_at=time.time() - 301),
+            signed_event("beneficiary.updated", data, body=b"not json"),
+            signed_event("beneficiary.updated", data, version="v1"),
         ]
 
         # Act
@@ -389,7 +398,7 @@ class DonateGgSyncTests(AWSMockTestCase):
             ]
 
         # Assert
-        self.assertEqual(statuses, [401, 401])
+        self.assertEqual(statuses, [401, 401, 400, 400])
         task.assert_not_called()
 
     def test_gift_events_refresh_the_total_once_a_minute_later(self):
@@ -426,6 +435,27 @@ class DonateGgSyncTests(AWSMockTestCase):
             [str(self.post.pk), "coins"],
         )
         self.assertEqual(self.donate_gg()["usd"], 1.82)
+
+    def test_retried_delivery_queues_the_refresh_a_failed_publish_missed(self):
+        # Arrange: the broker is down for the first delivery only.
+        delivery = signed_event(
+            "beneficiary.updated", {"type": "research", "id": str(self.post.pk)}
+        )
+
+        # Act: Donate.gg delivers, gets an error, and retries.
+        with patch.object(
+            refresh_donate_gg_rfp_after_webhook,
+            "apply_async",
+            side_effect=[ConnectionError("broker down"), None],
+        ) as task:
+            with self.assertRaises(ConnectionError):
+                self.post_webhook(*delivery)
+            retried = self.post_webhook(*delivery)
+
+        # Assert: the retry queued the refresh the first attempt could not.
+        self.assertEqual(retried.status_code, 204)
+        self.assertEqual(task.call_count, 2)
+        task.assert_called_with((self.post.pk,), countdown=60.0)
 
     def test_webhook_refresh_over_the_budget_retries(self):
         # Arrange: page opens spent this minute's reads.
