@@ -101,12 +101,27 @@ class DonateGgService:
         if not take_request():
             return 0
         try:
-            return self._sync_rfp(*rfp, take_request=take_request)
+            changed = self._sync_rfp(*rfp, take_request=take_request)
         except requests.HTTPError:
             if after_webhook:
                 raise DonateGgBusyError from None
             logger.warning("Donate.gg rate limit reached; RFP %s not read", post_id)
             return 0
+        if after_webhook:
+            # Paired with the webhook's log line: an unchanged total after a
+            # settled gift means the read came too soon for Donate.gg's cache.
+            total = (
+                FundingPool.objects.filter(pk=rfp[1])
+                .values_list("donate_gg_raised_usd", flat=True)
+                .first()
+            )
+            logger.info(
+                "Donate.gg RFP %s read after webhook: total %s, %s",
+                post_id,
+                total,
+                "changed" if changed else "unchanged",
+            )
+        return changed
 
     @classmethod
     def _take_page_read(cls):
