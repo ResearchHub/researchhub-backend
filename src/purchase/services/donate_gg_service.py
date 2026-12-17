@@ -42,9 +42,10 @@ class DonateGgService:
     # However often a page is opened, or a pass is run by hand, each RFP is read
     # at most once in this window.
     RECHECK_AFTER = timedelta(minutes=1)
-    # A webhook says an RFP's gifts or listing changed. Its read waits this long,
-    # so Donate.gg's cached API catches up and a burst of events is one read.
-    WEBHOOK_REFRESH_DELAY = timedelta(minutes=1)
+    # A webhook says an RFP's gifts or listing changed. Donate.gg clears its
+    # cache before sending, so the read only waits long enough for a repeat
+    # delivery or a burst of events to share it.
+    WEBHOOK_REFRESH_DELAY = timedelta(seconds=10)
     # An RFP with money on Donate.gg also has its coins read, a page of 100 per
     # request in the same budget. All of an RFP's money comes through coins, so
     # their net amounts, after Donate.gg's fees, add up to its total. An RFP
