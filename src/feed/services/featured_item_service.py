@@ -66,13 +66,8 @@ class FeaturedItemService:
     def replace(
         self, item_type: str, unified_document_ids: list[int], added_by: User
     ) -> list[FeaturedItem]:
-        """Make the open Featured list of one type exactly ``unified_document_ids``.
-
-        One save from the moderator page: adds, removes and the new order go in
-        together, so the homepage changes once. Every id must be an open item
-        of this type, each once. Items that are no longer open stay after the
-        open ones, so they come back in place if their RFP or proposal reopens.
-        """
+        # Closed items stay after the open ones, so they come back in place if
+        # their RFP or proposal reopens.
         self._check_item_type(item_type)
         if len(unified_document_ids) != len(set(unified_document_ids)):
             raise FeaturedItemError("An item is in the list twice.")
@@ -137,11 +132,8 @@ class FeaturedItemService:
 
     @staticmethod
     def _lock_item_type(item_type: str) -> None:
-        """Hold a per-type lock until the transaction ends, so saves run one at a time.
-
-        Row locks alone lock nothing while the list is empty, so two first
-        saves could both start from no rows and merge.
-        """
+        # Row locks lock nothing while the list is empty, so two first saves
+        # could merge without this.
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",

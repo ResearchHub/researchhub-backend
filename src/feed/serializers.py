@@ -1748,8 +1748,6 @@ def _get_first_namespace_hub(obj: Any, hub_namespace: Hub.Namespace) -> Hub | No
 
 
 class FeaturedItemSerializer(serializers.ModelSerializer):
-    """A featured RFP or proposal, with what the moderator page shows for it."""
-
     type = serializers.CharField(source="item_type", read_only=True)
     post_id = serializers.SerializerMethodField()
     slug = serializers.SerializerMethodField()

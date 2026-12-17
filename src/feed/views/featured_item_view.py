@@ -17,8 +17,6 @@ class _ReplaceFeaturedItemsSerializer(serializers.Serializer):
 
 
 class FeaturedItemViewSet(viewsets.ViewSet):
-    """Moderators curate the homepage Featured order for RFPs and proposals."""
-
     permission_classes = [IsAuthenticated, IsModerator]
 
     def __init__(self, *args, service: FeaturedItemService | None = None, **kwargs):
@@ -26,7 +24,6 @@ class FeaturedItemViewSet(viewsets.ViewSet):
         self.service = service or FeaturedItemService()
 
     def list(self, request):
-        """GET /featured_items/?type=RFP: open featured items, in order."""
         item_type = (request.query_params.get("type") or "").upper()
         try:
             items = self.service.list_items(item_type)
@@ -36,7 +33,6 @@ class FeaturedItemViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=["put"], url_path="replace")
     def replace(self, request):
-        """PUT {type, unified_document_ids}: the whole list, in order, saved at once."""
         payload = _ReplaceFeaturedItemsSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         try:

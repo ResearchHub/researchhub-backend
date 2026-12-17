@@ -156,7 +156,6 @@ class FundOrderingFilter(OrderingFilter):
         queryset: QuerySet,
         model_config: dict[str, type[Grant] | type[Fundraise] | str],
     ) -> QuerySet:
-        """Only the items moderators featured, in their order. Nothing else."""
         item_type = (
             FeaturedItem.RFP
             if model_config["model_class"] is Grant
