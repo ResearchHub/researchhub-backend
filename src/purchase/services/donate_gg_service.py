@@ -18,6 +18,10 @@ from researchhub_document.related_models.constants.document_type import GRANT
 logger = logging.getLogger(__name__)
 
 
+class DonateGgBusyError(Exception):
+    """Donate.gg can't be read now: the page budget is spent or it rate-limited us."""
+
+
 class DonateGgService:
     # Donate.gg totals change throughout the day. Opening an RFP's page, the only
     # place its total is shown, refreshes that RFP; an hourly pass over the whole
@@ -38,6 +42,9 @@ class DonateGgService:
     # However often a page is opened, or a pass is run by hand, each RFP is read
     # at most once in this window.
     RECHECK_AFTER = timedelta(minutes=1)
+    # A webhook says an RFP's gifts or listing changed. Its read waits this long,
+    # so Donate.gg's cached API catches up and a burst of events is one read.
+    WEBHOOK_REFRESH_DELAY = timedelta(minutes=1)
     # An RFP with money on Donate.gg also has its coins read, a page of 100 per
     # request in the same budget. All of an RFP's money comes through coins, so
     # their net amounts, after Donate.gg's fees, add up to its total. An RFP
@@ -63,23 +70,40 @@ class DonateGgService:
             donate_gg_checked_at__lt=timezone.now() - cls.RECHECK_AFTER,
         ).exists()
 
-    def sync_post(self, post_id):
+    def sync_post(self, post_id, *, after_webhook=False):
         """Refresh one RFP, unless it was read within RECHECK_AFTER.
 
         Over the page budget it stays unclaimed, for a later open or the pass.
+
+        After a webhook it is read however recently it was read, since the event
+        may be newer than that read. Webhook reads share the page budget; over it,
+        or when rate-limited, DonateGgBusyError is raised so the task can retry.
         """
         if not settings.DONATE_GG_PARTNER_ORGANIZATION:
             return 0
+        recheck_after = timedelta(0) if after_webhook else self.RECHECK_AFTER
         rfp = (
-            self._pending_rfps(timezone.now())
+            self._pending_rfps(timezone.now(), recheck_after)
             .filter(grant__unified_document__posts__pk=post_id)
             .first()
         )
-        if rfp is None or not self._take_page_read():
+        if rfp is None:
+            return 0
+
+        def take_request():
+            if self._take_page_read():
+                return True
+            if after_webhook:
+                raise DonateGgBusyError
+            return False
+
+        if not take_request():
             return 0
         try:
-            return self._sync_rfp(*rfp, take_request=self._take_page_read)
+            return self._sync_rfp(*rfp, take_request=take_request)
         except requests.HTTPError:
+            if after_webhook:
+                raise DonateGgBusyError from None
             logger.warning("Donate.gg rate limit reached; RFP %s not read", post_id)
             return 0
 
@@ -270,9 +294,9 @@ class DonateGgService:
         )
 
     @classmethod
-    def _pending_rfps(cls, now):
+    def _pending_rfps(cls, now, recheck_after=RECHECK_AFTER):
         """(post, pool, last checked) for partner RFPs, least recently checked first."""
-        cutoff = now - cls.RECHECK_AFTER
+        cutoff = now - recheck_after
         candidates = cls._partner_pools().filter(
             Q(donate_gg_checked_at__isnull=True) | Q(donate_gg_checked_at__lt=cutoff)
         )
