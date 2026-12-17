@@ -4,6 +4,7 @@ from .circle_wallet_view import DepositAddressView
 from .circle_webhook_view import CircleWebhookView
 from .coinbase_view import CoinbaseViewSet
 from .daf_grant_view import DafGrantViewSet
+from .donate_gg_coin_view import DonateGgCoinViewSet
 from .donate_gg_webhook_view import DonateGgWebhookView
 from .endaoment_auth_views import (
     EndaomentCallbackView,
@@ -27,6 +28,7 @@ __all__ = [
     "CoinbaseViewSet",
     "DafGrantViewSet",
     "DepositAddressView",
+    "DonateGgCoinViewSet",
     "DonateGgWebhookView",
     "EndaomentCallbackView",
     "EndaomentConnectView",
