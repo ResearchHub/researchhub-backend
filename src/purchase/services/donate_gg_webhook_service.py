@@ -94,8 +94,15 @@ class DonateGgWebhookService:
         delay = DonateGgService.WEBHOOK_REFRESH_DELAY.total_seconds()
         queued = []
         for post_id in self._research_ids(event.get("data")):
-            if cache.add(f"donate_gg_webhook_refresh:{post_id}", 1, timeout=delay):
-                self.refresh_task.apply_async((post_id,), countdown=delay)
+            key = f"donate_gg_webhook_refresh:{post_id}"
+            if cache.add(key, 1, timeout=delay):
+                try:
+                    self.refresh_task.apply_async((post_id,), countdown=delay)
+                except Exception:
+                    # Nothing was queued, so Donate.gg's retry of this delivery
+                    # must be able to queue it.
+                    cache.delete(key)
+                    raise
                 queued.append(post_id)
         return queued
 
