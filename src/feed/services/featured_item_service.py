@@ -1,7 +1,7 @@
 from collections.abc import Callable
 
-from django.db import IntegrityError, transaction
-from django.db.models import Exists, Max, OuterRef, Q, QuerySet
+from django.db import transaction
+from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 from feed.models import FeaturedItem
@@ -44,82 +44,80 @@ class FeaturedItemService:
             FeaturedItem.objects.filter(item_type=item_type)
             .filter(self._open_document_q(item_type, "unified_document"))
             .select_related("unified_document")
+            .prefetch_related(
+                "unified_document__posts__created_by__author_profile",
+                "unified_document__grants",
+            )
             .order_by("position", "id")
         )
 
-    def add(
-        self, item_type: str, unified_document_id: int, added_by: User
-    ) -> FeaturedItem:
-        """Add an open RFP or proposal to the end of its Featured list."""
-        self._check_item_type(item_type)
-        with transaction.atomic():
-            rows = FeaturedItem.objects.select_for_update().filter(item_type=item_type)
-            # Evaluate to take the row locks before reading the max position.
-            list(rows.values_list("id", flat=True))
+    def replace(
+        self, item_type: str, unified_document_ids: list[int], added_by: User
+    ) -> list[FeaturedItem]:
+        """Make the open Featured list of one type exactly ``unified_document_ids``.
 
-            if rows.filter(unified_document_id=unified_document_id).exists():
-                raise FeaturedItemError("This item is already featured.")
-            is_open = (
-                ResearchhubUnifiedDocument.objects.filter(pk=unified_document_id)
-                .filter(self._open_document_q(item_type))
-                .exists()
-            )
-            if not is_open:
-                raise FeaturedItemError(self._not_open_message(item_type))
-
-            max_position = rows.aggregate(value=Max("position"))["value"] or 0
-            try:
-                with transaction.atomic():
-                    item = FeaturedItem.objects.create(
-                        item_type=item_type,
-                        unified_document_id=unified_document_id,
-                        position=max_position + 1,
-                        added_by=added_by,
-                    )
-            except IntegrityError as error:
-                raise FeaturedItemError("This item is already featured.") from error
-
-            self._invalidate_on_commit(item_type)
-        return item
-
-    def remove(self, featured_item_id: int) -> None:
-        """Remove an item from the Featured list. Raises DoesNotExist if missing."""
-        with transaction.atomic():
-            item = FeaturedItem.objects.select_for_update().get(pk=featured_item_id)
-            item_type = item.item_type
-            item.delete()
-            self._invalidate_on_commit(item_type)
-
-    def reorder(self, item_type: str, ids: list[int]) -> list[FeaturedItem]:
-        """Set the order of the open items of one type.
-
-        ``ids`` must hold every item ``list_items`` returns, each once. Items
-        that are no longer open keep their relative order after the open ones,
-        so they come back in place if their RFP or proposal reopens.
+        One save from the moderator page: adds, removes and the new order go in
+        together, so the homepage changes once. Every id must be an open item
+        of this type, each once. Items that are no longer open stay after the
+        open ones, so they come back in place if their RFP or proposal reopens.
         """
         self._check_item_type(item_type)
+        if len(unified_document_ids) != len(set(unified_document_ids)):
+            raise FeaturedItemError("An item is in the list twice.")
+
         with transaction.atomic():
             rows = list(
                 FeaturedItem.objects.select_for_update()
                 .filter(item_type=item_type)
                 .order_by("position", "id")
             )
-            open_ids = set(self.list_items(item_type).values_list("id", flat=True))
-            if len(ids) != len(set(ids)) or set(ids) != open_ids:
-                raise FeaturedItemError(
-                    "The list changed while you were editing. Reload and try again."
-                )
+            open_document_ids = set(
+                ResearchhubUnifiedDocument.objects.filter(pk__in=unified_document_ids)
+                .filter(self._open_document_q(item_type))
+                .values_list("id", flat=True)
+            )
+            if len(open_document_ids) != len(unified_document_ids):
+                raise FeaturedItemError(self._not_open_message(item_type))
 
-            by_id = {row.id: row for row in rows}
-            closed = [row for row in rows if row.id not in open_ids]
-            ordered = [by_id[item_id] for item_id in ids] + closed
+            open_row_ids = set(self.list_items(item_type).values_list("id", flat=True))
+            by_document = {row.unified_document_id: row for row in rows}
+            wanted = set(unified_document_ids)
+
+            removed = [
+                row.id
+                for row in rows
+                if row.id in open_row_ids and row.unified_document_id not in wanted
+            ]
+            if removed:
+                FeaturedItem.objects.filter(id__in=removed).delete()
+
+            ordered = []
+            created = False
+            for document_id in unified_document_ids:
+                row = by_document.get(document_id)
+                if row is None:
+                    row = FeaturedItem.objects.create(
+                        item_type=item_type,
+                        unified_document_id=document_id,
+                        position=0,
+                        added_by=added_by,
+                    )
+                    created = True
+                ordered.append(row)
+            closed = [
+                row
+                for row in rows
+                if row.id not in open_row_ids and row.unified_document_id not in wanted
+            ]
+
             changed = []
-            for position, row in enumerate(ordered, start=1):
+            for position, row in enumerate(ordered + closed, start=1):
                 if row.position != position:
                     row.position = position
                     changed.append(row)
             if changed:
                 FeaturedItem.objects.bulk_update(changed, ["position", "updated_date"])
+            if removed or created or changed:
                 self._invalidate_on_commit(item_type)
 
         return list(self.list_items(item_type))
