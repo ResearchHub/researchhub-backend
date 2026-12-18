@@ -11,6 +11,7 @@ from django.db.models.functions import Coalesce
 from purchase.models import (
     Balance,
     FundingPool,
+    Grant,
     Purchase,
     UsdFundraiseContribution,
 )
@@ -25,6 +26,8 @@ logger = logging.getLogger(__name__)
 # Balance amounts carry 10 decimal places; refunds round down to it so the
 # refunded total never exceeds what the pool holds.
 RSC_QUANTUM = Decimal("0.0000000001")
+
+REFUNDABLE_GRANT_STATUSES = (Grant.CLOSED, Grant.COMPLETED)
 
 DAF_REFUND_CSV_HEADERS = [
     "funding_pool_id",
@@ -147,7 +150,8 @@ class FundingPoolRefundService:
         """
         Close the pool and refund its unallocated money to contributors.
 
-        The RFP must be closed first. Runs in one transaction with the pool
+        The RFP must be closed (or completed) first; an expired RFP whose
+        status is still open does not count. Runs in one transaction with the pool
         row locked, and the plan is built after the lock, so two requests at
         once cannot refund the same money twice.
 
@@ -164,7 +168,9 @@ class FundingPoolRefundService:
                 .select_related("grant")
                 .get(id=pool.id)
             )
-            if pool.grant.is_active():
+            # A deadline passing does not close an RFP: its pool can still be
+            # allocated. Only a closed (or completed) RFP can be refunded.
+            if pool.grant.status not in REFUNDABLE_GRANT_STATUSES:
                 raise ValueError("Close the RFP before refunding its funding pool")
 
             plan = self.build_plan(pool)

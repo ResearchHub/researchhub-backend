@@ -1,8 +1,10 @@
+from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.contenttypes.models import ContentType
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from purchase.models import (
@@ -146,6 +148,19 @@ class FundingPoolRefundServiceTests(FundingPoolRefundSetupMixin, TestCase):
         self.assertEqual(self.pool.status, FundingPool.OPEN)
         self.assertEqual(self.pool.amount_holding, Decimal(600))
         self.assertEqual(alice.get_available_balance(), Decimal(346))
+
+    def test_refund_rejects_expired_rfp_that_is_still_open(self):
+        # Arrange
+        self._contribute("alice", 600)
+        self.grant.end_date = timezone.now() - timedelta(days=1)
+        self.grant.save(update_fields=["end_date"])
+
+        # Act / Assert
+        with self.assertRaises(ValueError):
+            self.refund_service.refund(self.pool, refunded_by=self.creator)
+
+        self.pool.refresh_from_db()
+        self.assertEqual(self.pool.amount_holding, Decimal(600))
 
     def test_second_refund_pays_nothing(self):
         # Arrange
