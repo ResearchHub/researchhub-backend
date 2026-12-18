@@ -35,6 +35,7 @@ import user.views
 from analytics.views import AmplitudeWebhookView
 from feed.views import (
     ActivityFeedViewSet,
+    FeaturedItemViewSet,
     FeedViewSet,
     FundingFeedViewSet,
     GrantFeedViewSet,
@@ -47,6 +48,7 @@ from organizations.views import NonprofitFundraiseLinkViewSet, NonprofitOrgViewS
 from purchase.views import (
     CircleWebhookView,
     DepositAddressView,
+    DonateGgWebhookView,
     EndaomentCallbackView,
     EndaomentConnectView,
     EndaomentDisconnectView,
@@ -101,6 +103,12 @@ router.register(
 
 router.register(r"purchase", purchase.views.PurchaseViewSet, basename="purchase")
 
+router.register(
+    r"donate_gg_coin",
+    purchase.views.DonateGgCoinViewSet,
+    basename="donate_gg_coin",
+)
+
 router.register(r"endaoment", EndaomentViewSet, basename="endaoment")
 
 router.register(r"transactions", purchase.views.BalanceViewSet, basename="transactions")
@@ -137,6 +145,8 @@ router.register(r"note", note_views.NoteViewSet, basename="notes")
 
 router.register(r"note_content", note_views.NoteContentViewSet, basename="note_content")
 
+router.register(r"note_draft", note_views.NoteDraftViewSet, basename="note_draft")
+
 router.register(
     r"note_template", note_views.NoteTemplateViewSet, basename="note_template"
 )
@@ -168,6 +178,8 @@ router.register(
 
 router.register(r"fundraise", purchase.views.FundraiseViewSet, basename="fundraise")
 
+router.register(r"daf_grant", purchase.views.DafGrantViewSet, basename="daf_grant")
+
 router.register(r"funder", purchase.views.FunderViewSet, basename="funder")
 
 router.register(
@@ -185,6 +197,8 @@ router.register(r"moderator_feed", ModeratorFeedViewSet, basename="moderator_fee
 router.register(r"funding_feed", FundingFeedViewSet, basename="funding_feed")
 
 router.register(r"grant_feed", GrantFeedViewSet, basename="grant_feed")
+
+router.register(r"featured_items", FeaturedItemViewSet, basename="featured_items")
 
 router.register(r"journal_v2_feed", JournalV2FeedViewSet, basename="journal_v2_feed")
 
@@ -206,6 +220,7 @@ urlpatterns = [
         EmailUnsubscribeView.as_view(),
         name="email_unsubscribe",
     ),
+    path("api/user/", include("user.urls")),
     re_path(r"^api/", include(router.urls)),
     # Nested routes for list items
     path(
@@ -317,12 +332,8 @@ urlpatterns = [
         name="asset_upload",
     ),
     path("robots.txt", researchhub.views.robots_txt, name="robots_txt"),
-    # OAuth 2.0 authorization server metadata
-    path(
-        ".well-known/oauth-authorization-server",
-        oauth.views.AuthorizationServerMetadataView.as_view(),
-        name="oauth_authorization_server_metadata",
-    ),
+    # OAuth 2.0 authorization server
+    path("", include("oauth.urls")),
     #
     # Webhooks
     #
@@ -335,6 +346,11 @@ urlpatterns = [
         "webhooks/circle/",
         CircleWebhookView.as_view(),
         name="circle_webhook",
+    ),
+    path(
+        "webhooks/donate-gg/",
+        DonateGgWebhookView.as_view(),
+        name="donate_gg_webhook",
     ),
     path(
         "webhooks/persona/",

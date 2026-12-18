@@ -58,13 +58,16 @@ class ResearchhubPostQuerySet(models.QuerySet):
         self,
         user: User | None,
         shared_unified_document_id: int | None = None,
+        *,
+        privileged: bool = True,
     ) -> ResearchhubPostQuerySet:
         """Restrict to posts the given user is allowed to see.
 
         Anonymous users only see public posts that cleared moderation. Authors
         can see their own posts. Grant creators and document-permission users
-        can see private posts after moderation clears; ``NO_ACCESS`` still wins.
-        Moderators and hub editors can see all posts.
+        can see private posts after moderation clears; `NO_ACCESS` still wins.
+        Moderators and hub editors can see all posts, unless `privileged` is
+        False, as for delegated OAuth access, which never carries these privileges.
 
         Grant posts do not use unified-document moderation status. Their backing
         document stays approved, so ``Grant.status`` decides whether they cleared.
@@ -86,7 +89,7 @@ class ResearchhubPostQuerySet(models.QuerySet):
         if user is None or not getattr(user, "is_authenticated", False):
             return self.filter(public | shared)
 
-        if user.is_moderator_or_editor():
+        if privileged and user.is_moderator_or_editor():
             return self
 
         moderation_approved = self._moderation_approved_filter()
@@ -125,6 +128,15 @@ class ResearchhubPostQuerySet(models.QuerySet):
 
 
 class ResearchhubPost(AbstractGenericReactionModel):
+    external_source_id = models.CharField(
+        max_length=128,
+        null=True,
+        blank=True,
+        unique=True,
+        help_text=(
+            "Namespaced source key for rerunnable imports; never derived from title."
+        ),
+    )
     authors = models.ManyToManyField(
         Author,
         related_name="authored_posts",
@@ -302,6 +314,17 @@ class ResearchhubPost(AbstractGenericReactionModel):
 
     def get_discussion_count(self):
         return self.rh_threads.get_discussion_count()
+
+    @classmethod
+    def get_discussion_counts_by_id(cls, post_ids: list[int]) -> dict[int, int]:
+        """``get_discussion_count`` for each of ``post_ids`` in one query."""
+        if not post_ids:
+            return {}
+        counts = RhCommentThreadModel.objects.filter(
+            content_type=ContentType.objects.get_for_model(cls),
+            object_id__in=post_ids,
+        ).get_discussion_counts_by_object()
+        return {post_id: counts.get(post_id, 0) for post_id in post_ids}
 
     def reset_post_authors(self, author_ids: list[int]) -> None:
         """Credit the given authors in the order received, dropping any others."""

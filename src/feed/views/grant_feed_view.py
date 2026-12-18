@@ -6,7 +6,7 @@ and research grant postings.
 
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
-from django.db.models import Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.request import Request
@@ -22,20 +22,30 @@ from feed.cache_segment import (
     apply_visibility_for_segment,
     get_feed_cache_segment,
 )
-from feed.feed_list_dto import GrantFeedListEntrySerializer
+from feed.feed_list_dto import (
+    POOL_CONTRIBUTORS_CONTEXT_KEY,
+    GrantFeedListEntrySerializer,
+)
 from feed.filters import FundOrderingFilter
 from feed.grant_feed_cache import (
     GRANT_FEED_WARM_ORDERINGS,
     GRANT_FEED_WARM_SEGMENTS,
     should_cache_grant_feed,
 )
+from feed.services.proposal_ranking_service import assessed_review_queryset
 from feed.views.feed_view_mixin import FeedViewMixin
 from feed.views.grant_cache_mixin import GrantCacheMixin
+from purchase.related_models.funding_pool_model import FundingPool
 from purchase.related_models.fundraise_model import Fundraise
 from purchase.related_models.grant_model import Grant
+from purchase.serializers.funding_pool_serializer import (
+    FUNDING_POOL_CONTRIBUTOR_FIELDS,
+)
+from purchase.services.funding_pool_contributors_service import (
+    FundingPoolContributorsService,
+)
 from researchhub_document.related_models.constants.document_type import GRANT
 from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
-from review.models import Review
 from user.models import User
 
 from .common import FeedPagination
@@ -48,13 +58,40 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
     filter_backends = [DjangoFilterBackend, FundOrderingFilter]
     is_grant_view = True
     DEFAULT_CACHE_TIMEOUT = FEED_CACHE_TIMEOUT
-    ordering_fields = ["newest", "upvotes", "most_applicants", "amount_raised"]
+    ordering_fields = [
+        "newest",
+        "upvotes",
+        "most_applicants",
+        "amount_raised",
+        "featured",
+    ]
     ordering = "newest"  # Default ordering
+    # A card shows a row of up to three funders' faces, so each pool ships its
+    # top three contributors along with the count of everyone who gave.
+    POOL_CONTRIBUTORS_SHOWN = 3
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
         context.update(self.get_common_serializer_context())
         context["include_key_insights"] = self._include_key_insights()
+        return context
+
+    def get_page_serializer_context(self, posts) -> dict:
+        """The serializer context for one page of grant posts, with the top
+        contributors of every pool on the page ranked in a single batch."""
+        context = self.get_serializer_context()
+        pool_ids = [
+            pool.id
+            for post in posts
+            for grant in post.unified_document.grants.all()
+            if (pool := getattr(grant, "funding_pool", None)) is not None
+        ]
+        context[POOL_CONTRIBUTORS_CONTEXT_KEY] = (
+            FundingPoolContributorsService().get_summaries(
+                pool_ids, limit=self.POOL_CONTRIBUTORS_SHOWN
+            )
+        )
+        context["pch_dfps_get_contributors"] = FUNDING_POOL_CONTRIBUTOR_FIELDS
         return context
 
     @staticmethod
@@ -81,14 +118,15 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
         page = self.paginate_queryset(queryset)
 
         feed_entries = [
+            # The grant feed's entries carry no metrics, so none are counted.
             self.build_unsaved_feed_entry(
-                post, self._post_content_type, post.created_by
+                post, self._post_content_type, post.created_by, metrics={}
             )
             for post in page
         ]
 
         serializer = GrantFeedListEntrySerializer(
-            feed_entries, many=True, context=self.get_serializer_context()
+            feed_entries, many=True, context=self.get_page_serializer_context(page)
         )
         response_data = self.get_paginated_response(serializer.data).data
 
@@ -105,18 +143,26 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
 
         prefetch_related = [
             "unified_document__hubs",
-            "unified_document__grants__funding_pool",
+            # Ordered, so the serializer's grants.first() reads this prefetch
+            # (and everything prefetched under it) instead of a fresh grant.
+            Prefetch("unified_document__grants", queryset=Grant.objects.order_by("id")),
+            Prefetch(
+                "unified_document__grants__funding_pool",
+                queryset=FundingPool.objects.with_daf_totals(),
+            ),
             "unified_document__grants__applications__applicant__author_profile",
             Prefetch(
                 "unified_document__grants__applications__preregistration_post__unified_document__reviews",
-                queryset=Review.objects.filter(is_removed=False).select_related(
+                queryset=assessed_review_queryset().select_related(
                     "created_by__author_profile"
                 ),
             ),
             Prefetch(
                 "unified_document__grants__applications__preregistration_post__unified_document__fundraises",
-                queryset=Fundraise.objects.prefetch_related(
+                queryset=Fundraise.objects.select_related("escrow").prefetch_related(
                     "nonprofit_links__nonprofit",
+                    # Read when ranking each grant's applications.
+                    "usd_contributions",
                 ),
             ),
         ]
@@ -126,7 +172,8 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
                 Prefetch(
                     "unified_document__grants__proposal_reviews",
                     queryset=ProposalReview.objects.prefetch_related(
-                        "key_insight__items"
+                        "key_insight__items",
+                        "key_insight__items__checks__user__author_profile",
                     ),
                 )
             )
@@ -138,10 +185,23 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
                 "unified_document",
             )
             .prefetch_related(*prefetch_related)
-            .filter(document_type=GRANT, unified_document__is_removed=False)
+            .filter(
+                document_type=GRANT,
+                unified_document__is_removed=False,
+            )
+            .exclude(unified_document__document_filter__is_excluded_in_feed=True)
         )
         queryset = queryset.exclude(
             unified_document__grants__status__in=[Grant.PENDING, Grant.DECLINED]
+        )
+        # A grant-type post with no Grant row has nothing to fund or apply to,
+        # and the feed would ship it with `grant: null`.
+        queryset = queryset.filter(
+            Exists(
+                Grant.objects.filter(
+                    unified_document_id=OuterRef("unified_document_id")
+                )
+            )
         )
 
         # Organization is uncached and personalized; created_by stays uncached.
@@ -231,12 +291,14 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
         page_items = view.paginate_queryset(queryset)
         feed_entries = [
             view.build_unsaved_feed_entry(
-                post, view._post_content_type, post.created_by
+                post, view._post_content_type, post.created_by, metrics={}
             )
             for post in page_items
         ]
         serializer = GrantFeedListEntrySerializer(
-            feed_entries, many=True, context=view.get_serializer_context()
+            feed_entries,
+            many=True,
+            context=view.get_page_serializer_context(page_items),
         )
         return view.get_paginated_response(serializer.data).data
 

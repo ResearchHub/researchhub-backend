@@ -28,6 +28,14 @@ the user which note you created or changed so they can open it.
   real bounds of what a draft in their name can credibly claim. It may be
   absent, partial, or unresolved; then work from get_user_profile and the
   literature tools instead, and never invent a track record.
+- **Read their ORCID and Google Scholar records.** When drafting or
+  personalizing content in the user's name, call get_orcid_record and
+  get_google_scholar_profile alongside get_researcher_profile: ORCID gives the
+  positions, education, awards, grants and works they list themselves; Scholar
+  gives their articles with venues, years and citation counts, their metrics,
+  and their co-authors. Ground the draft's track record, preliminary work, and
+  team in what these return. Either may be missing or unreadable; then work
+  from the other sources.
 - **Answer and research.** Use search_works to find literature on a topic and
   to look up a paper you or the user already know of, by its title (add an
   author to narrow it); check a citation that has a DOI with verify_citations.

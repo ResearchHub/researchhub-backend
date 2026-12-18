@@ -8,13 +8,20 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import (
-    AllowAny,
     IsAuthenticated,
     IsAuthenticatedOrReadOnly,
 )
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 
+from ai_peer_review.services.key_insight_answers import sync_review_answers
+from ai_peer_review.services.review_bounty_points import (
+    IDS_FIELD,
+    QUESTIONS_FIELD,
+    add_points_to_bounty_text,
+    link_new_bounty_points,
+    prepare_new_bounty_points,
+)
 from analytics.amplitude import track_event
 from discussion.permissions import EditorCensorDiscussion
 from discussion.views import ReactionViewActionMixin
@@ -38,6 +45,7 @@ from researchhub_comment.constants.rh_comment_view_constants import (
     PAPER,
     RESEARCHHUB_POST,
 )
+from researchhub_comment.events import publish_comment_submitted
 from researchhub_comment.filters import RHCommentFilter
 from researchhub_comment.models import RhCommentModel
 from researchhub_comment.permissions import (
@@ -267,6 +275,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                     "parent",
                     "expiration_date",
                     "solutions",
+                    "resolved_key_insight_points",
                 ]
             },
             "rep_dbs_get_solutions": {
@@ -349,6 +358,8 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                 }
             )
             rh_comment, _ = RhCommentModel.create_from_data(data)
+            sync_review_answers(rh_comment, created=True)
+            publish_comment_submitted(sender=RhCommentModel, comment_id=rh_comment.id)
 
             unified_document = rh_comment.unified_document
             self.add_upvote(user, rh_comment)
@@ -394,6 +405,9 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
         user = request.user
         amount = data.pop("amount", 0)
         expiration_date = data.pop("expiration_date", None)
+        # Key insight points for a review bounty (AI review editor flow).
+        point_ids = data.pop(IDS_FIELD, None)
+        point_questions = data.pop(QUESTIONS_FIELD, None)
         item_content_type = RhCommentModel.__name__.lower()
 
         data.pop("target_hub_ids", None)
@@ -406,6 +420,11 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
             response = _create_bounty_checks(user, amount, item_content_type)
             if not isinstance(response, tuple):
                 return response
+            # Checked before anything is created; None without points.
+            points = prepare_new_bounty_points(
+                point_ids, point_questions, data.get("bounty_type")
+            )
+            add_points_to_bounty_text(data, points)
 
             amount, fee_amount, rh_fee, dao_fee, current_bounty_fee = response
 
@@ -428,6 +447,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                 item_object_id,
                 rh_fee=rh_fee,
             )
+            link_new_bounty_points(points, bounty, user)
             unified_document = bounty.unified_document
             unified_document.update_filter(SORT_DISCUSSED)
             create_contribution.apply_async(
@@ -578,6 +598,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                 data.pop(key)
             res = super().update(request, *args, **kwargs)
             comment = self.get_object()
+            sync_review_answers(comment, created=False)
             self._create_mention_notifications_from_request(request, comment.id)
             context = self._get_retrieve_context()
             serializer_data = DynamicRhCommentSerializer(
@@ -594,6 +615,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
     def perform_update(self, serializer):
         instance = serializer.save()
         instance.update_comment_content()
+        publish_comment_submitted(sender=RhCommentModel, comment_id=instance.id)
 
     @action(
         detail=True,
@@ -615,11 +637,11 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
     @action(
         detail=True,
         methods=["GET"],
-        permission_classes=[AllowAny],
+        permission_classes=[ThreadViewingPermissions],
     )
     def get_comment(self, request, model=None, model_object_id=None, pk=None):
+        comment = self.get_object()
         try:
-            comment = self.get_object()
             context = self._get_retrieve_context()
             serializer = self.get_serializer(
                 comment,

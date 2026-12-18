@@ -1,30 +1,42 @@
 from decimal import Decimal
-from typing import TYPE_CHECKING, TypedDict
 
 from django.contrib.contenttypes.fields import GenericRelation
 from django.db import models
-from django.db.models import DecimalField, Sum
-from django.db.models.functions import Cast
+from django.db.models import OuterRef, Q, Subquery, Sum
+from django.db.models.functions import Coalesce
 
-from purchase.related_models.purchase_model import Purchase
 from utils.models import DefaultModel
 
-if TYPE_CHECKING:
-    # Provides a hint to mypy that User is available in this module to avoid error
-    from user.models import User
 
-# Purchase.amount is stored as text; cast it before summing.
-RSC_AMOUNT_FIELD = DecimalField(max_digits=19, decimal_places=10)
+class FundingPoolQuerySet(models.QuerySet):
+    def with_daf_totals(self):
+        """Annotate DAF raised / distributed cents so list endpoints serialize
+        the pool's DAF fields without a query per pool."""
+        from purchase.related_models.usd_fundraise_contribution_model import (
+            UsdFundraiseContribution,
+        )
 
-
-class FundingPoolContributor(TypedDict):
-    user: User
-    total_rsc: Decimal
-
-
-class FundingPoolContributorsSummary(TypedDict):
-    total: int
-    top: list[FundingPoolContributor]
+        raised = (
+            UsdFundraiseContribution.objects.filter(
+                funding_pool_id=OuterRef("pk"), is_refunded=False
+            )
+            .values("funding_pool_id")
+            .annotate(total=Sum("amount_cents"))
+            .values("total")
+        )
+        distributed = (
+            UsdFundraiseContribution.objects.filter(
+                source_contribution__funding_pool_id=OuterRef("pk"),
+                is_refunded=False,
+            )
+            .values("source_contribution__funding_pool_id")
+            .annotate(total=Sum("amount_cents"))
+            .values("total")
+        )
+        return self.annotate(
+            annotated_daf_raised_cents=Coalesce(Subquery(raised), 0),
+            annotated_daf_distributed_cents=Coalesce(Subquery(distributed), 0),
+        )
 
 
 class FundingPool(DefaultModel):
@@ -71,12 +83,21 @@ class FundingPool(DefaultModel):
         max_length=32,
         db_comment="Whether the pool accepts contributions and distributions",
     )
+    # Partner-reported lifetime donations, independent of allocatable balances.
+    donate_gg_raised_usd = models.DecimalField(
+        max_digits=19, decimal_places=6, default=0, editable=False
+    )
+    donate_gg_live = models.BooleanField(null=True, editable=False)
+    donate_gg_checked_at = models.DateTimeField(null=True, editable=False)
+
     purchases = GenericRelation(
         "purchase.Purchase",
         object_id_field="object_id",
         content_type_field="content_type",
         related_query_name="funding_pool",
     )
+
+    objects = FundingPoolQuerySet.as_manager()
 
     class Meta:
         indexes = [
@@ -91,33 +112,61 @@ class FundingPool(DefaultModel):
         """Total RSC ever contributed: holding + distributed."""
         return self.amount_holding + self.amount_distributed
 
-    def get_contributors_summary(
-        self, limit: int = 5
-    ) -> FundingPoolContributorsSummary:
-        """Rank contributors by total RSC given; ``top`` holds the first ``limit``."""
-        from user.models import User
+    @property
+    def accepts_daf(self) -> bool:
+        """Whether donors can give from a donor-advised fund (Endaoment)."""
+        from purchase.related_models.grant_model import Grant
 
-        totals_by_user = (
-            self.purchases.filter(
-                purchase_type=Purchase.FUNDING_POOL_CONTRIBUTION,
-                paid_status=Purchase.PAID,
-            )
-            .values("user_id")
-            .annotate(total_rsc=Sum(Cast("amount", RSC_AMOUNT_FIELD)))
-            .order_by("-total_rsc")
-        )
-        top_rows = list(totals_by_user[:limit])
-        users = User.objects.select_related("author_profile").in_bulk(
-            [row["user_id"] for row in top_rows]
+        grant = self.grant
+        return bool(grant.accepts_daf) and grant.funding_mechanism != Grant.AWARD
+
+    def _daf_totals(self) -> tuple[int, int]:
+        """(raised, distributed) DAF cents, from annotations when present,
+        else one query (cached on the instance)."""
+        raised = getattr(self, "annotated_daf_raised_cents", None)
+        distributed = getattr(self, "annotated_daf_distributed_cents", None)
+        if raised is not None and distributed is not None:
+            return int(raised), int(distributed)
+
+        cached = getattr(self, "_daf_totals_cache", None)
+        if cached is not None:
+            return cached
+
+        from purchase.related_models.usd_fundraise_contribution_model import (
+            UsdFundraiseContribution,
         )
 
-        return {
-            "total": totals_by_user.count(),
-            "top": [
-                {"user": users[row["user_id"]], "total_rsc": row["total_rsc"]}
-                for row in top_rows
-            ],
-        }
+        in_pool = Q(funding_pool_id=self.id)
+        allocated_from_pool = Q(source_contribution__funding_pool_id=self.id)
+        totals = UsdFundraiseContribution.objects.filter(
+            in_pool | allocated_from_pool,
+            is_refunded=False,
+        ).aggregate(
+            raised=Coalesce(Sum("amount_cents", filter=in_pool), 0),
+            distributed=Coalesce(Sum("amount_cents", filter=allocated_from_pool), 0),
+        )
+        self._daf_totals_cache = (totals["raised"], totals["distributed"])
+        return self._daf_totals_cache
+
+    def refresh_from_db(self, *args, **kwargs):
+        self.__dict__.pop("_daf_totals_cache", None)
+        self.__dict__.pop("annotated_daf_raised_cents", None)
+        self.__dict__.pop("annotated_daf_distributed_cents", None)
+        super().refresh_from_db(*args, **kwargs)
+
+    def daf_raised_cents(self) -> int:
+        """Dollars (cents) given to this pool from donor-advised funds."""
+        return self._daf_totals()[0]
+
+    def daf_distributed_cents(self) -> int:
+        """Dollars (cents) of this pool's DAF gifts allocated to proposals.
+        Allocations on closed proposals are refunded, so they drop out and the
+        dollars return to the pool."""
+        return self._daf_totals()[1]
+
+    def daf_holding_cents(self) -> int:
+        """Dollars (cents) of DAF gifts still available to allocate."""
+        return self.daf_raised_cents() - self.daf_distributed_cents()
 
     @property
     def is_valid_for_contribution(self) -> bool:

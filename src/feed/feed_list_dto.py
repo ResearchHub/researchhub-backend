@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Any
 
 from django.core.exceptions import ObjectDoesNotExist
@@ -14,9 +15,13 @@ from feed.serializers import (
     SlimAuthorSerializer,
     _grant_amount,
 )
-from purchase.models import Fundraise
+from feed.services.proposal_ranking_service import ProposalRankingService
+from purchase.models import Fundraise, Grant
 from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
+from purchase.serializers.funding_pool_serializer import (
+    serialize_funding_pool_contributors,
+)
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
@@ -29,10 +34,6 @@ from researchhub_document.related_models.researchhub_unified_document_model impo
     ResearchhubUnifiedDocument,
 )
 from user.serializers import DynamicUserSerializer
-
-
-def _assessed_reviews(queryset):
-    return queryset.filter(is_assessed=True, is_removed=False)
 
 
 class SlimReviewSerializer(serializers.Serializer):
@@ -59,20 +60,31 @@ class SlimReviewSerializer(serializers.Serializer):
         }
 
 
-def serialize_fund_feed_metrics(item, item_content_type):
-    """Metrics subset used by grant/funding feed cards."""
+def serialize_fund_feed_metrics(
+    item, item_content_type, *, discussion_count=None, review_details=None
+):
+    """Metrics subset used by grant/funding feed cards.
+
+    A feed that counted a whole page at once passes the item's
+    ``discussion_count`` and ``review_details``, saving a query for each."""
     metrics = {}
     if hasattr(item, "score"):
         metrics["votes"] = getattr(item, "score", 0)
 
-    if hasattr(item, "get_discussion_count"):
+    if discussion_count is not None:
+        metrics["replies"] = discussion_count
+    elif hasattr(item, "get_discussion_count"):
         metrics["replies"] = item.get_discussion_count()
 
     if hasattr(item, "children_count"):
         metrics["replies"] = getattr(item, "children_count", 0)
 
     if hasattr(item, "unified_document") and item.unified_document is not None:
-        metrics["review_metrics"] = item.unified_document.get_review_details()
+        metrics["review_metrics"] = (
+            review_details
+            if review_details is not None
+            else item.unified_document.get_review_details()
+        )
 
     base_votes = metrics.get("votes", 0)
     metrics["adjusted_score"] = calculate_adjusted_score(base_votes, {})
@@ -153,7 +165,7 @@ def _serialize_slim_nonprofit(
     return {"id": nonprofit.id, "name": nonprofit.name}
 
 
-def _serialize_slim_application_fundraise(application):
+def _serialize_slim_application_fundraise(application, grant):
     post = application.preregistration_post
     if not post or not hasattr(post, "unified_document") or not post.unified_document:
         return None
@@ -167,23 +179,25 @@ def _serialize_slim_application_fundraise(application):
         return None
     fundraise = fundraises[0]
 
-    usd_goal = float(fundraise.goal_amount)
-    try:
-        rsc_goal = RscExchangeRate.usd_to_rsc(usd_goal)
-    except AttributeError:
-        rsc_goal = None
-
     reviews = [
-        SlimReviewSerializer(r).data for r in _assessed_reviews(ud.reviews.all())
+        SlimReviewSerializer(r).data
+        for r in ud.reviews.all()
+        if r.is_assessed and not r.is_removed
     ]
-
-    return {
+    data = {
         "id": fundraise.id,
         "title": post.title,
-        "goal_amount": {"usd": usd_goal, "rsc": rsc_goal},
         "nonprofit": _serialize_slim_nonprofit(fundraise),
         "reviews": reviews,
     }
+    if grant.funding_mechanism != Grant.AWARD:
+        usd_goal = float(fundraise.goal_amount)
+        try:
+            rsc_goal = RscExchangeRate.usd_to_rsc(usd_goal)
+        except AttributeError:
+            rsc_goal = None
+        data["goal_amount"] = {"usd": usd_goal, "rsc": rsc_goal}
+    return data
 
 
 def _serialize_application_key_insight(application, review_by_ud):
@@ -223,8 +237,11 @@ def serialize_slim_grant_applications(grant, context):
     if include_key_insights:
         review_by_ud = {r.unified_document_id: r for r in grant.proposal_reviews.all()}
 
+    applications = ProposalRankingService().sort_grant_applications(
+        grant.applications.all()
+    )
     application_data = []
-    for application in grant.applications.all():
+    for application in applications:
         author_profile = getattr(application.applicant, "author_profile", None)
         if not author_profile:
             continue
@@ -246,7 +263,12 @@ def serialize_slim_grant_applications(grant, context):
                 if application.preregistration_post
                 else None
             ),
-            "fundraise": _serialize_slim_application_fundraise(application),
+            "preregistration_post_slug": (
+                application.preregistration_post.slug
+                if application.preregistration_post
+                else None
+            ),
+            "fundraise": _serialize_slim_application_fundraise(application, grant),
         }
         if include_key_insights:
             entry["key_insight"] = _serialize_application_key_insight(
@@ -265,14 +287,39 @@ def _rsc_usd_amount(rsc_amount):
     return {"rsc": rsc_amount, "usd": usd_amount}
 
 
-def _serialize_slim_funding_pool(pool):
-    return {
+# Serializer context key for a page's pool contributors (pool id -> summary).
+# The grant feed's view ranks them for the whole page in one batch, so a pool
+# ships its contributors without a query of its own.
+POOL_CONTRIBUTORS_CONTEXT_KEY = "funding_pool_contributors"
+
+
+def _serialize_slim_funding_pool(pool, context):
+    data = {
         "id": pool.id,
         "status": pool.status,
         "amount_holding": _rsc_usd_amount(pool.amount_holding),
         "amount_distributed": _rsc_usd_amount(pool.amount_distributed),
-        "amount_raised": _rsc_usd_amount(pool.amount_raised),
+        "amount_raised": _pool_amount_raised(pool),
+        "accepts_daf": pool.accepts_daf,
     }
+    summaries = context.get(POOL_CONTRIBUTORS_CONTEXT_KEY)
+    if summaries is not None:
+        data["contributors"] = serialize_funding_pool_contributors(
+            summaries.get(pool.id) or {"total": 0, "top": []}, context
+        )
+    return data
+
+
+def _pool_amount_raised(pool):
+    """RSC raised plus DAF dollars, as one total in both currencies."""
+    raised = _rsc_usd_amount(pool.amount_raised)
+    daf_usd = pool.daf_raised_cents() / 100
+    if daf_usd and raised["usd"] is not None:
+        raised["usd"] += daf_usd
+        raised["rsc"] = pool.amount_raised + Decimal(
+            str(RscExchangeRate.usd_to_rsc(daf_usd))
+        )
+    return raised
 
 
 def _serialize_slim_grant(grant, context):
@@ -284,6 +331,7 @@ def _serialize_slim_grant(grant, context):
         "short_title": grant.short_title,
         "is_expired": grant.is_expired(),
         "is_active": grant.is_active(),
+        "funding_mechanism": grant.funding_mechanism,
     }
 
     all_applications = serialize_slim_grant_applications(grant, context)
@@ -291,9 +339,11 @@ def _serialize_slim_grant(grant, context):
     data["applications"] = all_applications
 
     try:
-        data["funding_pool"] = _serialize_slim_funding_pool(grant.funding_pool)
+        pool = grant.funding_pool
     except ObjectDoesNotExist:
         data["funding_pool"] = None
+    else:
+        data["funding_pool"] = _serialize_slim_funding_pool(pool, context)
 
     return data
 
@@ -391,6 +441,10 @@ class FundingFeedPostSerializer(serializers.Serializer):
         ):
             fundraise = post.unified_document.fundraises.first()
             data["fundraise"] = _serialize_slim_fundraise(fundraise, self.context)
+
+        applications = list(post.grant_applications.all())
+        if applications:
+            data["funding_mechanism"] = applications[0].grant.funding_mechanism
 
         return data
 
@@ -627,6 +681,7 @@ class FundingFeedListEntrySerializer(FundFeedListEntrySerializer):
                     "currency": grant.currency,
                     "description": grant.description,
                     "status": grant.status,
+                    "funding_mechanism": grant.funding_mechanism,
                     "image": self._get_grant_image(grant),
                     "num_applicants": num_applicants,
                 }

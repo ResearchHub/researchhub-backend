@@ -13,6 +13,8 @@ from research_ai.services.notebook_chat.grant_tools import (
 )
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     GET_RESEARCHER_PROFILE,
+    PROPOSE_OPENALEX_REMOVAL,
+    SUGGEST_OPENALEX_RECORDS,
     ResearcherProfileToolset,
 )
 from research_ai.services.notebook_chat.rfp_details_tools import (
@@ -37,9 +39,11 @@ __all__ = [
     "ACTIVITY_LIVE",
     "ASSISTANT_WORKFLOW",
     "GET_RESEARCHER_PROFILE",
+    "PROPOSE_OPENALEX_REMOVAL",
     "READ_RFP_DETAILS",
     "READ_SELECTED_RFP",
     "SET_SELECTED_RFP",
+    "SUGGEST_OPENALEX_RECORDS",
     "UPDATE_RFP_DETAILS",
     "WORKFLOW",
     "ConversationEventPublisher",

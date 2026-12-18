@@ -154,6 +154,10 @@ _OPENROUTER_PRICING = {
     "google/gemini-3.8-flash": _price(
         "0.75", "3.75", "0.075", "0.0416666666666666666667", "0.014"
     ),
+    # OpenRouter's standard rate (2026-12-04); no long-context surcharge.
+    "google/gemini-4-neon": _price(
+        "3", "15", "0.15", "0.0833333333333333333333", "0.014"
+    ),
     "x-ai/grok-4.6": _price(
         "2",
         "6",

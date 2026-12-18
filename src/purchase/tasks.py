@@ -8,16 +8,44 @@ from notification.models import Notification
 from notification.services import NotificationService
 from purchase.circle.service import CircleWalletService
 from purchase.models import Fundraise
-from purchase.related_models.constants.currency import USD
+from purchase.services.donate_gg_service import DonateGgBusyError, DonateGgService
 from purchase.services.funding_credits_reminder_service import (
     FundingCreditsReminderService,
 )
 from purchase.services.fundraise_service import FundraiseService
 from purchase.services.grant_application_service import GrantApplicationService
+from purchase.services.subscription_service import SubscriptionService
 from reputation.models import Deposit
-from researchhub.celery import QUEUE_NOTIFICATION, QUEUE_PURCHASES, app
+from researchhub.celery import (
+    QUEUE_EXTERNAL_REPORTING,
+    QUEUE_NOTIFICATION,
+    QUEUE_PURCHASES,
+    app,
+)
 
 logger = logging.getLogger(__name__)
+
+
+@app.task(queue=QUEUE_EXTERNAL_REPORTING)
+def sync_donate_gg_rfps():
+    return DonateGgService().sync_batch()
+
+
+@app.task(queue=QUEUE_EXTERNAL_REPORTING)
+def refresh_donate_gg_rfp(post_id):
+    return DonateGgService().sync_post(post_id)
+
+
+# Five retries a minute apart; after that the hourly pass picks the RFP up.
+@app.task(bind=True, queue=QUEUE_EXTERNAL_REPORTING, max_retries=5)
+def refresh_donate_gg_rfp_after_webhook(self, post_id):
+    try:
+        return DonateGgService().sync_post(post_id, after_webhook=True)
+    except DonateGgBusyError:
+        if self.request.retries >= self.max_retries:
+            logger.warning("Donate.gg busy; RFP %s left for the hourly pass", post_id)
+            return 0
+        raise self.retry(countdown=60)
 
 
 @app.task(queue=QUEUE_PURCHASES)
@@ -48,11 +76,7 @@ def complete_eligible_fundraises():
 
     for fundraise in eligible_fundraises:
         try:
-            # Check if the fundraise has met its goal
-            amount_raised_usd = fundraise.get_amount_raised(currency=USD)
-            goal_amount_usd = float(fundraise.goal_amount)
-
-            if amount_raised_usd >= goal_amount_usd:
+            if fundraise.has_met_goal():
                 fundraise_service.complete_fundraise(fundraise)
                 completed_count += 1
                 logger.info("Successfully completed fundraise %s", fundraise.id)
@@ -185,3 +209,22 @@ def sweep_deposit_to_multisig(self, circle_wallet_id, amount, network, sweep_ref
             deposit.sweep_status = Deposit.SWEEP_FAILED
             deposit.save(update_fields=["sweep_status"])
         raise self.retry(exc=exc)
+
+
+@app.task(
+    queue=QUEUE_PURCHASES,
+    autoretry_for=(Exception,),
+    # Goes on for longer than a checkout can hold the account's lock.
+    retry_backoff=20,
+    retry_jitter=False,
+    max_retries=5,
+)
+def cancel_user_subscriptions(user_id: int) -> None:
+    """End a deleted account's subscriptions."""
+    SubscriptionService().cancel_for_user(user_id)
+
+
+@app.task(queue=QUEUE_PURCHASES)
+def stop_unwanted_renewals() -> None:
+    """Stop charging accounts that were suspended or deleted."""
+    SubscriptionService().stop_unwanted_renewals()

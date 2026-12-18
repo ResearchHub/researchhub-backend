@@ -35,6 +35,11 @@ QUEUE_REPUTATION = "reputation"
 # Scheduled tasks
 
 app.conf.beat_schedule = {
+    "purchase-sync-donate-gg-rfps": {
+        "task": "purchase.tasks.sync_donate_gg_rfps",
+        "schedule": crontab(minute=17),
+        "options": {"queue": QUEUE_EXTERNAL_REPORTING, "expires": 50 * 60},
+    },
     # Feed
     "feed-refresh-hot-scores": {
         "task": "feed.tasks.refresh_feed_hot_scores",
@@ -71,6 +76,14 @@ app.conf.beat_schedule = {
     "purchase_complete-eligible-fundraises": {
         "task": "purchase.tasks.complete_eligible_fundraises",
         "schedule": crontab(hour=12, minute=0),  # Run daily at 12:00 PM UTC
+        "options": {
+            "priority": 3,
+            "queue": QUEUE_PURCHASES,
+        },
+    },
+    "purchase_stop-unwanted-renewals": {
+        "task": "purchase.tasks.stop_unwanted_renewals",
+        "schedule": crontab(minute=10),  # Hourly, to act before a renewal
         "options": {
             "priority": 3,
             "queue": QUEUE_PURCHASES,
@@ -189,7 +202,38 @@ app.conf.beat_schedule = {
             "queue": QUEUE_PURCHASES,
         },
     },
+    # AI peer review
+    "ai-peer-review-answer-summary-sweep": {
+        "task": "ai_peer_review.tasks.summarize_missing_answer_summaries",
+        "schedule": crontab(hour=0, minute=30),
+        "options": {
+            "priority": 5,
+            "expires": 60 * 60,
+        },
+    },
+    "ai-peer-review-retry-skipped-runs": {
+        "task": "ai_peer_review.tasks.retry_skipped_ai_runs",
+        # Just after the daily caps reset (UTC), and again after midday.
+        "schedule": crontab(hour="0,12", minute=10),
+        "options": {
+            "priority": 5,
+            "expires": 60 * 60,
+        },
+    },
+    # OAuth
+    "oauth_clear-expired-tokens": {
+        "task": "oauth.tasks.clear_expired_tokens",
+        "schedule": crontab(hour=3, minute=30),
+        "options": {
+            "priority": 5,
+        },
+    },
     # Research AI
+    "research-ai-refresh-researcher-profiles": {
+        "task": "research_ai.tasks.refresh_due_researcher_profiles",
+        "schedule": crontab(minute=35),
+        "options": {"queue": QUEUE_AGENTS, "expires": 55 * 60},
+    },
     "research-ai-reclaim-lost-agent-runs": {
         "task": "research_ai.tasks.reclaim_lost_agent_runs",
         "schedule": crontab(minute="*"),
@@ -198,6 +242,28 @@ app.conf.beat_schedule = {
             "queue": QUEUE_AGENTS,
             # A sweep that waited a minute behind a backlog is superseded.
             "expires": 55,
+        },
+    },
+    # Prospect signals: X without Grok every 4 hours, and with Grok once a
+    # day, at 02:45 UTC, between two runs without (each takes under an hour).
+    "research-ai-prospect-signals": {
+        "task": "research_ai.tasks.run_prospect_signals_task",
+        "schedule": crontab(hour="*/4", minute=15),
+        "kwargs": {"include_grok": False},
+        "options": {
+            "priority": 5,
+            "queue": QUEUE_AGENTS,
+            "expires": 30 * 60,
+        },
+    },
+    "research-ai-prospect-signals-grok": {
+        "task": "research_ai.tasks.run_prospect_signals_task",
+        "schedule": crontab(hour=2, minute=45),
+        "kwargs": {"include_grok": True},
+        "options": {
+            "priority": 5,
+            "queue": QUEUE_AGENTS,
+            "expires": 30 * 60,
         },
     },
     "research-ai-purge-agent-files": {

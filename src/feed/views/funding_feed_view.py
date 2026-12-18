@@ -10,7 +10,8 @@ This is done for three reasons:
 
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
-from django.db.models import Count, Prefetch, Q
+from django.db.models import Count, Prefetch, Q, Sum
+from django.db.models.functions import Coalesce
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -36,12 +37,18 @@ from feed.funding_feed_cache import (
 )
 from feed.views.feed_view_mixin import FeedViewMixin
 from feed.views.funding_cache_mixin import FundingCacheMixin
-from purchase.models import Grant, GrantApplication
+from purchase.models import FundingPool, Grant, GrantApplication, Purchase
 from purchase.related_models.fundraise_model import Fundraise
 from purchase.related_models.grant_application_model import approved_proposal_filters
+from purchase.related_models.usd_fundraise_contribution_model import (
+    UsdFundraiseContribution,
+)
 from reputation.related_models.bounty import Bounty
 from researchhub_document.related_models.constants.document_type import PREREGISTRATION
-from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
+from researchhub_document.related_models.researchhub_post_model import (
+    ResearchhubPost,
+    ResearchhubPostAuthor,
+)
 from researchhub_document.related_models.researchhub_unified_document_model import (
     ResearchhubUnifiedDocument,
 )
@@ -59,7 +66,14 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
     permission_classes = []
     pagination_class = FeedPagination
     filter_backends = [DjangoFilterBackend, FundOrderingFilter]
-    ordering_fields = ["newest", "best", "upvotes", "most_applicants", "amount_raised"]
+    ordering_fields = [
+        "newest",
+        "best",
+        "upvotes",
+        "most_applicants",
+        "amount_raised",
+        "featured",
+    ]
     ordering = "best"  # Default ordering
     DEFAULT_CACHE_TIMEOUT = FEED_CACHE_TIMEOUT
 
@@ -100,18 +114,10 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
         queryset = self.filter_queryset(self.get_queryset())
         page = self.paginate_queryset(queryset)
 
-        feed_entries = []
-        for post in page:
-            feed_entry = self.build_unsaved_feed_entry(
-                post, self._post_content_type, post.created_by
-            )
-            feed_entry.metrics = serialize_fund_feed_metrics(
-                post, self._post_content_type
-            )
-            feed_entries.append(feed_entry)
-
         serializer = FundingFeedListEntrySerializer(
-            feed_entries, many=True, context=self.get_serializer_context()
+            self.build_feed_entries(page),
+            many=True,
+            context=self.get_serializer_context(),
         )
         response_data = self.get_paginated_response(serializer.data).data
 
@@ -123,6 +129,31 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
 
         return Response(response_data)
 
+    def build_feed_entries(self, posts) -> list:
+        """Feed entries for one page of posts, their reply counts and review
+        metrics counted for the whole page in one query each."""
+        posts = list(posts)
+        discussion_counts = ResearchhubPost.get_discussion_counts_by_id(
+            [post.id for post in posts]
+        )
+        review_details = ResearchhubUnifiedDocument.get_review_details_by_id(
+            [post.unified_document_id for post in posts]
+        )
+        return [
+            self.build_unsaved_feed_entry(
+                post,
+                self._post_content_type,
+                post.created_by,
+                metrics=serialize_fund_feed_metrics(
+                    post,
+                    self._post_content_type,
+                    discussion_count=discussion_counts[post.id],
+                    review_details=review_details[post.unified_document_id],
+                ),
+            )
+            for post in posts
+        ]
+
     def get_queryset(self):
         fundraise_status = self.request.query_params.get("fundraise_status")
         grant_id = self.request.query_params.get("grant_id")
@@ -130,40 +161,89 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
         funded_by = self.request.query_params.get("funded_by")
 
         application_lookup = "applications"
-        annotated_grants = (
-            Grant.objects.annotate(
-                num_applicants=Count(
-                    application_lookup,
-                    distinct=True,
-                    filter=Q(**approved_proposal_filters(application_lookup)),
-                )
+        annotated_grants = Grant.objects.annotate(
+            num_applicants=Count(
+                application_lookup,
+                distinct=True,
+                filter=Q(**approved_proposal_filters(application_lookup)),
             )
-            .select_related("funding_pool")
-            .prefetch_related("unified_document__posts")
+        ).prefetch_related(
+            Prefetch("funding_pool", queryset=FundingPool.objects.with_daf_totals()),
+            # Ordered, so the serializer's posts.first() reads the prefetch.
+            Prefetch(
+                "unified_document__posts",
+                queryset=ResearchhubPost.objects.order_by("id"),
+            ),
         )
 
         grant_applications_prefetch = Prefetch(
             "grant_applications",
-            queryset=GrantApplication.objects.prefetch_related(
+            queryset=GrantApplication.objects.order_by("id").prefetch_related(
                 Prefetch("grant", queryset=annotated_grants)
+            ),
+        )
+
+        # Every user a card shows (author, fundraiser, reviewer, contributor)
+        # is serialized with its author profile and verification, so each one
+        # is loaded with both instead of a query apiece.
+        user_relations = ("author_profile", "userverification")
+
+        def with_user(prefix: str) -> list[str]:
+            return [f"{prefix}__{relation}" for relation in user_relations]
+
+        fundraises_prefetch = Prefetch(
+            "unified_document__fundraises",
+            # Ordered, so the serializer's fundraises.first() reads the prefetch.
+            queryset=Fundraise.objects.select_related(
+                "escrow", *with_user("created_by")
+            )
+            .annotate(
+                annotated_usd_contributions_cents=Coalesce(
+                    Sum(
+                        "usd_contributions__amount_cents",
+                        filter=Q(usd_contributions__is_refunded=False),
+                    ),
+                    0,
+                )
+            )
+            .order_by("id")
+            .prefetch_related(
+                "nonprofit_links__nonprofit",
+                # The contributions Fundraise.get_contributors_summary reads.
+                Prefetch(
+                    "purchases",
+                    queryset=Purchase.objects.select_related(
+                        *with_user("user")
+                    ).order_by("-created_date"),
+                    to_attr="prefetched_purchases",
+                ),
+                Prefetch(
+                    "usd_contributions",
+                    queryset=UsdFundraiseContribution.objects.filter(is_refunded=False)
+                    .select_related(*with_user("user"))
+                    .order_by("-created_date"),
+                    to_attr="prefetched_usd_contributions",
+                ),
             ),
         )
 
         queryset = (
             ResearchhubPost.objects.select_related(
-                "created_by",
-                "created_by__author_profile",
-                "unified_document",
+                "unified_document", *with_user("created_by")
             )
             .prefetch_related(
-                "author_links",
+                Prefetch(
+                    "author_links",
+                    queryset=ResearchhubPostAuthor.objects.select_related(
+                        "author__user__userverification"
+                    ),
+                ),
                 "unified_document__hubs",
-                "unified_document__fundraises",
-                "unified_document__fundraises__nonprofit_links__nonprofit",
+                fundraises_prefetch,
                 Prefetch(
                     "unified_document__reviews",
                     queryset=Review.objects.filter(is_removed=False).select_related(
-                        "created_by__author_profile"
+                        *with_user("created_by")
                     ),
                 ),
                 Prefetch(
@@ -269,17 +349,10 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
 
         queryset = view.filter_queryset(view.get_queryset())
         page_items = view.paginate_queryset(queryset)
-        feed_entries = []
-        for post in page_items:
-            feed_entry = view.build_unsaved_feed_entry(
-                post, view._post_content_type, post.created_by
-            )
-            feed_entry.metrics = serialize_fund_feed_metrics(
-                post, view._post_content_type
-            )
-            feed_entries.append(feed_entry)
         serializer = FundingFeedListEntrySerializer(
-            feed_entries, many=True, context=view.get_serializer_context()
+            view.build_feed_entries(page_items),
+            many=True,
+            context=view.get_serializer_context(),
         )
         return view.get_paginated_response(serializer.data).data
 

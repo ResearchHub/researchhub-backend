@@ -32,7 +32,7 @@ from user.models import Author, User
 from user.services.funding_activity_service import FundingActivityService
 
 from .hot_score_utils import calculate_adjusted_score
-from .models import FeedEntry
+from .models import FeaturedItem, FeedEntry
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 class SimpleUserSerializer(serializers.ModelSerializer):
     """Minimal user serializer with just essential fields"""
 
+    first_name = serializers.CharField(source="public_first_name", read_only=True)
+    last_name = serializers.CharField(source="public_last_name", read_only=True)
     is_verified = serializers.SerializerMethodField()
 
     class Meta:
@@ -443,6 +445,8 @@ class PostSerializer(ContentObjectSerializer):
                     "contacts",
                     "applications",
                     "funding_pool",
+                    "funding_mechanism",
+                    "accepts_daf",
                 ],
             )
             return serializer.data
@@ -592,7 +596,8 @@ class FundraiseContributionContentSerializer(serializers.Serializer):
             except Fundraise.DoesNotExist:
                 return None
         elif hasattr(obj, "amount_cents"):
-            # UsdFundraiseContribution
+            if obj.funding_pool_id is not None:
+                return getattr(obj.funding_pool.grant, "unified_document", None)
             return getattr(obj.fundraise, "unified_document", None)
         return None
 
@@ -659,6 +664,62 @@ class FundraiseContributionContentSerializer(serializers.Serializer):
             if subcategory:
                 return SimpleHubSerializer(subcategory).data
         return None
+
+
+class FundraiseCompletedContentSerializer(serializers.Serializer):
+    """Serializer for a fully funded fundraise feed item (goal met)."""
+
+    id = serializers.IntegerField()
+    status = serializers.CharField()
+    amount_raised = serializers.SerializerMethodField()
+    goal_amount = serializers.SerializerMethodField()
+    post_id = serializers.SerializerMethodField()
+    proposal_title = serializers.SerializerMethodField()
+    proposal_slug = serializers.SerializerMethodField()
+    unified_document_id = serializers.SerializerMethodField()
+
+    def _get_post(self, obj):
+        ud = obj.unified_document
+        if ud and hasattr(ud, "posts"):
+            return ud.posts.first()
+        return None
+
+    def get_amount_raised(self, obj):
+        try:
+            usd_amount = obj.get_amount_raised(currency=USD)
+        except AttributeError:
+            usd_amount = None
+        try:
+            rsc_amount = obj.get_amount_raised(currency=RSC)
+        except AttributeError:
+            rsc_amount = None
+        return {
+            "usd": usd_amount,
+            "rsc": rsc_amount,
+        }
+
+    def get_goal_amount(self, obj):
+        usd_goal = float(obj.goal_amount)
+        try:
+            rsc_goal = RscExchangeRate.usd_to_rsc(usd_goal)
+        except AttributeError:
+            rsc_goal = None
+        return {"usd": usd_goal, "rsc": rsc_goal}
+
+    def get_post_id(self, obj):
+        post = self._get_post(obj)
+        return post.id if post else None
+
+    def get_proposal_title(self, obj):
+        post = self._get_post(obj)
+        return post.title if post else None
+
+    def get_proposal_slug(self, obj):
+        post = self._get_post(obj)
+        return post.slug if post else None
+
+    def get_unified_document_id(self, obj):
+        return obj.unified_document_id
 
 
 class FundingActivityRecipientSerializer(serializers.Serializer):
@@ -1022,7 +1083,7 @@ class FeedEntrySerializer(serializers.ModelSerializer):
 class UserActivityQuerySerializer(serializers.Serializer):
     """Validate query parameters for the user activity feed."""
 
-    user_id = serializers.IntegerField(min_value=1)
+    user_id = serializers.IntegerField(min_value=1, required=False)
 
 
 class AuthorActivityQuerySerializer(serializers.Serializer):
@@ -1080,6 +1141,7 @@ class RelatedWorkSerializer(serializers.Serializer):
     authors = serializers.SerializerMethodField()
     grant = serializers.SerializerMethodField()
     fundraise = serializers.SerializerMethodField()
+    funding_mechanism = serializers.SerializerMethodField()
     metrics = serializers.SerializerMethodField()
     review_metrics = serializers.SerializerMethodField()
     assessed_reviews = serializers.SerializerMethodField()
@@ -1088,6 +1150,7 @@ class RelatedWorkSerializer(serializers.Serializer):
         "authors",
         "grant",
         "fundraise",
+        "funding_mechanism",
         "review_metrics",
         "assessed_reviews",
     )
@@ -1241,6 +1304,7 @@ class RelatedWorkSerializer(serializers.Serializer):
                     "amount_distributed",
                     "amount_raised",
                     "status",
+                    "accepts_daf",
                 ),
             ).data
 
@@ -1279,6 +1343,18 @@ class RelatedWorkSerializer(serializers.Serializer):
             "start_date": fundraise.start_date,
             "end_date": fundraise.end_date,
         }
+
+    def get_funding_mechanism(self, unified_document):
+        """The RFP type for a proposal, from its first grant application."""
+        if unified_document.document_type != PREREGISTRATION:
+            return None
+        post = self._get_content(unified_document)
+        if post is None:
+            return None
+        application = self._first_prefetched(post.grant_applications)
+        if application is None:
+            return None
+        return application.grant.funding_mechanism
 
     def to_representation(self, unified_document):
         if self._get_content(unified_document) is None:
@@ -1492,6 +1568,8 @@ def serialize_feed_item(feed_item, item_content_type):
             return FundraiseContributionContentSerializer(feed_item).data
         case "fundingactivity":
             return FundingActivityContentSerializer(feed_item).data
+        case "fundraise":
+            return FundraiseCompletedContentSerializer(feed_item).data
         case _:
             return None
 
@@ -1536,6 +1614,7 @@ class FundingFeedEntrySerializer(FeedEntrySerializer):
                     "currency": app.grant.currency,
                     "description": app.grant.description,
                     "status": app.grant.status,
+                    "funding_mechanism": app.grant.funding_mechanism,
                     "image": self._get_grant_image(app.grant),
                     "num_applicants": num_applicants,
                 }
@@ -1666,3 +1745,61 @@ def _get_first_namespace_hub(obj: Any, hub_namespace: Hub.Namespace) -> Hub | No
         if hub:
             return hub
     return None
+
+
+class FeaturedItemSerializer(serializers.ModelSerializer):
+    """A featured RFP or proposal, with what the moderator page shows for it."""
+
+    type = serializers.CharField(source="item_type", read_only=True)
+    post_id = serializers.SerializerMethodField()
+    slug = serializers.SerializerMethodField()
+    title = serializers.SerializerMethodField()
+    image_url = serializers.SerializerMethodField()
+    organization = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FeaturedItem
+        fields = [
+            "id",
+            "type",
+            "position",
+            "unified_document_id",
+            "post_id",
+            "slug",
+            "title",
+            "image_url",
+            "organization",
+        ]
+        read_only_fields = fields
+
+    @staticmethod
+    def _post(item: FeaturedItem) -> ResearchhubPost | None:
+        posts = item.unified_document.posts.all()
+        return posts[0] if posts else None
+
+    def get_post_id(self, item: FeaturedItem) -> int | None:
+        post = self._post(item)
+        return post.id if post else None
+
+    def get_slug(self, item: FeaturedItem) -> str | None:
+        post = self._post(item)
+        return post.slug if post else None
+
+    def get_title(self, item: FeaturedItem) -> str | None:
+        post = self._post(item)
+        return post.title if post else None
+
+    def get_image_url(self, item: FeaturedItem) -> str | None:
+        post = self._post(item)
+        return post.get_image_url() if post else None
+
+    def get_organization(self, item: FeaturedItem) -> str | None:
+        """The RFP's organization, or the proposal author's name."""
+        if item.item_type == FeaturedItem.RFP:
+            grants = item.unified_document.grants.all()
+            return grants[0].organization if grants else None
+        post = self._post(item)
+        if post is None or post.created_by is None:
+            return None
+        user = post.created_by
+        return f"{user.public_first_name} {user.public_last_name}".strip() or None

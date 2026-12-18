@@ -26,6 +26,12 @@ from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from ai_peer_review.services.key_insight_award import (
+    apply_award_outcomes,
+    prepare_award_outcomes,
+    queue_answer_summaries,
+    split_award_body,
+)
 from analytics.amplitude import track_event
 from analytics.tasks import track_revenue_event
 from hub.models import Hub
@@ -41,6 +47,10 @@ from reputation.serializers import (
     BountySerializer,
     DynamicBountySerializer,
     EscrowSerializer,
+)
+from reputation.services.pay_on_award_service import (
+    is_unpaid,
+    pay_unpaid_bounty,
 )
 from reputation.tasks import create_contribution
 from reputation.utils import calculate_bounty_fees, deduct_bounty_fees
@@ -460,7 +470,12 @@ class BountyViewSet(viewsets.ModelViewSet):
         ],
     )
     def approve_bounty(self, request, pk=None):
-        data = request.data
+        data, raw_outcomes = split_award_body(request.data)
+        if not isinstance(data, list):
+            return Response(
+                {"detail": "Send a list of solutions."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         with transaction.atomic():
             bounty = self.get_object()
             if bounty.parent_id is not None:
@@ -468,6 +483,7 @@ class BountyViewSet(viewsets.ModelViewSet):
                     {"error": "Please approve parent bounty"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            key_insight_outcomes = prepare_award_outcomes(bounty, raw_outcomes)
 
             escrow = Escrow.objects.select_for_update().get(pk=bounty.escrow_id)
 
@@ -560,6 +576,13 @@ class BountyViewSet(viewsets.ModelViewSet):
                     }
                 )
 
+            # The Foundation's automatic review bounty is paid at its first award.
+            if is_unpaid(bounty) and not pay_unpaid_bounty(bounty):
+                return Response(
+                    {"detail": "Insufficient Funds"},
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
+                )
+
             # Second pass: Process validated solutions
             processed_solutions = []  # Keep track of successfully awarded solutions
             for solution_data in bounty_solutions_to_process:
@@ -613,6 +636,9 @@ class BountyViewSet(viewsets.ModelViewSet):
                 )
                 processed_solutions.append(bounty_solution)
 
+            apply_award_outcomes(key_insight_outcomes, request.user)
+            queue_answer_summaries(bounty.id)
+
             # Check if bounty should be closed (escrow fully depleted)
             # After all payouts, check the remaining escrow amount
             bounty.escrow.refresh_from_db()
@@ -656,9 +682,7 @@ class BountyViewSet(viewsets.ModelViewSet):
             # Build response using the successfully processed solutions
             awarded_solutions = []
             for solution in processed_solutions:
-                first_name = solution.created_by.first_name
-                last_name = solution.created_by.last_name
-                creator_name = f"{first_name} {last_name}".strip()
+                creator_name = solution.created_by.public_full_name
                 awarded_solutions.append(
                     {
                         "id": solution.id,

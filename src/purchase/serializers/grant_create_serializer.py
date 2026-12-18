@@ -32,6 +32,7 @@ class GrantCreateSerializer(serializers.ModelSerializer):
         choices=Grant.FUNDING_MECHANISM_CHOICES,
         required=False,
     )
+    accepts_daf = serializers.BooleanField(required=False)
 
     class Meta:
         model = Grant
@@ -46,6 +47,7 @@ class GrantCreateSerializer(serializers.ModelSerializer):
             "contact_ids",
             "application_visibility",
             "funding_mechanism",
+            "accepts_daf",
         ]
 
     def validate(self, data):

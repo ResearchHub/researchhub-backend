@@ -22,6 +22,7 @@ from researchhub_document.related_models.constants.document_type import (
     NOTE,
     PREREGISTRATION,
 )
+from user.models import ResearcherProfile
 
 MODEL_SETTINGS = {
     "ANTHROPIC_AWS_WORKSPACE_ID": "ws-test",
@@ -82,6 +83,27 @@ class AssistantChatServiceTests(TestCase):
     def _activity(self, attempt_index):
         representation = self.service.representation(self.conversation)
         return representation["executions"][attempt_index]["activity"]
+
+    def test_selected_profile_applies_to_each_new_turn(self):
+        # Arrange
+        selection = ResearcherProfile.objects.create(
+            user=self.user,
+            openalex_author_ids=["A123"],
+            authors=[{"display_name": "Test Person"}],
+        )
+        # Act
+        execution, _ = self._submit()
+        provider = LazyProvider(
+            [tool_turn("t1", "get_researcher_profile", {}), text_turn("Done")]
+        )
+        _make_service(provider=provider).run_turn(execution.id)
+        selection.delete()
+        second, _ = self._submit()
+        # Assert
+        self.assertIn("A123", execution.system_prompt)
+        self.assertIn("Test Person", str(provider.calls[-1]))
+        self.assertNotIn("A123", second.system_prompt)
+        self.assertNotIn("openalex_author_ids", second.configuration)
 
     def test_submit_message_prepares_a_note_less_turn(self):
         # Act
