@@ -163,15 +163,15 @@ wheels = [
 
 [[package]]
 name = "arxiv"
-version = "4.1.0"
+version = "4.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "lxml" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4f/44/9f100f10dfa8587c010aad92f690eaa10a826f68a3415c5f544beee2008e/arxiv-4.1.0.tar.gz", hash = "sha256:9d64901c63369a62fbc90930d03f604cb60312bda56b2894ca6d733be69c3515", size = 197167, upload-time = "2026-11-13T23:33:26.108Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/97/b270c8f752a93ee0d455ee307f7ba9354f04feebbd952c4136314891a86b/arxiv-4.1.1.tar.gz", hash = "sha256:a4119d19ec6544583a9062edd0f69af1cad6ccceba9e1153ca8cbab631a3e10f", size = 179020, upload-time = "2026-12-09T20:03:17.827Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bf/da/8aef78b2b7fce480a3d2bac384b05aedb16d0e080bb8403be71c626f4645/arxiv-4.1.0-py3-none-any.whl", hash = "sha256:025684948282acd81e1bcb66b82c8dcd9d674addaf0dc255c8987ff32df7b00d", size = 13370, upload-time = "2026-11-13T23:33:25.003Z" },
+    { url = "https://files.pythonhosted.org/packages/42/0b/bbc180e9c9a4b25b6bc4f8d9890772b569bbdec5fd13bd7573b01f56c297/arxiv-4.1.1-py3-none-any.whl", hash = "sha256:77be52ec78a77ba93fa31182ef60c74bfd227040f1b1f2f62ed7090d6a79a750", size = 13369, upload-time = "2026-12-09T20:03:16.769Z" },
 ]
 
 [[package]]
