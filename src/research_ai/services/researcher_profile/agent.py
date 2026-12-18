@@ -17,9 +17,17 @@ import logging
 
 from django.utils import timezone
 
-from research_ai.services.agent import AgentService, LLMProvider, resolve_provider
+from research_ai.services.agent import (
+    AgentService,
+    LLMProvider,
+    generator_model_ref,
+    resolve_provider,
+)
 from research_ai.services.agent.errors import BudgetExceededError
+from research_ai.services.agent.providers.registry import split_model_ref
 from research_ai.services.researcher_profile.openalex_tools import OpenAlexToolset
+from research_ai.services.usage_budget import AgentLoopBudgetRecorder
+from research_ai.services.usage_budget.config import RESEARCHER_PROFILE_FEATURE
 from utils.openalex import OpenAlex
 
 logger = logging.getLogger(__name__)
@@ -211,13 +219,15 @@ def run_profile_agent(
     oa_client: OpenAlex | None = None,
     selected_author: dict | None = None,
     recorder=None,
+    budget_user=None,
 ) -> dict:
     """Run the agent and assemble the grounded profile dict.
 
     Best-effort: an ordinary failed run yields an unresolved profile with the
     error recorded. Budget exhaustion propagates so the owning loop workflow
     can stop before another provider call. The profile agent has no trace of
-    its own unless the caller supplies a recorder.
+    its own unless the caller supplies a recorder. With ``budget_user`` each
+    model call is checked against and charged to that user's AI budget.
     """
     errors: list[str] = []
     author_id = selected_author["openalex_author_id"] if selected_author else None
@@ -243,7 +253,17 @@ def run_profile_agent(
             "Only keep papers with has_fulltext = true, even if fewer than five."
         )
         prompt = _user_prompt(expert)
-    provider = provider or resolve_provider()
+    model_ref = generator_model_ref()
+    provider = provider or resolve_provider(model_ref)
+    if budget_user is not None:
+        provider_name, model_id = split_model_ref(model_ref)
+        recorder = AgentLoopBudgetRecorder(
+            user=budget_user,
+            feature=RESEARCHER_PROFILE_FEATURE,
+            provider=provider_name,
+            model_id=getattr(provider, "model_id", None) or model_id or "",
+            recorder=recorder,
+        )
     agent = AgentService(
         provider=provider, max_iterations=_MAX_ITERATIONS
     ).create_agent(
@@ -256,7 +276,7 @@ def run_profile_agent(
         agent.run(prompt)
     except BudgetExceededError:
         raise
-    except Exception as exc:  # noqa: BLE001 - agent run is best-effort
+    except Exception as exc:
         logger.exception("researcher-profile agent failed")
         errors.append(f"agent: {exc}")
 

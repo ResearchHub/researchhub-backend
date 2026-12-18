@@ -5,17 +5,21 @@ from django.utils import timezone
 from requests import Timeout
 from rest_framework.test import APITestCase
 
-from research_ai.models import Expert, ResearcherProfileEnrichment
+from research_ai.models import Expert, LLMUsageEvent, ResearcherProfileEnrichment
+from research_ai.services.agent.types import TurnUsage
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     ResearcherProfileToolset,
 )
+from research_ai.services.researcher_profile import agent as profile_agent
 from research_ai.services.researcher_profile import enrichment_service
 from research_ai.services.researcher_profile.enrichment_service import EnrichmentService
+from research_ai.services.usage_budget import budget_status
 from research_ai.services.user_profile_tools import UserProfileToolset
 from research_ai.tasks import (
     refresh_due_researcher_profiles,
     refresh_researcher_profile,
 )
+from research_ai.tests.researcher_profile.test_agent import FakeProvider, _text_turn
 from user.models import ResearcherProfile
 from user.services.researcher_profile_service import ResearcherProfileService
 from utils.openalex import OpenAlex
@@ -31,6 +35,14 @@ PROFILE = {
     "works": [{"title": "Paper"}],
     "capabilities": [{"name": "Imaging"}],
 }
+
+
+class UsageProvider(FakeProvider):
+    """Reports a priced call for each turn it plays."""
+
+    def complete(self, **kwargs):
+        kwargs["on_usage"](TurnUsage(input_tokens=1000, output_tokens=100))
+        return super().complete(**kwargs)
 
 
 class ResearcherProfileEnrichmentTests(APITestCase):
@@ -177,3 +189,47 @@ class ResearcherProfileEnrichmentTests(APITestCase):
         row.refresh_from_db()
         self.assertEqual(row.ai_enrichment.profile, PROFILE)
         self.assertGreater(row.ai_enrichment.refresh_at, timezone.now())
+
+    def test_spent_budget_defers_the_build(self):
+        # Arrange
+        row = ResearcherProfile.objects.create(
+            user=self.user, openalex_author_id="A123", author={}
+        )
+        LLMUsageEvent.objects.create(
+            user=self.user,
+            feature="any",
+            tier="default",
+            provider="openrouter",
+            model="any",
+            cost_microusd=10**12,
+        )
+        # Act
+        with (
+            patch.object(OpenAlex, "get_author") as lookup,
+            patch.object(enrichment_service, "run_profile_agent") as build,
+        ):
+            refresh_researcher_profile(row.pk)
+        # Assert
+        lookup.assert_not_called()
+        build.assert_not_called()
+        row.refresh_from_db()
+        self.assertEqual(row.ai_enrichment.profile, {})
+        self.assertGreater(row.ai_enrichment.refresh_at, timezone.now())
+
+    def test_build_is_charged_to_the_user_without_a_turn(self):
+        # Arrange
+        row = ResearcherProfile.objects.create(
+            user=self.user, openalex_author_id="A123", author={}
+        )
+        provider = UsageProvider([_text_turn("Nothing found.")])
+        # Act
+        with (
+            patch.object(OpenAlex, "get_author", return_value=AUTHOR),
+            patch.object(profile_agent, "resolve_provider", return_value=provider),
+        ):
+            refresh_researcher_profile(row.pk)
+        # Assert
+        event = LLMUsageEvent.objects.get()
+        self.assertEqual((event.user, event.feature), (self.user, "researcher_profile"))
+        self.assertGreater(event.cost_microusd, 0)
+        self.assertEqual(budget_status(self.user).turns_used, 0)

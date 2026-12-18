@@ -6,8 +6,13 @@ from django.db import transaction
 from django.utils import timezone
 
 from research_ai.models import ResearcherProfileEnrichment
+from research_ai.services.agent.errors import BudgetExceededError
 from research_ai.services.researcher_profile.agent import run_profile_agent
-from research_ai.services.usage_budget import resolve_ai_tier
+from research_ai.services.usage_budget import (
+    UsageLimitExceededError,
+    check_spend_admission,
+    resolve_ai_tier,
+)
 from user.models import ResearcherProfile
 from user.services.researcher_profile_service import ResearcherProfileService
 
@@ -35,11 +40,21 @@ class EnrichmentService:
         if resolve_ai_tier(selection.user).name == "blocked":
             claimed.update(refresh_at=now + timedelta(days=1))
             return
+        # A spent budget keeps the claim, so the build waits for the retry.
+        try:
+            check_spend_admission(selection.user)
+        except UsageLimitExceededError:
+            return
         identifier = selection.openalex_author_id
         author = self.profiles.fetch_author(identifier)
-        profile = run_profile_agent(
-            selected_author=author, oa_client=self.profiles.client
-        )
+        try:
+            profile = run_profile_agent(
+                selected_author=author,
+                oa_client=self.profiles.client,
+                budget_user=selection.user,
+            )
+        except BudgetExceededError:
+            return
         if profile["resolution"]["openalex_author_id"] != identifier:
             return
         if row.profile.get("works") and not profile["works"]:
