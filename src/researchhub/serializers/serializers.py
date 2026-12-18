@@ -33,6 +33,12 @@ class DynamicModelFieldSerializer(serializers.ModelSerializer):
         # Don't pass the '_prefetch_related_fields' arg up to the superclass
         _prefetch_related_fields = kwargs.pop("_prefetch_related_fields", None)
 
+        # Read by get_field_names, which runs when `self.fields` is first built.
+        self._include_field_names = (
+            None
+            if _include_fields is None or _include_fields == "__all__"
+            else set(_include_fields)
+        )
         super().__init__(*args, **kwargs)
 
         if _include_fields is not None and _include_fields != "__all__":
@@ -51,3 +57,14 @@ class DynamicModelFieldSerializer(serializers.ModelSerializer):
                 disallowed = set(_exclude_fields)
                 for field_name in disallowed:
                     self.fields.pop(field_name)
+
+    def get_field_names(self, declared_fields, info):
+        """The serializer's field names, cut to ``_include_fields`` when given,
+        so fields the caller left out are never built: a model with many fields
+        costs far less to serialize a few of them from, which feeds do for
+        every user and author on a page."""
+        field_names = super().get_field_names(declared_fields, info)
+        include = getattr(self, "_include_field_names", None)
+        if include is None:
+            return field_names
+        return [name for name in field_names if name in include]
