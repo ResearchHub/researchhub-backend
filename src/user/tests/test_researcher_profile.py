@@ -1,9 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import patch
 
 from allauth.socialaccount.models import SocialAccount
 from allauth.socialaccount.providers.orcid.provider import OrcidProvider
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import connection
+from django.test import TransactionTestCase
 from requests import HTTPError, Response, Timeout
 from rest_framework.test import APITestCase
 
@@ -11,6 +15,7 @@ from institution.search_service import (
     InstitutionSearchService,
 )
 from user.models import ResearcherProfile
+from user.services.researcher_profile_service import ResearcherProfileService
 from utils.openalex import OpenAlex
 
 URL = "/api/user/researcher-profile/"
@@ -96,6 +101,75 @@ class ResearcherProfileTests(APITestCase):
         self.assertEqual(self.user.author_profile.openalex_ids, [])
         self.assertEqual(self.select().data, {"authors": []})
         self.assertFalse(ResearcherProfile.objects.exists())
+
+    def test_append_preserves_a_record_linked_during_lookup(self):
+        # Arrange
+        def resolve(identifier):
+            ResearcherProfile.objects.create(
+                user=self.user, openalex_author_ids=["A123"], authors=[AUTHOR]
+            )
+            return {**AUTHOR, "id": identifier}
+
+        # Act
+        with patch.object(OpenAlex, "get_author", side_effect=resolve):
+            response = self.client.patch(
+                URL, {"mode": "append", "openalex_author_ids": ["A456"]}, format="json"
+            )
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            ResearcherProfile.selected_author_ids(self.user.pk), ["A123", "A456"]
+        )
+        self.assertEqual(response.data["authors"][0], AUTHOR)
+
+    def test_stale_replacement_and_disconnect_do_not_drop_links(self):
+        # Arrange
+        row = ResearcherProfile.objects.create(
+            user=self.user, openalex_author_ids=["A123"], authors=[AUTHOR]
+        )
+        # Act
+        with patch.object(
+            OpenAlex, "get_author", return_value={**AUTHOR, "id": "A456"}
+        ):
+            results = [
+                self.client.patch(
+                    URL, {"openalex_author_ids": ids, "expected_ids": []}, format="json"
+                )
+                for ids in ([], ["A456"])
+            ]
+        # Assert
+        self.assertEqual([r.status_code for r in results], [409, 409])
+        row.refresh_from_db()
+        self.assertEqual(row.openalex_author_ids, ["A123"])
+
+    def test_append_limit_is_checked_after_merges_without_resetting_profile(self):
+        # Arrange
+        ids = [f"A{i}" for i in range(10)]
+        row = ResearcherProfile.objects.create(
+            user=self.user,
+            openalex_author_ids=ids,
+            authors=[{**AUTHOR, "id": i} for i in ids],
+        )
+        updated = row.updated_date
+
+        # Act
+        with patch.object(
+            OpenAlex, "get_author", side_effect=[{**AUTHOR, "id": "A2"}, AUTHOR]
+        ):
+            results = [
+                self.client.patch(
+                    URL,
+                    {"mode": "append", "openalex_author_ids": ["A99"]},
+                    format="json",
+                )
+                for _ in range(2)
+            ]
+
+        # Assert
+        self.assertEqual([r.status_code for r in results], [200, 400])
+        row.refresh_from_db()
+        self.assertEqual(row.openalex_author_ids, ids)
+        self.assertEqual(row.updated_date, updated)
 
     def test_direct_id_lookup_is_normalized_and_uses_latest_affiliation(self):
         # Arrange
@@ -247,4 +321,39 @@ class ResearcherProfileTests(APITestCase):
         )
         self.assertEqual(
             ResearcherProfile.selected_author_ids(self.user.pk), ["A456", "A123"]
+        )
+
+
+class ConcurrentResearcherProfileTests(TransactionTestCase):
+    def test_two_suggestions_can_link_the_first_records_together(self):
+        # Arrange
+        user = get_user_model().objects.create_user(
+            username="links@example.org", email="links@example.org", password="password"
+        )
+        ready = Barrier(2, timeout=10)
+
+        def resolve(identifier):
+            ready.wait()
+            return {**AUTHOR, "id": identifier}
+
+        def append(identifier):
+            try:
+                return ResearcherProfileService().select(
+                    user, [identifier], append=True
+                )
+            finally:
+                connection.close()
+
+        # Act
+        with (
+            patch.object(OpenAlex, "get_author", side_effect=resolve),
+            patch("research_ai.signals.refresh_researcher_profile.delay"),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            results = list(pool.map(append, ["A123", "A456"]))
+
+        # Assert
+        self.assertEqual(sorted(map(len, results)), [1, 2])
+        self.assertCountEqual(
+            ResearcherProfile.selected_author_ids(user.pk), ["A123", "A456"]
         )

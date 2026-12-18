@@ -5,9 +5,10 @@ import re
 from allauth.socialaccount.models import SocialAccount
 from allauth.socialaccount.providers.orcid.provider import OrcidProvider
 from django.core.cache import cache
+from django.db import transaction
 
 from orcid.identifiers import normalize_orcid
-from user.models import ResearcherProfile
+from user.models import ResearcherProfile, User
 from utils.openalex import OpenAlex, author_view, normalize_openalex_id
 
 AUTHOR_ID = re.compile(r"\AA\d{1,31}\Z", re.ASCII)
@@ -28,6 +29,14 @@ def _candidate(record):
 
 
 class AuthorNotFoundError(Exception):
+    pass
+
+
+class SelectionConflictError(Exception):
+    """The account changed while a picker was open."""
+
+
+class SelectionLimitError(Exception):
     pass
 
 
@@ -135,21 +144,46 @@ class ResearcherProfileService:
             authors.setdefault(author["openalex_author_id"], author)
         return list(authors.values())
 
-    def select(self, user, identifiers):
-        if not identifiers:
-            ResearcherProfile.objects.filter(user=user).delete()
-            return []
-        current = ResearcherProfile.objects.filter(
-            user=user, openalex_author_ids=identifiers
-        ).first()
-        if current:
-            return current.authors
-        authors = self.fetch_authors(identifiers)
-        ResearcherProfile.objects.update_or_create(
-            user=user,
-            defaults={
-                "openalex_author_ids": [a["openalex_author_id"] for a in authors],
-                "authors": authors,
-            },
-        )
-        return authors
+    def select(self, user, identifiers, *, append=False, expected_ids=None):
+        """Append suggestions or replace a selection the user has reviewed.
+
+        Resolve new records before locking. Re-read the current selection under
+        the account lock, including when there is no profile row to lock yet.
+        """
+        if not append:
+            current = ResearcherProfile.objects.filter(
+                user=user, openalex_author_ids=identifiers
+            ).first()
+            if current:
+                return current.authors
+        resolved = self.fetch_authors(identifiers)
+        with transaction.atomic():
+            User.objects.select_for_update().get(pk=user.pk)
+            current = (
+                ResearcherProfile.objects.select_for_update().filter(user=user).first()
+            )
+            current_ids = current.openalex_author_ids if current else []
+            if not append and expected_ids is not None and expected_ids != current_ids:
+                raise SelectionConflictError
+
+            # Preserve existing order and primary, even if another tab added
+            # records while OpenAlex was answering.
+            records = (
+                dict(zip(current_ids, current.authors, strict=True))
+                if append and current
+                else {}
+            )
+            for author in resolved:
+                records.setdefault(author["openalex_author_id"], author)
+            if len(records) > MAX_SELECTED_AUTHORS:
+                raise SelectionLimitError
+            if list(records) == current_ids:
+                return current.authors if current else []
+            if not records:
+                current.delete()
+                return []
+            selection = current or ResearcherProfile(user=user)
+            selection.openalex_author_ids = list(records)
+            selection.authors = list(records.values())
+            selection.save()
+            return selection.authors

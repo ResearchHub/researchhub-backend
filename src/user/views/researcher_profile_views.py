@@ -15,6 +15,8 @@ from user.services.researcher_profile_service import (
     MAX_SELECTED_AUTHORS,
     AuthorNotFoundError,
     ResearcherProfileService,
+    SelectionConflictError,
+    SelectionLimitError,
 )
 from user.throttles import (
     OpenAlexPublicationsThrottle,
@@ -35,6 +37,13 @@ class SelectionSerializer(serializers.Serializer):
     openalex_author_ids = serializers.ListField(
         child=serializers.RegexField(AUTHOR_ID, max_length=32),
         max_length=MAX_SELECTED_AUTHORS,
+    )
+
+    mode = serializers.ChoiceField(choices=("replace", "append"), default="replace")
+    expected_ids = serializers.ListField(
+        child=serializers.RegexField(AUTHOR_ID, max_length=32),
+        max_length=MAX_SELECTED_AUTHORS,
+        required=False,
     )
 
     def validate_openalex_author_ids(self, value):
@@ -141,9 +150,23 @@ class ResearcherProfileView(APIView):
     def patch(self, request):
         serializer = SelectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         try:
             authors = ResearcherProfileService().select(
-                request.user, serializer.validated_data["openalex_author_ids"]
+                request.user,
+                data["openalex_author_ids"],
+                append=data["mode"] == "append",
+                expected_ids=data.get("expected_ids"),
+            )
+        except SelectionConflictError:
+            return Response(
+                {"detail": "Linked records changed. Reload before editing."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except SelectionLimitError:
+            return Response(
+                {"detail": f"You can link up to {MAX_SELECTED_AUTHORS} records."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
         except AuthorNotFoundError:
             return _not_found()
