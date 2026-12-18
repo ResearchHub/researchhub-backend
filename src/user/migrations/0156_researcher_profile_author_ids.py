@@ -45,11 +45,16 @@ class Migration(migrations.Migration):
             preserve_default=False,
         ),
         migrations.RunPython(to_lists, to_primary),
-        # A default lets a reversal re-add the column to existing rows.
+        # Defaults let a reversal re-add the columns to existing rows.
         migrations.AlterField(
             model_name="researcherprofile",
             name="author",
             field=models.JSONField(default=dict),
+        ),
+        migrations.AlterField(
+            model_name="researcherprofile",
+            name="openalex_author_id",
+            field=models.CharField(default="", max_length=32),
         ),
         migrations.RemoveField(model_name="researcherprofile", name="author"),
         migrations.RemoveField(
