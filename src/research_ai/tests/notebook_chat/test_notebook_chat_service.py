@@ -60,6 +60,7 @@ from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
 )
+from user.models import ResearcherProfile
 
 # edit_note input: block operations in the compact dialect (a bare string
 # block is a paragraph).
@@ -122,6 +123,17 @@ class NotebookChatServiceTests(TestCase):
                 self.note, conversation, text, **kwargs
             )
         return execution, delay
+
+    def test_document_turn_uses_selected_profile(self):
+        # Arrange
+        ResearcherProfile.objects.create(
+            user=self.user, openalex_author_ids=["A123"], authors=[]
+        )
+        # Act
+        execution, _ = self._submit()
+        # Assert
+        self.assertEqual(execution.configuration["openalex_author_ids"], ["A123"])
+        self.assertIn("A123", execution.system_prompt)
 
     def test_submit_message_prepares_turn_and_schedules_task(self):
         # Act

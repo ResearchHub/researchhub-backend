@@ -26,6 +26,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from institution.search_service import (
+    InstitutionSearchError,
+    InstitutionSearchService,
+)
 from research_ai.permissions import (
     RecruitingChatPermission,
     RecruitingPassPermission,
@@ -48,10 +52,6 @@ from research_ai.services.recruiting_chat.feedback_service import (
 from research_ai.services.recruiting_chat.filter_options import filter_options
 from research_ai.services.recruiting_chat.filters import FiltersError
 from research_ai.services.recruiting_chat.gate_service import RecruitingGateService
-from research_ai.services.recruiting_chat.institution_search import (
-    InstitutionSearchError,
-    InstitutionSearchService,
-)
 from research_ai.services.recruiting_chat.limits import RecruitingLimitError
 from research_ai.services.recruiting_chat.pass_service import (
     ALREADY_SUBSCRIBED_DETAIL,

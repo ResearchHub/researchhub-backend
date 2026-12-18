@@ -5,7 +5,12 @@ from functools import partial
 from django.utils import timezone
 
 from research_ai.constants import VALID_EMAIL_TEMPLATE_KEYS
-from research_ai.models import ExpertSearch, GeneratedEmail, ProposalDraft
+from research_ai.models import (
+    ExpertSearch,
+    GeneratedEmail,
+    ProposalDraft,
+    ResearcherProfileEnrichment,
+)
 from research_ai.services.agent_files import AgentFileService
 from research_ai.services.content_screening_service import ContentScreeningService
 from research_ai.services.cover_image_service import CoverImageService
@@ -44,6 +49,7 @@ from research_ai.services.recruiting_chat.contact_service import (
 from research_ai.services.recruiting_chat.refill_job import (
     RecruitingRefillJobService,
 )
+from research_ai.services.researcher_profile.enrichment_service import EnrichmentService
 from research_ai.services.social_share_service import (
     GENERATION_TIME_LIMIT_SECONDS,
     SocialShareService,
@@ -71,6 +77,20 @@ AGENT_FILE_PROCESSING_TIME_LIMIT = 5 * 60
 RECRUITING_EMAIL_LOOKUP_TIME_LIMIT = 5 * 60
 # Likewise: a refill bounds itself to a minute from when it was asked for.
 RECRUITING_REFILL_TIME_LIMIT = 2 * 60
+
+
+@app.task(queue=QUEUE_AGENTS, time_limit=15 * 60)
+def refresh_researcher_profile(pk: int):
+    EnrichmentService().refresh(pk)
+
+
+@app.task(queue=QUEUE_AGENTS)
+def refresh_due_researcher_profiles():
+    due = ResearcherProfileEnrichment.objects.filter(
+        refresh_at__lte=timezone.now()
+    ).order_by("refresh_at")
+    for pk in due.values_list("pk", flat=True)[:100]:
+        refresh_researcher_profile.delay(pk)
 
 
 def _update_search_progress(

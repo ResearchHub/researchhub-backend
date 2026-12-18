@@ -14,6 +14,7 @@ from .expert import Expert
 from .expert_search import ExpertSearch
 from .generated_email import GeneratedEmail
 from .message_screening import AgentMessageScreening
+from .openalex_card_decision import OpenAlexCardDecision
 from .proposal_draft import ProposalDraft
 from .prospect import (
     ProspectLead,
@@ -32,6 +33,7 @@ from .recruiting import (
     RecruitingPassInvite,
     RecruitingRefillJob,
 )
+from .researcher_profile_enrichment import ResearcherProfileEnrichment
 from .search_expert import SearchExpert
 from .usage_event import LLMUsageEvent
 
@@ -52,6 +54,7 @@ __all__ = [
     "LLMUsageEvent",
     "NoteAgentConversation",
     "NoteCoverLogo",
+    "OpenAlexCardDecision",
     "ProposalDraft",
     "ProspectLead",
     "ProspectQueryCursor",
@@ -66,5 +69,6 @@ __all__ = [
     "RecruitingPass",
     "RecruitingPassInvite",
     "RecruitingRefillJob",
+    "ResearcherProfileEnrichment",
     "SearchExpert",
 ]

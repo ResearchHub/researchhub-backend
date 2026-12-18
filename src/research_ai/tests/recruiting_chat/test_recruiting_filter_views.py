@@ -289,7 +289,7 @@ class RecruitingInstitutionSearchViewTests(APITestCase):
 
     def _get(self, query, client):
         with patch(
-            "research_ai.services.recruiting_chat.institution_search.OpenAlex",
+            "institution.search_service.OpenAlex",
             return_value=client,
         ):
             return self.client.get(INSTITUTIONS_URL, {"q": query})
