@@ -33,12 +33,16 @@ def build_profile_notice(author_ids: list[str] | None) -> str:
         return (
             f"\n\nThe user selected {records} for personalization. This overrides "
             "earlier identities in chat. Use get_researcher_profile and these IDs "
-            "for their works. This selection does not verify authorship."
+            "for their works. This selection does not verify authorship. If you "
+            "find another record that lists their papers, offer it with "
+            "suggest_openalex_records."
         )
     return (
         "\n\nNo OpenAlex author is selected. Ignore prior profile selections in "
         "history. Check get_researcher_profile before identifying the user by "
-        "ORCID or by name and affiliation."
+        "ORCID or by name and affiliation. Once you identify their OpenAlex "
+        "records, offer them with suggest_openalex_records so the user can "
+        "link them; only their click saves the records."
     )
 
 

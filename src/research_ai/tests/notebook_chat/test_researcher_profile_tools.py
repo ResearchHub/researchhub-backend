@@ -8,9 +8,11 @@ from django.test import TestCase
 from research_ai.models import Expert
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     GET_RESEARCHER_PROFILE,
+    SUGGEST_OPENALEX_RECORDS,
     ResearcherProfileToolset,
 )
 from research_ai.services.notebook_chat.toolset import compose_notebook_toolset
+from user.models import ResearcherProfile
 
 
 def _make_user(email="jane@researchhub_test.com"):
@@ -19,9 +21,12 @@ def _make_user(email="jane@researchhub_test.com"):
     )
 
 
-def _handler(toolset: ResearcherProfileToolset):
-    (tool,) = toolset.build_tools()
-    return tool.handler
+def _handler(toolset: ResearcherProfileToolset, name=GET_RESEARCHER_PROFILE):
+    return next(t.handler for t in toolset.build_tools() if t.name == name)
+
+
+def _record(identifier):
+    return {"openalex_author_id": identifier, "display_name": "Test Researcher"}
 
 
 class GetResearcherProfileToolTests(TestCase):
@@ -79,6 +84,38 @@ class GetResearcherProfileToolTests(TestCase):
         # Assert
         self.assertEqual(result["status"], "ready")
         self.assertEqual(result["profile"]["works"], [])
+
+
+class SuggestOpenAlexRecordsToolTests(TestCase):
+    def test_suggests_unlinked_records_without_saving_them(self):
+        # Arrange
+        user = _make_user()
+        ResearcherProfile.objects.create(
+            user=user, openalex_author_ids=["A1"], authors=[_record("A1")]
+        )
+        profiles = Mock(fetch_authors=Mock(return_value=[_record("A1"), _record("A2")]))
+        toolset = ResearcherProfileToolset(user=user, profiles=profiles)
+        # Act
+        result = _handler(toolset, SUGGEST_OPENALEX_RECORDS)(
+            {"openalex_author_ids": ["https://openalex.org/a1", "A2", "A2"]}
+        )
+        # Assert
+        profiles.fetch_authors.assert_called_once_with(["A1", "A2"])
+        self.assertEqual(result["status"], "suggested")
+        self.assertEqual(result["records"], [_record("A2")])
+        self.assertEqual(ResearcherProfile.selected_author_ids(user.id), ["A1"])
+
+    def test_rejects_values_that_are_not_author_ids(self):
+        # Arrange
+        profiles = Mock()
+        toolset = ResearcherProfileToolset(user=_make_user(), profiles=profiles)
+        # Act
+        result = _handler(toolset, SUGGEST_OPENALEX_RECORDS)(
+            {"openalex_author_ids": ["W123"]}
+        )
+        # Assert
+        self.assertIn("error", result)
+        profiles.fetch_authors.assert_not_called()
 
 
 class ComposeToolsetTests(TestCase):

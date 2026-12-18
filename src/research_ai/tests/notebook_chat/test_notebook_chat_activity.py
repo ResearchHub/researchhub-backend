@@ -26,6 +26,8 @@ from research_ai.tests.agent.persistence_test_helpers import (
 from researchhub_access_group.constants import ADMIN
 from researchhub_access_group.models import Permission
 from researchhub_document.models import ResearchhubUnifiedDocument
+from user.models import ResearcherProfile
+from user.services.researcher_profile_service import ResearcherProfileService
 
 PUBLIC_EVENT_KEYS = {
     "type",
@@ -36,6 +38,7 @@ PUBLIC_EVENT_KEYS = {
     "finished_at",
     "detail",
     "note_version_id",
+    "openalex_records",
     "sources",
 }
 
@@ -169,6 +172,31 @@ class NotebookChatActivityTests(TestCase):
         self.assertEqual(edit["status"], "succeeded")
         # The signal an open editor uses to reload the note.
         self.assertEqual(edit["note_version_id"], self.note.latest_version_id)
+
+    def test_suggested_openalex_records_reach_the_client_unsaved(self):
+        # Arrange
+        record = {"openalex_author_id": "A5", "display_name": "Test Researcher"}
+        with patch.object(
+            ResearcherProfileService, "fetch_authors", return_value=[record]
+        ):
+            execution = self._run_turn(
+                [
+                    tool_turn(
+                        "t1",
+                        "suggest_openalex_records",
+                        {"openalex_author_ids": ["A5"]},
+                    ),
+                    text_turn("Please confirm the record below."),
+                ]
+            )
+
+        # Act
+        (call,) = _tool_calls(self._activity(execution))
+
+        # Assert
+        self.assertEqual(call["label"], "Suggested OpenAlex records")
+        self.assertEqual(call["openalex_records"], [record])
+        self.assertFalse(ResearcherProfile.objects.filter(user=self.user).exists())
 
     def test_activity_never_carries_raw_tool_payloads(self):
         # Arrange: an edit turn, whose tool traffic contains the whole

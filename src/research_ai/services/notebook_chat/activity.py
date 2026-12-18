@@ -61,6 +61,7 @@ from research_ai.services.notebook_chat.grant_tools import (
 from research_ai.services.notebook_chat.people_search_tools import FIND_PEOPLE
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     GET_RESEARCHER_PROFILE,
+    SUGGEST_OPENALEX_RECORDS,
 )
 from research_ai.services.notebook_chat.rfp_details_tools import (
     READ_RFP_DETAILS,
@@ -116,6 +117,7 @@ _LABELS = {
     GET_WORK_ABSTRACT: "Read a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searched a paper",
     GET_RESEARCHER_PROFILE: "Read your researcher profile",
+    SUGGEST_OPENALEX_RECORDS: "Suggested OpenAlex records",
     GET_USER_PROFILE: "Read your profile",
     GET_ORCID_RECORD: "Read your ORCID record",
     GET_GOOGLE_SCHOLAR_PROFILE: "Read your Google Scholar profile",
@@ -155,6 +157,7 @@ _ACTIVE_LABELS = {
     GET_WORK_ABSTRACT: "Reading a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searching a paper",
     GET_RESEARCHER_PROFILE: "Reading your researcher profile",
+    SUGGEST_OPENALEX_RECORDS: "Looking up OpenAlex records",
     GET_USER_PROFILE: "Reading your profile",
     GET_ORCID_RECORD: "Reading your ORCID record",
     GET_GOOGLE_SCHOLAR_PROFILE: "Reading your Google Scholar profile",
@@ -343,6 +346,11 @@ def _public_tool_call(event: ToolCallEvent, execution_active: bool) -> dict:
         if isinstance(note_id, int):
             public["note_id"] = note_id
             public["note_title"] = str(result.get("title") or "")
+    if succeeded and event.tool == SUGGEST_OPENALEX_RECORDS:
+        # The app shows these with a button; only that click links them.
+        records = (event.result or {}).get("records")
+        if isinstance(records, list) and records:
+            public["openalex_records"] = records
     if succeeded and event.tool in (SET_LIST, SET_FILTERS):
         # Tells a client its copy of the recruiting list is stale.
         version = (event.result or {}).get("version")
