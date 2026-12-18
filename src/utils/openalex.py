@@ -1,6 +1,7 @@
 import math
 import re
 from dataclasses import dataclass, field
+from itertools import islice
 from unicodedata import normalize
 
 from dateutil import parser
@@ -93,7 +94,7 @@ def author_view(record: dict) -> dict:
     return {
         "openalex_author_id": record.get("id"),
         "display_name": record.get("display_name"),
-        "display_name_alternatives": alternatives[:5],
+        "display_name_alternatives": list(islice(alternatives, 5)),
         "orcid": record.get("orcid"),
         "institutions": _institution_names(record),
         "top_topics": [t for t in topics if t][:8],

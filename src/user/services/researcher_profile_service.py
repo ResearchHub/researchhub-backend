@@ -10,7 +10,7 @@ from orcid.identifiers import normalize_orcid
 from user.models import ResearcherProfile
 from utils.openalex import OpenAlex, author_view, normalize_openalex_id
 
-AUTHOR_ID = re.compile(r"\AA[0-9]{1,31}\Z")
+AUTHOR_ID = re.compile(r"\AA\d{1,31}\Z", re.ASCII)
 MAX_AUTHOR_PAGE = 1000  # OpenAlex basic paging, ten authors per page.
 # OpenAlex can split one person across records; an account may select several.
 MAX_SELECTED_AUTHORS = 10
@@ -45,7 +45,7 @@ class ResearcherProfileService:
         )
         _, orcid = normalize_orcid(uid)
         if not orcid or not re.fullmatch(
-            r"[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9Xx]", orcid
+            r"\d{4}-\d{4}-\d{4}-\d{3}[\dXx]", orcid, re.ASCII
         ):
             return None
         candidate = _candidate(self.client.get_author_via_orcid(orcid))

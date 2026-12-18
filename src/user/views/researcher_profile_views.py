@@ -41,6 +41,13 @@ class SelectionSerializer(serializers.Serializer):
         return list(dict.fromkeys(value))
 
 
+def _not_found():
+    return Response(
+        {"detail": "OpenAlex author not found."},
+        status=status.HTTP_400_BAD_REQUEST,
+    )
+
+
 def _unavailable():
     return Response(
         {"detail": "OpenAlex is temporarily unavailable."},
@@ -138,13 +145,10 @@ class ResearcherProfileView(APIView):
             authors = ResearcherProfileService().select(
                 request.user, serializer.validated_data["openalex_author_ids"]
             )
-        except (AuthorNotFoundError, RequestException) as exc:
-            if isinstance(exc, RequestException) and (
-                exc.response is None or exc.response.status_code != 404
-            ):
-                return _unavailable()
-            return Response(
-                {"detail": "OpenAlex author not found."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        except AuthorNotFoundError:
+            return _not_found()
+        except RequestException as exc:
+            if exc.response is not None and exc.response.status_code == 404:
+                return _not_found()
+            return _unavailable()
         return Response({"authors": authors})
