@@ -11,6 +11,7 @@ from purchase.related_models.grant_application_model import GrantApplication
 from purchase.related_models.grant_model import Grant
 from purchase.serializers import DynamicGrantSerializer
 from purchase.services.fundraise_service import FundraiseService
+from researchhub_comment.models import RhCommentModel
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
@@ -19,6 +20,7 @@ from researchhub_document.related_models.constants.document_type import (
 from researchhub_document.related_models.researchhub_unified_document_model import (
     ResearchhubUnifiedDocument,
 )
+from review.models import Review
 from user.tests.helpers import create_hub_editor, create_random_authenticated_user
 from utils.test_helpers import AWSMockTestCase
 
@@ -214,3 +216,45 @@ class GrantApplicationVisibilityTests(AWSMockTestCase):
         # Assert
         self.assertEqual(awarded["fundraise"]["amount_raised"]["rsc"], 500)
         self.assertEqual(awarded["fundraise"]["amount_raised"]["usd"], 500)
+
+    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.get_latest")
+    def test_review_metrics_skip_reviews_without_a_score(self, mock_exchange_rate):
+        """A review answering a bounty's points has no score: counted, not averaged."""
+        # Arrange
+        mock_exchange_rate.return_value = 1
+        FundraiseService().create_fundraise_with_escrow(
+            user=self.owner,
+            unified_document=self.public_post.unified_document,
+            goal_amount=Decimal(0),
+            goal_currency=USD,
+            status=Fundraise.OPEN,
+        )
+        comment_type = ContentType.objects.get_for_model(RhCommentModel)
+        for score in (4, None):
+            Review.objects.create(
+                created_by=self.outsider,
+                unified_document=self.public_post.unified_document,
+                content_type=comment_type,
+                object_id=1,
+                score=score,
+                is_assessed=True,
+            )
+        request = self.factory.get("/")
+        request.user = self.owner
+        serializer = DynamicGrantSerializer(
+            self.grant,
+            _include_fields=["applications"],
+            context={"request": request},
+        )
+
+        # Act
+        application = next(
+            app
+            for app in serializer.data["applications"]
+            if app["preregistration_post_id"] == self.public_post.id
+        )
+
+        # Assert
+        self.assertEqual(
+            application["fundraise"]["review_metrics"], {"avg": 4, "count": 2}
+        )

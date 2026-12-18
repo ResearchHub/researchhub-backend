@@ -7,10 +7,16 @@ from rest_framework.viewsets import GenericViewSet
 
 from note.models import Note, NoteContent
 from note.serializers.note_draft_serializer import (
+    DRAFT_TYPES,
+    PROPOSAL,
+    RFP,
+    DraftCreateSerializer,
     DraftEditSerializer,
+    DraftListSerializer,
     DraftReadSerializer,
     DraftTitleSerializer,
     NoteDraftSerializer,
+    draft_type,
     draft_url,
     is_published,
     live_rfp,
@@ -30,9 +36,14 @@ from note.services.note_block_service import (
     VersionRequiredError,
 )
 from note.services.note_creation_service import NoteCreationService
+from note.services.proposal_details_service import (
+    ProposalDetailsError,
+    ProposalPublishedError,
+    read_proposal_details,
+    update_proposal_details,
+)
 from note.throttles import NoteDraftThrottle
 from oauth.authentication import DelegatedTokenAuthentication
-from researchhub_document.related_models.constants.document_type import GRANT
 
 
 class NoteDraftPagination(PageNumberPagination):
@@ -41,9 +52,9 @@ class NoteDraftPagination(PageNumberPagination):
 
 class NoteDraftViewSet(GenericViewSet):
     """
-    ViewSet for managing RFP drafts created by connected apps (AI assistants).
-    Only API tokens with the `draft` scope can access these endpoints.
-    Users can only see drafts they created and still have access to.
+    ViewSet for managing RFP and proposal drafts from connected apps (AI
+    assistants). Only API tokens with the `draft` scope can access these
+    endpoints. Users can only see drafts they created and still have access to.
     """
 
     authentication_classes = [DelegatedTokenAuthentication.with_scopes("draft")]
@@ -60,25 +71,37 @@ class NoteDraftViewSet(GenericViewSet):
             Note.objects.accessible_to(self.request.user)
             .filter(
                 created_by=self.request.user,
-                document_type=GRANT,
+                document_type__in=DRAFT_TYPES.values(),
                 unified_document__is_removed=False,
             )
-            .select_related("post__unified_document")
-            .prefetch_related("post__unified_document__grants")
+            .select_related(
+                "post__unified_document", "selected_grant__unified_document"
+            )
+            .prefetch_related(
+                "post__unified_document__grants",
+                "selected_grant__unified_document__posts",
+            )
             .order_by("-updated_date", "-id")
         )
 
     def create(self, request):
-        title = _validated(DraftTitleSerializer, request.data)["title"]
+        params = _validated(
+            DraftCreateSerializer, request.data, context={"user": request.user}
+        )
         note = self.creation_service.create_private_note(
             created_by=request.user,
-            title=title,
-            document_type=GRANT,
+            title=params["title"],
+            document_type=DRAFT_TYPES[params["type"]],
+            selected_grant=params.get("grant"),
         )
         return Response(NoteDraftSerializer(note).data, status=status.HTTP_201_CREATED)
 
     def list(self, request):
-        page = self.paginate_queryset(self.get_queryset())
+        requested = _validated(DraftListSerializer, request.query_params)["type"]
+        queryset = self.get_queryset()
+        if requested in DRAFT_TYPES:
+            queryset = queryset.filter(document_type=DRAFT_TYPES[requested])
+        page = self.paginate_queryset(queryset)
         return self.get_paginated_response(NoteDraftSerializer(page, many=True).data)
 
     def partial_update(self, request, pk=None):
@@ -163,13 +186,15 @@ class NoteDraftViewSet(GenericViewSet):
     @action(detail=True, methods=["get"])
     def grant_settings(self, request, pk=None):
         note = self.get_object()
+        if refusal := _type_refusal(note, RFP):
+            return refusal
         details = read_grant_details(note, request.user)
         return Response({**details, **_state(note)})
 
     @grant_settings.mapping.patch
     def patch_grant_settings(self, request, pk=None):
         note = self.get_object()
-        if refusal := _edit_refusal(note, request.user):
+        if refusal := _type_refusal(note, RFP) or _edit_refusal(note, request.user):
             return refusal
         try:
             details = update_grant_details(note, request.user, request.data)
@@ -179,9 +204,30 @@ class NoteDraftViewSet(GenericViewSet):
             return _error(str(exc))
         return Response({**details, **_state(note)})
 
+    @action(detail=True, methods=["get"])
+    def proposal_settings(self, request, pk=None):
+        note = self.get_object()
+        if refusal := _type_refusal(note, PROPOSAL):
+            return refusal
+        return Response({**read_proposal_details(note), **_state(note)})
 
-def _validated(serializer_class, data) -> dict:
-    serializer = serializer_class(data=data)
+    @proposal_settings.mapping.patch
+    def patch_proposal_settings(self, request, pk=None):
+        note = self.get_object()
+        refusal = _type_refusal(note, PROPOSAL) or _edit_refusal(note, request.user)
+        if refusal:
+            return refusal
+        try:
+            details = update_proposal_details(note, request.user, request.data)
+        except ProposalPublishedError:
+            return _published(note)
+        except ProposalDetailsError as exc:
+            return _error(str(exc))
+        return Response({**details, **_state(note)})
+
+
+def _validated(serializer_class, data, context=None) -> dict:
+    serializer = serializer_class(data=data, context=context or {})
     serializer.is_valid(raise_exception=True)
     return serializer.validated_data
 
@@ -206,6 +252,23 @@ def _edit_refusal(note: Note, user) -> Response | None:
             f"no edit permission on draft {note.id}", status.HTTP_403_FORBIDDEN
         )
     return None
+
+
+_DRAFT_NAMES = {
+    RFP: ("an RFP draft", "RFP"),
+    PROPOSAL: ("a proposal draft", "proposal"),
+}
+
+
+def _type_refusal(note: Note, expected: str) -> Response | None:
+    """The response refusing one type's details for a draft of another type."""
+    actual = draft_type(note)
+    if actual == expected:
+        return None
+    return _error(
+        f"draft {note.id} is {_DRAFT_NAMES[actual][0]}, "
+        f"which has no {_DRAFT_NAMES[expected][1]} details"
+    )
 
 
 def _published(note: Note) -> Response:

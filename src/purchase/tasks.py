@@ -8,6 +8,7 @@ from notification.models import Notification
 from notification.services import NotificationService
 from purchase.circle.service import CircleWalletService
 from purchase.models import Fundraise
+from purchase.services.donate_gg_service import DonateGgBusyError, DonateGgService
 from purchase.services.funding_credits_reminder_service import (
     FundingCreditsReminderService,
 )
@@ -15,9 +16,36 @@ from purchase.services.fundraise_service import FundraiseService
 from purchase.services.grant_application_service import GrantApplicationService
 from purchase.services.subscription_service import SubscriptionService
 from reputation.models import Deposit
-from researchhub.celery import QUEUE_NOTIFICATION, QUEUE_PURCHASES, app
+from researchhub.celery import (
+    QUEUE_EXTERNAL_REPORTING,
+    QUEUE_NOTIFICATION,
+    QUEUE_PURCHASES,
+    app,
+)
 
 logger = logging.getLogger(__name__)
+
+
+@app.task(queue=QUEUE_EXTERNAL_REPORTING)
+def sync_donate_gg_rfps():
+    return DonateGgService().sync_batch()
+
+
+@app.task(queue=QUEUE_EXTERNAL_REPORTING)
+def refresh_donate_gg_rfp(post_id):
+    return DonateGgService().sync_post(post_id)
+
+
+# Five retries a minute apart; after that the hourly pass picks the RFP up.
+@app.task(bind=True, queue=QUEUE_EXTERNAL_REPORTING, max_retries=5)
+def refresh_donate_gg_rfp_after_webhook(self, post_id):
+    try:
+        return DonateGgService().sync_post(post_id, after_webhook=True)
+    except DonateGgBusyError:
+        if self.request.retries >= self.max_retries:
+            logger.warning("Donate.gg busy; RFP %s left for the hourly pass", post_id)
+            return 0
+        raise self.retry(countdown=60)
 
 
 @app.task(queue=QUEUE_PURCHASES)

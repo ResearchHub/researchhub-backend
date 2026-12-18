@@ -14,11 +14,6 @@ from ai_peer_review.services.editor_flow import EditorFlowService
 from ai_peer_review.services.key_insight_award import FIELD as OUTCOMES_FIELD
 from ai_peer_review.services.key_insight_award import decide_points
 from ai_peer_review.services.report_access import KeyInsightView
-from ai_peer_review.services.review_bounty_points import (
-    IDS_FIELD,
-    QUESTIONS_FIELD,
-    add_points_to_open_bounty,
-)
 from reputation.permissions import IsFoundationUser
 from researchhub_document.models import ResearchhubUnifiedDocument
 from user.permissions import IsModerator
@@ -83,28 +78,6 @@ class KeyInsightFactView(APIView):
     def patch(self, request, review_id):
         EditorFlowService().edit_fact(
             _review_or_404(review_id), request.user, _body(request)
-        )
-        return Response(_review_payload(review_id, request))
-
-
-class ReviewBountyPointsView(APIView):
-    """
-    POST /api/ai_peer_review/proposal-review/<review_id>/bounty-points/
-
-    Adds points to the proposal's open review bounty: ``{"key_insight_item_ids":
-    [..], "key_insight_questions"?: {"<id>": "..."}}``. The Foundation and
-    moderators, as for opening a bounty, with the editor flow on.
-    """
-
-    permission_classes = [IsAuthenticated, IsFoundationUser | IsModerator]
-
-    def post(self, request, review_id):
-        body = _body(request)
-        add_points_to_open_bounty(
-            _review_or_404(review_id),
-            request.user,
-            body.get(IDS_FIELD),
-            body.get(QUESTIONS_FIELD),
         )
         return Response(_review_payload(review_id, request))
 

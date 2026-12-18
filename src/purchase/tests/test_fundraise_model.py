@@ -8,7 +8,7 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 
 from organizations.models import NonprofitFundraiseLink, NonprofitOrg
-from purchase.models import Fundraise
+from purchase.models import Fundraise, Purchase
 from purchase.related_models.constants.currency import ETHER, RSC, USD
 from purchase.related_models.usd_fundraise_contribution_model import (
     UsdFundraiseContribution,
@@ -247,6 +247,52 @@ class GetAmountRaisedTests(TestCase):
 
         # Act / Assert
         self.assertFalse(self.fundraise.has_met_goal())
+
+
+class GetContributorsSummaryTests(TestCase):
+    def setUp(self):
+        self.user = create_random_authenticated_user("summary_owner", moderator=True)
+        post = create_post(created_by=self.user, document_type=PREREGISTRATION)
+        self.fundraise = FundraiseService().create_fundraise_with_escrow(
+            user=self.user,
+            unified_document=post.unified_document,
+            goal_amount=1000,
+            goal_currency="USD",
+            status=Fundraise.OPEN,
+        )
+
+    def _give_rsc(self, user, amount):
+        Purchase.objects.create(
+            user=user,
+            item=self.fundraise,
+            purchase_type=Purchase.FUNDRAISE_CONTRIBUTION,
+            purchase_method=Purchase.OFF_CHAIN,
+            amount=amount,
+        )
+
+    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.get_latest")
+    def test_ranks_contributors_with_one_rate_read(self, mock_get_latest):
+        # Arrange
+        mock_get_latest.return_value = 0.5
+        small = create_random_authenticated_user("summary_small")
+        large = create_random_authenticated_user("summary_large")
+        self._give_rsc(small, "10")
+        self._give_rsc(small, "10")
+        self._give_rsc(large, "100")
+        UsdFundraiseContribution.objects.create(
+            user=small, fundraise=self.fundraise, amount_cents=500, fee_cents=45
+        )
+
+        # Act
+        summary = self.fundraise.get_contributors_summary()
+
+        # Assert
+        self.assertEqual(summary.total, 2)
+        self.assertEqual([entry.user for entry in summary.top], [large, small])
+        self.assertEqual(summary.top[1].total_rsc, 20)
+        self.assertEqual(summary.top[1].total_rsc_usd_snapshot, 10)
+        self.assertEqual(summary.top[1].total_usd, 5)
+        mock_get_latest.assert_called_once()
 
 
 class FundraiseNonprofitOrgTests(TestCase):

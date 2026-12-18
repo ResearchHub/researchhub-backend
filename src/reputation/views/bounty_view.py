@@ -48,6 +48,10 @@ from reputation.serializers import (
     DynamicBountySerializer,
     EscrowSerializer,
 )
+from reputation.services.pay_on_award_service import (
+    is_unpaid,
+    pay_unpaid_bounty,
+)
 from reputation.tasks import create_contribution
 from reputation.utils import calculate_bounty_fees, deduct_bounty_fees
 from researchhub_document.related_models.constants.document_type import (
@@ -570,6 +574,13 @@ class BountyViewSet(viewsets.ModelViewSet):
                         "object_id": object_id,
                         "amount": decimal_amount,
                     }
+                )
+
+            # The Foundation's automatic review bounty is paid at its first award.
+            if is_unpaid(bounty) and not pay_unpaid_bounty(bounty):
+                return Response(
+                    {"detail": "Insufficient Funds"},
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
                 )
 
             # Second pass: Process validated solutions

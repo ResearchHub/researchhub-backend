@@ -42,6 +42,17 @@ from utils.http import get_user_from_request
 
 logger = logging.getLogger(__name__)
 
+USER_FLAG_FIELDS = (
+    "id",
+    "content_type",
+    "created_by",
+    "created_date",
+    "object_id",
+    "reason",
+    "reason_choice",
+    "reason_memo",
+)
+
 
 class BasePaperSerializer(serializers.ModelSerializer, GenericReactionSerializerMixin):
     authors = serializers.SerializerMethodField()
@@ -159,7 +170,12 @@ class BasePaperSerializer(serializers.ModelSerializer, GenericReactionSerializer
         if user:
             try:
                 flag = paper.flags.get(created_by=user.id)
-                flag = DynamicFlagSerializer(flag).data
+                # Only the flag's own columns. Every other field embeds
+                # another object in full: the paper again as `item`, the
+                # requesting user, the hubs and the verdict.
+                flag = DynamicFlagSerializer(
+                    flag, _include_fields=USER_FLAG_FIELDS
+                ).data
             except Flag.DoesNotExist:
                 pass
         return flag

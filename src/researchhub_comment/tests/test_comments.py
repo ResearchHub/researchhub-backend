@@ -29,7 +29,8 @@ from researchhub_comment.services.comment_notification_service import (
 from researchhub_comment.tasks import celery_create_mention_notification
 from researchhub_comment.tests.helpers import create_rh_comment
 from review.models import Review
-from user.models import User
+from user.constants.risk_score_constants import TRUSTED_THRESHOLD
+from user.models import RiskScore, User
 from user.related_models.user_model import FOUNDATION_EMAIL
 from user.tests.helpers import (
     create_moderator,
@@ -781,6 +782,49 @@ class CommentViewTests(APITestCase):
         results = res.data["results"]
         self.assertEqual(results[0]["id"], verified.data["id"])
         self.assertEqual(results[1]["id"], unverified.data["id"])
+
+    def test_best_ordering_trusted_user_counts_like_verified(self):
+        """An unverified author with a trusted risk score gets the same boost
+        as a verified one, so more upvotes put them on top."""
+        # Arrange
+        verified = self._create_paper_comment(self.paper.id, self.verified_user)
+        trusted = self._create_paper_comment(self.paper.id, self.user_1)
+        RiskScore.objects.update_or_create(
+            user=self.user_1, defaults={"score": TRUSTED_THRESHOLD}
+        )
+        RhCommentModel.objects.filter(id=trusted.data["id"]).update(score=2)
+
+        # Act
+        self.client.force_authenticate(self.user_1)
+        res = self.client.get(
+            f"/api/paper/{self.paper.id}/comments/?ordering=BEST&ascending=FALSE"
+        )
+
+        # Assert
+        results = res.data["results"]
+        self.assertEqual(results[0]["id"], trusted.data["id"])
+        self.assertEqual(results[1]["id"], verified.data["id"])
+
+    def test_best_ordering_untrusted_risk_score_gets_no_boost(self):
+        """A risk score below the trusted threshold doesn't count."""
+        # Arrange
+        verified = self._create_paper_comment(self.paper.id, self.verified_user)
+        untrusted = self._create_paper_comment(self.paper.id, self.user_1)
+        RiskScore.objects.update_or_create(
+            user=self.user_1, defaults={"score": TRUSTED_THRESHOLD - 1}
+        )
+        RhCommentModel.objects.filter(id=untrusted.data["id"]).update(score=2)
+
+        # Act
+        self.client.force_authenticate(self.user_1)
+        res = self.client.get(
+            f"/api/paper/{self.paper.id}/comments/?ordering=BEST&ascending=FALSE"
+        )
+
+        # Assert
+        results = res.data["results"]
+        self.assertEqual(results[0]["id"], verified.data["id"])
+        self.assertEqual(results[1]["id"], untrusted.data["id"])
 
     def test_best_ordering_review_assessed_outranks_verified(self):
         """For reviews, is_assessed should still outrank weighted_score."""
