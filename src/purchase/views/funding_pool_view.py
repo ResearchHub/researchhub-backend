@@ -1,4 +1,8 @@
+import csv
+import logging
+
 from django.contrib.contenttypes.models import ContentType
+from django.http import HttpResponse
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -14,9 +18,16 @@ from purchase.serializers.funding_pool_serializer import (
     FundingPoolDistributeDafSerializer,
     FundingPoolDistributeSerializer,
 )
+from purchase.services.funding_pool_refund_service import (
+    DAF_REFUND_CSV_HEADERS,
+    FundingPoolRefundService,
+)
 from purchase.services.funding_pool_service import FundingPoolService
 from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
+from user.permissions import IsModerator
 from user.related_models.follow_model import Follow
+
+logger = logging.getLogger(__name__)
 
 
 class FundingPoolViewSet(viewsets.ReadOnlyModelViewSet):
@@ -28,6 +39,9 @@ class FundingPoolViewSet(viewsets.ReadOnlyModelViewSet):
     def dispatch(self, request, *args, **kwargs):
         self.funding_pool_service = kwargs.pop(
             "funding_pool_service", FundingPoolService()
+        )
+        self.funding_pool_refund_service = kwargs.pop(
+            "funding_pool_refund_service", FundingPoolRefundService()
         )
         return super().dispatch(request, *args, **kwargs)
 
@@ -207,3 +221,71 @@ class FundingPoolViewSet(viewsets.ReadOnlyModelViewSet):
         context = self.get_serializer_context()
         serializer = self.get_serializer(pool, context=context)
         return Response(serializer.data)
+
+    @action(
+        methods=["GET"],
+        detail=True,
+        permission_classes=[IsModerator],
+    )
+    def refund_preview(self, request, *args, **kwargs):
+        """What a refund would return to each contributor. Changes nothing."""
+        pool, error_response = self._get_pool_or_error(kwargs.get("pk"))
+        if error_response:
+            return error_response
+
+        try:
+            preview = self.funding_pool_refund_service.preview(pool)
+        except ValueError as error:
+            return Response({"message": str(error)}, status=400)
+        return Response(preview)
+
+    @track_event
+    @action(
+        methods=["POST"],
+        detail=True,
+        permission_classes=[IsModerator],
+    )
+    def refund(self, request, *args, **kwargs):
+        """
+        Close the pool and return its unallocated money to contributors.
+        Takes no input: amounts and recipients come from the pool's records.
+        """
+        pool, error_response = self._get_pool_or_error(kwargs.get("pk"))
+        if error_response:
+            return error_response
+
+        try:
+            self.funding_pool_refund_service.refund(pool, refunded_by=request.user)
+        except ValueError as error:
+            return Response({"message": str(error)}, status=400)
+        except RuntimeError:
+            logger.exception("Funding pool %s refund failed", pool.id)
+            return Response({"message": "Failed to refund funding pool"}, status=500)
+
+        pool = self.get_queryset().get(id=pool.id)
+        context = self.get_serializer_context()
+        serializer = self.get_serializer(pool, context=context)
+        return Response(serializer.data)
+
+    @action(
+        methods=["GET"],
+        detail=True,
+        permission_classes=[IsModerator],
+        url_path="daf_refunds.csv",
+    )
+    def daf_refunds_csv(self, request, *args, **kwargs):
+        """CSV of refunded DAF gifts, for staff to return through Endaoment."""
+        pool, error_response = self._get_pool_or_error(kwargs.get("pk"))
+        if error_response:
+            return error_response
+
+        rows = self.funding_pool_refund_service.export_daf_refunds(pool)
+
+        response = HttpResponse(content_type="text/csv")
+        response["Content-Disposition"] = (
+            f'attachment; filename="funding_pool_{pool.id}_daf_refunds.csv"'
+        )
+        writer = csv.writer(response)
+        writer.writerow(DAF_REFUND_CSV_HEADERS)
+        writer.writerows(rows)
+        return response
