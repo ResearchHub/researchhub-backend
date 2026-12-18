@@ -315,6 +315,17 @@ class ResearchhubPost(AbstractGenericReactionModel):
     def get_discussion_count(self):
         return self.rh_threads.get_discussion_count()
 
+    @classmethod
+    def get_discussion_counts_by_id(cls, post_ids: list[int]) -> dict[int, int]:
+        """``get_discussion_count`` for each of ``post_ids`` in one query."""
+        if not post_ids:
+            return {}
+        counts = RhCommentThreadModel.objects.filter(
+            content_type=ContentType.objects.get_for_model(cls),
+            object_id__in=post_ids,
+        ).get_discussion_counts_by_object()
+        return {post_id: counts.get(post_id, 0) for post_id in post_ids}
+
     def reset_post_authors(self, author_ids: list[int]) -> None:
         """Credit the given authors in the order received, dropping any others."""
         unique_author_ids = list(dict.fromkeys(author_ids))

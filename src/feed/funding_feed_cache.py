@@ -15,7 +15,13 @@ from feed.cache_segment import (
     is_cacheable_page,
 )
 
-FUNDING_FEED_WARM_ORDERINGS = ("best", "newest", "most_applicants", "amount_raised")
+FUNDING_FEED_WARM_ORDERINGS = (
+    "best",
+    "newest",
+    "most_applicants",
+    "amount_raised",
+    "featured",
+)
 FUNDING_FEED_WARM_SEGMENTS = (FEED_CACHE_SEGMENT_PUBLIC, FEED_CACHE_SEGMENT_ADMIN)
 FUNDING_FEED_WARM_COMPLETED_STATUS = "CLOSED"
 

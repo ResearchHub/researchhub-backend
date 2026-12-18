@@ -74,6 +74,18 @@ class RhCommentThreadQuerySet(models.QuerySet):
         is removed."""
         return self._countable_discussion_comments().count()
 
+    def get_discussion_counts_by_object(self) -> dict[int, int]:
+        """``get_discussion_count`` for every object these threads belong to,
+        in one query, keyed by the threads' ``object_id``. Objects without a
+        countable comment are left out."""
+        rows = (
+            self._countable_discussion_comments()
+            .order_by()
+            .values("thread__object_id")
+            .annotate(count=Count("id"))
+        )
+        return {row["thread__object_id"]: row["count"] for row in rows}
+
     def get_discussion_aggregates(self, item):
         discussion_count = self._countable_discussion_comments().count()
 

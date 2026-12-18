@@ -42,10 +42,11 @@ class DonateGgService:
     # However often a page is opened, or a pass is run by hand, each RFP is read
     # at most once in this window.
     RECHECK_AFTER = timedelta(minutes=1)
-    # A webhook says an RFP's gifts or listing changed. Donate.gg clears its
-    # cache before sending, so the read only waits long enough for a repeat
-    # delivery or a burst of events to share it.
-    WEBHOOK_REFRESH_DELAY = timedelta(seconds=10)
+    # A webhook says an RFP's gifts or listing changed. Donate.gg's cached reads
+    # can lag behind its events, so the read waits for the cache to catch up;
+    # repeat deliveries and bursts of events in that time share it. A read that
+    # still finds the old total is corrected by a later page open or the pass.
+    WEBHOOK_REFRESH_DELAY = timedelta(seconds=20)
     # An RFP with money on Donate.gg also has its coins read, a page of 100 per
     # request in the same budget. All of an RFP's money comes through coins, so
     # their net amounts, after Donate.gg's fees, add up to its total. An RFP
@@ -101,12 +102,27 @@ class DonateGgService:
         if not take_request():
             return 0
         try:
-            return self._sync_rfp(*rfp, take_request=take_request)
+            changed = self._sync_rfp(*rfp, take_request=take_request)
         except requests.HTTPError:
             if after_webhook:
                 raise DonateGgBusyError from None
             logger.warning("Donate.gg rate limit reached; RFP %s not read", post_id)
             return 0
+        if after_webhook:
+            # Paired with the webhook's log line: an unchanged total after a
+            # settled gift means the read came too soon for Donate.gg's cache.
+            total = (
+                FundingPool.objects.filter(pk=rfp[1])
+                .values_list("donate_gg_raised_usd", flat=True)
+                .first()
+            )
+            logger.info(
+                "Donate.gg RFP %s read after webhook: total %s, %s",
+                post_id,
+                total,
+                "changed" if changed else "unchanged",
+            )
+        return changed
 
     @classmethod
     def _take_page_read(cls):

@@ -25,6 +25,7 @@ from django.utils import timezone
 from rest_framework.filters import OrderingFilter
 from rest_framework.request import Request
 
+from feed.models import FeaturedItem
 from feed.services.proposal_ranking_service import ProposalRankingService
 from purchase.related_models.funding_pool_model import FundingPool
 from purchase.related_models.fundraise_model import Fundraise
@@ -115,6 +116,8 @@ class FundOrderingFilter(OrderingFilter):
             return self._apply_most_applicants_sorting(queryset, model_config)
         elif ordering == "amount_raised":
             return self._apply_amount_raised_sorting(queryset, model_config)
+        elif ordering == "featured":
+            return self._apply_featured_sorting(queryset, model_config)
         else:
             # For any other ordering field, fall back to DRF's standard ordering
             return super().filter_queryset(request, queryset, view)
@@ -138,6 +141,7 @@ class FundOrderingFilter(OrderingFilter):
                     "upvotes",
                     "most_applicants",
                     "amount_raised",
+                    "featured",
                 ]
                 if field_name in custom_fields:
                     return [field]
@@ -146,6 +150,27 @@ class FundOrderingFilter(OrderingFilter):
                     return [field]
                 return [default_ordering]
         return [default_ordering]
+
+    def _apply_featured_sorting(
+        self,
+        queryset: QuerySet,
+        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+    ) -> QuerySet:
+        """Only the items moderators featured, in their order. Nothing else."""
+        item_type = (
+            FeaturedItem.RFP
+            if model_config["model_class"] is Grant
+            else FeaturedItem.PROPOSAL
+        )
+        featured_position = FeaturedItem.objects.filter(
+            unified_document_id=OuterRef("unified_document_id"),
+            item_type=item_type,
+        ).values("position")[:1]
+        return (
+            queryset.annotate(featured_position=Subquery(featured_position))
+            .filter(featured_position__isnull=False)
+            .order_by("featured_position", "-created_date")
+        )
 
     def _apply_newest_sorting(
         self,

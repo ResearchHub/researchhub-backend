@@ -60,20 +60,31 @@ class SlimReviewSerializer(serializers.Serializer):
         }
 
 
-def serialize_fund_feed_metrics(item, item_content_type):
-    """Metrics subset used by grant/funding feed cards."""
+def serialize_fund_feed_metrics(
+    item, item_content_type, *, discussion_count=None, review_details=None
+):
+    """Metrics subset used by grant/funding feed cards.
+
+    A feed that counted a whole page at once passes the item's
+    ``discussion_count`` and ``review_details``, saving a query for each."""
     metrics = {}
     if hasattr(item, "score"):
         metrics["votes"] = getattr(item, "score", 0)
 
-    if hasattr(item, "get_discussion_count"):
+    if discussion_count is not None:
+        metrics["replies"] = discussion_count
+    elif hasattr(item, "get_discussion_count"):
         metrics["replies"] = item.get_discussion_count()
 
     if hasattr(item, "children_count"):
         metrics["replies"] = getattr(item, "children_count", 0)
 
     if hasattr(item, "unified_document") and item.unified_document is not None:
-        metrics["review_metrics"] = item.unified_document.get_review_details()
+        metrics["review_metrics"] = (
+            review_details
+            if review_details is not None
+            else item.unified_document.get_review_details()
+        )
 
     base_votes = metrics.get("votes", 0)
     metrics["adjusted_score"] = calculate_adjusted_score(base_votes, {})

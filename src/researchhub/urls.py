@@ -35,6 +35,7 @@ import user.views
 from analytics.views import AmplitudeWebhookView
 from feed.views import (
     ActivityFeedViewSet,
+    FeaturedItemViewSet,
     FeedViewSet,
     FundingFeedViewSet,
     GrantFeedViewSet,
@@ -196,6 +197,8 @@ router.register(r"moderator_feed", ModeratorFeedViewSet, basename="moderator_fee
 router.register(r"funding_feed", FundingFeedViewSet, basename="funding_feed")
 
 router.register(r"grant_feed", GrantFeedViewSet, basename="grant_feed")
+
+router.register(r"featured_items", FeaturedItemViewSet, basename="featured_items")
 
 router.register(r"journal_v2_feed", JournalV2FeedViewSet, basename="journal_v2_feed")
 

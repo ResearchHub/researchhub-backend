@@ -1,8 +1,9 @@
+import threading
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import Mock
 
-from django.db import transaction
+from django.db import connection, connections, transaction
 from django.utils import timezone
 
 from feed.models import FeaturedItem
@@ -56,86 +57,88 @@ class FeaturedItemServiceTests(AWSMockTransactionTestCase):
         )
         return post.unified_document
 
-    def _ids(self, item_type):
-        return list(self.service.list_items(item_type).values_list("id", flat=True))
+    def _replace(self, item_type, documents):
+        return self.service.replace(
+            item_type, [document.id for document in documents], self.moderator
+        )
 
-    def test_add_places_items_at_the_end(self):
+    def test_replace_saves_items_in_order(self):
         # Arrange
-        first_doc = self._create_rfp(title="First")
-        second_doc = self._create_rfp(title="Second")
+        first = self._create_rfp(title="First")
+        second = self._create_rfp(title="Second")
 
         # Act
-        first = self.service.add(FeaturedItem.RFP, first_doc.id, self.moderator)
-        second = self.service.add(FeaturedItem.RFP, second_doc.id, self.moderator)
+        result = self._replace(FeaturedItem.RFP, [second, first])
 
         # Assert
-        self.assertEqual((first.position, second.position), (1, 2))
-        self.assertEqual(second.added_by, self.moderator)
-        self.assertEqual(self._ids(FeaturedItem.RFP), [first.id, second.id])
-        self.assertEqual(self.grant_cache_invalidator.call_count, 2)
+        self.assertEqual(
+            [item.unified_document_id for item in result], [second.id, first.id]
+        )
+        self.assertEqual([item.position for item in result], [1, 2])
+        self.assertEqual(result[0].added_by, self.moderator)
+        self.grant_cache_invalidator.assert_called_once()
         self.funding_cache_invalidator.assert_not_called()
 
-    def test_add_clears_cache_only_after_commit(self):
+    def test_replace_clears_cache_only_after_commit(self):
         # Arrange
-        doc = self._create_rfp()
+        document = self._create_rfp()
 
         # Act
         with transaction.atomic():
-            self.service.add(FeaturedItem.RFP, doc.id, self.moderator)
+            self._replace(FeaturedItem.RFP, [document])
             called_inside_transaction = self.grant_cache_invalidator.called
 
         # Assert
         self.assertFalse(called_inside_transaction)
         self.grant_cache_invalidator.assert_called_once()
 
-    def test_rolled_back_add_does_not_clear_cache(self):
+    def test_rolled_back_replace_does_not_clear_cache(self):
         # Arrange
-        doc = self._create_rfp()
+        document = self._create_rfp()
 
         # Act
         with self.assertRaises(RuntimeError), transaction.atomic():
-            self.service.add(FeaturedItem.RFP, doc.id, self.moderator)
+            self._replace(FeaturedItem.RFP, [document])
             raise RuntimeError("roll back")
 
         # Assert
         self.assertFalse(FeaturedItem.objects.exists())
         self.grant_cache_invalidator.assert_not_called()
 
-    def test_add_proposal_clears_funding_cache(self):
+    def test_replace_proposals_clears_funding_cache(self):
         # Arrange
-        doc = self._create_proposal()
+        document = self._create_proposal()
 
         # Act
-        item = self.service.add(FeaturedItem.PROPOSAL, doc.id, self.moderator)
+        result = self._replace(FeaturedItem.PROPOSAL, [document])
 
         # Assert
-        self.assertEqual(self._ids(FeaturedItem.PROPOSAL), [item.id])
+        self.assertEqual([item.unified_document_id for item in result], [document.id])
         self.funding_cache_invalidator.assert_called_once()
         self.grant_cache_invalidator.assert_not_called()
 
-    def test_add_refuses_duplicate(self):
+    def test_replace_refuses_duplicates(self):
         # Arrange
-        doc = self._create_rfp()
-        self.service.add(FeaturedItem.RFP, doc.id, self.moderator)
+        document = self._create_rfp()
 
         # Act / Assert
-        with self.assertRaisesMessage(FeaturedItemError, "already featured"):
-            self.service.add(FeaturedItem.RFP, doc.id, self.moderator)
-        self.assertEqual(FeaturedItem.objects.count(), 1)
-
-    def test_add_refuses_wrong_kind(self):
-        # Arrange
-        rfp_doc = self._create_rfp()
-        proposal_doc = self._create_proposal()
-
-        # Act / Assert
-        with self.assertRaises(FeaturedItemError):
-            self.service.add(FeaturedItem.PROPOSAL, rfp_doc.id, self.moderator)
-        with self.assertRaises(FeaturedItemError):
-            self.service.add(FeaturedItem.RFP, proposal_doc.id, self.moderator)
+        with self.assertRaisesMessage(FeaturedItemError, "twice"):
+            self._replace(FeaturedItem.RFP, [document, document])
         self.assertFalse(FeaturedItem.objects.exists())
 
-    def test_add_refuses_closed_expired_or_removed_rfp(self):
+    def test_replace_refuses_wrong_kind(self):
+        # Arrange
+        rfp = self._create_rfp()
+        proposal = self._create_proposal()
+
+        # Act / Assert
+        with self.assertRaises(FeaturedItemError):
+            self._replace(FeaturedItem.PROPOSAL, [rfp])
+        with self.assertRaises(FeaturedItemError):
+            self._replace(FeaturedItem.RFP, [proposal])
+        self.assertFalse(FeaturedItem.objects.exists())
+
+    def test_replace_refuses_closed_expired_or_removed_rfp(self):
         # Arrange
         closed = self._create_rfp(status=Grant.CLOSED, title="Closed")
         expired = self._create_rfp(
@@ -146,12 +149,12 @@ class FeaturedItemServiceTests(AWSMockTransactionTestCase):
         removed.save(update_fields=["is_removed"])
 
         # Act / Assert
-        for doc in (closed, expired, removed):
+        for document in (closed, expired, removed):
             with self.assertRaisesMessage(FeaturedItemError, "Only open RFPs"):
-                self.service.add(FeaturedItem.RFP, doc.id, self.moderator)
+                self._replace(FeaturedItem.RFP, [document])
         self.grant_cache_invalidator.assert_not_called()
 
-    def test_add_refuses_closed_or_private_proposal(self):
+    def test_replace_refuses_closed_or_private_proposal(self):
         # Arrange
         closed = self._create_proposal(status=Fundraise.COMPLETED, title="Done")
         private = self._create_proposal(title="Private")
@@ -159,140 +162,160 @@ class FeaturedItemServiceTests(AWSMockTransactionTestCase):
         private.save(update_fields=["is_public"])
 
         # Act / Assert
-        for doc in (closed, private):
+        for document in (closed, private):
             with self.assertRaises(FeaturedItemError):
-                self.service.add(FeaturedItem.PROPOSAL, doc.id, self.moderator)
+                self._replace(FeaturedItem.PROPOSAL, [document])
 
-    def test_add_refuses_unknown_type(self):
+    def test_unknown_type_is_refused(self):
         # Arrange
-        doc = self._create_rfp()
+        document = self._create_rfp()
 
         # Act / Assert
         with self.assertRaisesMessage(FeaturedItemError, "Unknown featured item"):
-            self.service.add("PAPER", doc.id, self.moderator)
+            self.service.replace("PAPER", [document.id], self.moderator)
+        with self.assertRaisesMessage(FeaturedItemError, "Unknown featured item"):
+            self.service.list_items("PAPER")
 
     def test_list_items_hides_items_that_closed(self):
         # Arrange
-        open_doc = self._create_rfp(title="Open")
-        closing_doc = self._create_rfp(title="Closing")
-        open_item = self.service.add(FeaturedItem.RFP, open_doc.id, self.moderator)
-        self.service.add(FeaturedItem.RFP, closing_doc.id, self.moderator)
-        Grant.objects.filter(unified_document=closing_doc).update(status=Grant.CLOSED)
+        open_document = self._create_rfp(title="Open")
+        closing = self._create_rfp(title="Closing")
+        self._replace(FeaturedItem.RFP, [open_document, closing])
+        Grant.objects.filter(unified_document=closing).update(status=Grant.CLOSED)
 
         # Act
-        ids = self._ids(FeaturedItem.RFP)
+        result = list(self.service.list_items(FeaturedItem.RFP))
 
         # Assert
-        self.assertEqual(ids, [open_item.id])
+        self.assertEqual(
+            [item.unified_document_id for item in result], [open_document.id]
+        )
 
-    def test_remove_deletes_row_and_clears_cache(self):
+    def test_replace_with_empty_list_clears_it(self):
         # Arrange
-        doc = self._create_rfp()
-        item = self.service.add(FeaturedItem.RFP, doc.id, self.moderator)
+        self._replace(FeaturedItem.RFP, [self._create_rfp()])
         self.grant_cache_invalidator.reset_mock()
 
         # Act
-        self.service.remove(item.id)
+        result = self.service.replace(FeaturedItem.RFP, [], self.moderator)
 
         # Assert
+        self.assertEqual(result, [])
         self.assertFalse(FeaturedItem.objects.exists())
         self.grant_cache_invalidator.assert_called_once()
 
-    def test_remove_missing_item_raises(self):
-        # Act / Assert
-        with self.assertRaises(FeaturedItem.DoesNotExist):
-            self.service.remove(999999)
-
-    def test_reorder_sets_new_order(self):
-        # Arrange
-        items = [
-            self.service.add(
-                FeaturedItem.RFP, self._create_rfp(title=f"R{i}").id, self.moderator
-            )
-            for i in range(3)
-        ]
-        self.grant_cache_invalidator.reset_mock()
-        new_order = [items[2].id, items[0].id, items[1].id]
-
-        # Act
-        result = self.service.reorder(FeaturedItem.RFP, new_order)
-
-        # Assert
-        self.assertEqual([item.id for item in result], new_order)
-        self.assertEqual([item.position for item in result], [1, 2, 3])
-        self.grant_cache_invalidator.assert_called_once()
-
-    def test_reorder_with_same_order_does_not_clear_cache(self):
-        # Arrange
-        items = [
-            self.service.add(
-                FeaturedItem.RFP, self._create_rfp(title=f"R{i}").id, self.moderator
-            )
-            for i in range(2)
-        ]
-        self.grant_cache_invalidator.reset_mock()
-
-        # Act
-        self.service.reorder(FeaturedItem.RFP, [item.id for item in items])
-
-        # Assert
-        self.grant_cache_invalidator.assert_not_called()
-
-    def test_reorder_refuses_ids_that_do_not_match(self):
-        # Arrange
-        first = self.service.add(
-            FeaturedItem.RFP, self._create_rfp(title="A").id, self.moderator
-        )
-        second = self.service.add(
-            FeaturedItem.RFP, self._create_rfp(title="B").id, self.moderator
-        )
-        proposal = self.service.add(
-            FeaturedItem.PROPOSAL, self._create_proposal().id, self.moderator
-        )
-
-        # Act / Assert
-        for ids in (
-            [first.id],
-            [first.id, second.id, proposal.id],
-            [first.id, first.id],
-            [first.id, second.id, 999999],
-        ):
-            with self.assertRaisesMessage(FeaturedItemError, "list changed"):
-                self.service.reorder(FeaturedItem.RFP, ids)
-        self.assertEqual(self._ids(FeaturedItem.RFP), [first.id, second.id])
-
-    def test_reorder_keeps_closed_items_after_open_ones(self):
-        # Arrange
-        closed = self.service.add(
-            FeaturedItem.RFP, self._create_rfp(title="A").id, self.moderator
-        )
-        b = self.service.add(
-            FeaturedItem.RFP, self._create_rfp(title="B").id, self.moderator
-        )
-        c = self.service.add(
-            FeaturedItem.RFP, self._create_rfp(title="C").id, self.moderator
-        )
-        Grant.objects.filter(unified_document=closed.unified_document).update(
-            status=Grant.CLOSED
-        )
-
-        # Act
-        self.service.reorder(FeaturedItem.RFP, [c.id, b.id])
-
-        # Assert
-        positions = dict(FeaturedItem.objects.values_list("id", "position"))
-        self.assertEqual(positions, {c.id: 1, b.id: 2, closed.id: 3})
-
     def test_removed_document_is_hidden_and_hard_delete_cascades(self):
         # Arrange
-        doc = self._create_rfp()
-        self.service.add(FeaturedItem.RFP, doc.id, self.moderator)
+        document = self._create_rfp()
+        self._replace(FeaturedItem.RFP, [document])
 
         # Act
-        doc.delete()  # soft delete: sets is_removed
-        hidden_after_soft_delete = self._ids(FeaturedItem.RFP) == []
-        doc.delete(soft=False)
+        document.delete()  # soft delete: sets is_removed
+        hidden_after_soft_delete = not self.service.list_items(
+            FeaturedItem.RFP
+        ).exists()
+        document.delete(soft=False)
 
         # Assert
         self.assertTrue(hidden_after_soft_delete)
         self.assertFalse(FeaturedItem.objects.exists())
+
+    def test_replace_applies_the_whole_list_with_one_cache_clear(self):
+        # Arrange
+        kept = self._create_rfp(title="Kept")
+        dropped = self._create_rfp(title="Dropped")
+        new = self._create_rfp(title="New")
+        self._replace(FeaturedItem.RFP, [kept, dropped])
+        self.grant_cache_invalidator.reset_mock()
+
+        # Act
+        result = self.service.replace(
+            FeaturedItem.RFP, [new.id, kept.id], self.moderator
+        )
+
+        # Assert
+        self.assertEqual(
+            [item.unified_document_id for item in result], [new.id, kept.id]
+        )
+        self.assertEqual([item.position for item in result], [1, 2])
+        self.assertEqual(result[0].added_by, self.moderator)
+        self.assertFalse(FeaturedItem.objects.filter(unified_document=dropped).exists())
+        self.grant_cache_invalidator.assert_called_once()
+
+    def test_replace_with_same_list_does_not_clear_cache(self):
+        # Arrange
+        first = self._create_rfp(title="First")
+        second = self._create_rfp(title="Second")
+        self.service.replace(FeaturedItem.RFP, [first.id, second.id], self.moderator)
+        self.grant_cache_invalidator.reset_mock()
+
+        # Act
+        self.service.replace(FeaturedItem.RFP, [first.id, second.id], self.moderator)
+
+        # Assert
+        self.grant_cache_invalidator.assert_not_called()
+
+    def test_replace_refuses_closed_items_and_changes_nothing(self):
+        # Arrange
+        open_doc = self._create_rfp(title="Open")
+        closed_doc = self._create_rfp(status=Grant.CLOSED, title="Closed")
+        self._replace(FeaturedItem.RFP, [open_doc])
+
+        # Act / Assert
+        with self.assertRaisesMessage(FeaturedItemError, "Only open RFPs"):
+            self._replace(FeaturedItem.RFP, [open_doc, closed_doc])
+        self.assertEqual(
+            list(FeaturedItem.objects.values_list("unified_document_id", flat=True)),
+            [open_doc.id],
+        )
+
+    def test_replace_keeps_items_that_closed_after_the_open_ones(self):
+        # Arrange
+        closing = self._create_rfp(title="Closing")
+        other = self._create_rfp(title="Other")
+        self._replace(FeaturedItem.RFP, [closing])
+        closing_item = FeaturedItem.objects.get(unified_document=closing)
+        Grant.objects.filter(unified_document=closing).update(status=Grant.CLOSED)
+
+        # Act
+        self.service.replace(FeaturedItem.RFP, [other.id], self.moderator)
+
+        # Assert
+        positions = dict(
+            FeaturedItem.objects.values_list("unified_document_id", "position")
+        )
+        self.assertEqual(positions, {other.id: 1, closing.id: 2})
+        self.assertTrue(FeaturedItem.objects.filter(pk=closing_item.pk).exists())
+
+    def test_saves_of_one_type_hold_a_lock_other_saves_wait_for(self):
+        # Arrange
+        results = {}
+
+        def try_lock(item_type):
+            # Another request: its own thread, so its own database connection.
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_try_advisory_lock(hashtext(%s))",
+                    [f"feed.featured_item:{item_type}"],
+                )
+                got = cursor.fetchone()[0]
+                if got:
+                    cursor.execute(
+                        "SELECT pg_advisory_unlock(hashtext(%s))",
+                        [f"feed.featured_item:{item_type}"],
+                    )
+            results[item_type] = got
+            connections.close_all()
+
+        # Act
+        with transaction.atomic():
+            FeaturedItemService._lock_item_type(FeaturedItem.RFP)
+            for item_type in (FeaturedItem.RFP, FeaturedItem.PROPOSAL):
+                thread = threading.Thread(target=try_lock, args=(item_type,))
+                thread.start()
+                thread.join()
+
+        # Assert
+        self.assertEqual(
+            results, {FeaturedItem.RFP: False, FeaturedItem.PROPOSAL: True}
+        )
