@@ -43,6 +43,34 @@ def _offered_ids(execution, intent):
     }
 
 
+def _finished_execution(user, execution_id):
+    """The user's own finished assistant turn; a running turn has no card yet."""
+    execution = AgentExecution.objects.select_related("conversation").get(
+        pk=execution_id,
+        conversation__user=user,
+        conversation__is_removed=False,
+        conversation__workflow__in=[WORKFLOW, ASSISTANT_WORKFLOW],
+    )
+    if execution.status in (
+        AgentExecution.Status.PENDING,
+        AgentExecution.Status.RUNNING,
+    ):
+        raise InvalidCardError
+    return execution
+
+
+def _outcomes(choices, expected_ids):
+    """What each ticked or unticked record means for the reviewed account."""
+    linked = set(expected_ids)
+    outcomes = {}
+    for identifier, selected in choices.items():
+        if identifier in linked:
+            outcomes[identifier] = "kept" if selected else "removed"
+        else:
+            outcomes[identifier] = "linked" if selected else "skipped"
+    return outcomes
+
+
 def _receipt(user, decision):
     authors = (
         ResearcherProfile.objects.filter(user=user)
@@ -57,17 +85,7 @@ class OpenAlexDecisionService:
         self.profiles = profiles or ResearcherProfileService()
 
     def confirm(self, user, execution_id, *, intent, choices, expected_ids):
-        execution = AgentExecution.objects.select_related("conversation").get(
-            pk=execution_id,
-            conversation__user=user,
-            conversation__is_removed=False,
-            conversation__workflow__in=[WORKFLOW, ASSISTANT_WORKFLOW],
-        )
-        if execution.status in (
-            AgentExecution.Status.PENDING,
-            AgentExecution.Status.RUNNING,
-        ):
-            raise InvalidCardError
+        execution = _finished_execution(user, execution_id)
         card = {"execution": execution, "intent": intent}
         previous = OpenAlexCardDecision.objects.filter(**card).first()
         if previous:
@@ -77,12 +95,7 @@ class OpenAlexDecisionService:
         if not choices or set(choices) != _offered_ids(execution, intent):
             raise InvalidCardError
 
-        outcomes = {}
-        for identifier, selected in choices.items():
-            if identifier in expected_ids:
-                outcomes[identifier] = "kept" if selected else "removed"
-            else:
-                outcomes[identifier] = "linked" if selected else "skipped"
+        outcomes = _outcomes(choices, expected_ids)
         additions = [i for i, result in outcomes.items() if result == "linked"]
         removals = [i for i, result in outcomes.items() if result == "removed"]
         # A mixed edit must not contact OpenAlex for a stale re-link. The
