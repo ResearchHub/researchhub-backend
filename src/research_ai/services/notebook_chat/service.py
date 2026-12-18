@@ -64,6 +64,7 @@ from research_ai.models import (
     AgentConversation,
     AgentConversationMessage,
     AgentExecution,
+    OpenAlexCardDecision,
 )
 from research_ai.models.agent import AgentExecutionMessage
 from research_ai.prompts.assistant_chat_prompts import (
@@ -465,6 +466,17 @@ class NotebookChatService:
             message["attachments"] = attachments.get(message["id"], [])
         active = {AgentExecution.Status.PENDING, AgentExecution.Status.RUNNING}
         executions = data["executions"]
+        # Cards can be confirmed long after their tool activity has settled.
+        # Include decisions even on polls that omit the cached activity.
+        if conversation.workflow in (WORKFLOW, ASSISTANT_WORKFLOW) and executions:
+            by_id = {execution["id"]: execution for execution in executions}
+            decisions = OpenAlexCardDecision.objects.filter(
+                execution_id__in=by_id.keys()
+            ).values_list("execution_id", "intent", "outcomes")
+            for execution_id, intent, outcomes in decisions:
+                by_id[execution_id].setdefault("openalex_decisions", {})[intent] = (
+                    outcomes
+                )
         scoped_ids = (
             None
             if activity_scope == ACTIVITY_ALL

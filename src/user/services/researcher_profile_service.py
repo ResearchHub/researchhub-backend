@@ -157,13 +157,21 @@ class ResearcherProfileService:
             if current:
                 return current.authors
         resolved = self.fetch_authors(identifiers)
+        return self.apply_resolved(
+            user, resolved, append=append, expected_ids=expected_ids
+        )
+
+    def apply_resolved(
+        self, user, resolved, *, append, expected_ids=None, remove_ids=()
+    ):
+        """Apply server-resolved additions and explicit removals without network I/O."""
         with transaction.atomic():
             User.objects.select_for_update().get(pk=user.pk)
             current = (
                 ResearcherProfile.objects.select_for_update().filter(user=user).first()
             )
             current_ids = current.openalex_author_ids if current else []
-            if not append and expected_ids is not None and expected_ids != current_ids:
+            if expected_ids is not None and expected_ids != current_ids:
                 raise SelectionConflictError
 
             # Preserve existing order and primary, even if another tab added
@@ -173,6 +181,8 @@ class ResearcherProfileService:
                 if append and current
                 else {}
             )
+            for identifier in remove_ids:
+                records.pop(identifier, None)
             for author in resolved:
                 records.setdefault(author["openalex_author_id"], author)
             if len(records) > MAX_SELECTED_AUTHORS:

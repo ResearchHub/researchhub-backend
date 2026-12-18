@@ -14,6 +14,7 @@ from .expert import Expert
 from .expert_search import ExpertSearch
 from .generated_email import GeneratedEmail
 from .message_screening import AgentMessageScreening
+from .openalex_card_decision import OpenAlexCardDecision
 from .proposal_draft import ProposalDraft
 from .prospect import (
     ProspectLead,
@@ -53,6 +54,7 @@ __all__ = [
     "LLMUsageEvent",
     "NoteAgentConversation",
     "NoteCoverLogo",
+    "OpenAlexCardDecision",
     "ProposalDraft",
     "ProspectLead",
     "ProspectQueryCursor",
