@@ -223,13 +223,13 @@ class ReactionViewActionMixin:
     def add_upvote(self, user, obj):
         vote = create_vote(user, obj, Vote.UPVOTE)
         obj.score += 1
-        obj.save()
+        save_vote_score(obj)
         return vote
 
     def add_downvote(self, user, obj):
         vote = create_vote(user, obj, Vote.DOWNVOTE)
         obj.score -= 1
-        obj.save()
+        save_vote_score(obj)
         return vote
 
 
@@ -410,6 +410,17 @@ def create_automated_bounty(item):
             item.save(update_fields=["automated_bounty_created"])
 
 
+def save_vote_score(item):
+    """
+    Save a vote's change to the item's score, and nothing else.
+
+    A full save would also move `updated_date` (auto_now), which the web reads
+    as "edited", and would write back every other column from the copy loaded
+    before the vote.
+    """
+    item.save(update_fields=["score"])
+
+
 def update_or_create_vote(request, user, item, vote_type):
     """UPDATE VOTE"""
     vote = retrieve_vote(user, item)
@@ -423,7 +434,7 @@ def update_or_create_vote(request, user, item, vote_type):
     previous_vote_type = vote.vote_type if vote else Vote.NEUTRAL
     item.score += vote_scores[vote_type] - vote_scores[previous_vote_type]
 
-    item.save()
+    save_vote_score(item)
 
     try:
         # If we're in the biorxiv review hub, we want all papers with 10 upvotes
