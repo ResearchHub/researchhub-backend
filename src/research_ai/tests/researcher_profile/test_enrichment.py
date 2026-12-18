@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
@@ -14,6 +15,7 @@ from research_ai.services.researcher_profile import agent as profile_agent
 from research_ai.services.researcher_profile import enrichment_service
 from research_ai.services.researcher_profile.enrichment_service import EnrichmentService
 from research_ai.services.usage_budget import budget_status
+from research_ai.services.usage_budget import service as budget_service
 from research_ai.services.user_profile_tools import UserProfileToolset
 from research_ai.tasks import (
     refresh_due_researcher_profiles,
@@ -234,6 +236,33 @@ class ResearcherProfileEnrichmentTests(APITestCase):
         self.assertEqual((event.user, event.feature), (self.user, "researcher_profile"))
         self.assertGreater(event.cost_microusd, 0)
         self.assertEqual(budget_status(self.user).turns_used, 0)
+
+    def test_turn_cap_does_not_stop_the_build(self):
+        # Arrange: the user has used their only chat turn but has dollars left.
+        row = ResearcherProfile.objects.create(
+            user=self.user, openalex_author_ids=["A123"], authors=[]
+        )
+        LLMUsageEvent.objects.create(
+            user=self.user,
+            feature="notebook_chat",
+            tier="default",
+            provider="openrouter",
+            model="any",
+            cost_microusd=1,
+        )
+        capped = replace(budget_service.resolve_ai_tier(self.user), daily_turn_cap=1)
+        provider = UsageProvider([_text_turn("Nothing found.")])
+        # Act
+        with (
+            patch.object(budget_service, "resolve_ai_tier", return_value=capped),
+            patch.object(OpenAlex, "get_author", return_value=AUTHOR),
+            patch.object(profile_agent, "resolve_provider", return_value=provider),
+        ):
+            refresh_researcher_profile(row.pk)
+        # Assert
+        self.assertTrue(
+            LLMUsageEvent.objects.filter(feature="researcher_profile").exists()
+        )
 
     def test_refresh_records_the_record_a_selection_was_merged_into(self):
         # Arrange

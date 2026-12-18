@@ -429,10 +429,12 @@ def record(
     )
 
 
-def ensure_budget_available(user) -> str:
+def ensure_budget_available(user, *, spend_only: bool = False) -> str:
     """Between-call guard used by budget-aware modern agent-loop recorders.
 
-    Returns the tier the call was checked under, read from a reloaded user.
+    ``spend_only`` checks only the dollar budgets, for a feature whose usage
+    takes no turns, matching ``check_spend_admission``. Returns the tier the
+    call was checked under, read from a reloaded user.
     """
     user_id = getattr(user, "pk", None)
     if user_id is not None:
@@ -448,6 +450,6 @@ def ensure_budget_available(user) -> str:
     if not policy.is_budgeted or not BUDGETS_ENFORCED:
         return policy.name
     status = budget_status(user)
-    if status.exhausted:
+    if status.spend_exhausted if spend_only else status.exhausted:
         raise BudgetExceededError("Daily Research AI usage limit exceeded")
     return policy.name
