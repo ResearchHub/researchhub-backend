@@ -33,8 +33,10 @@ class ResearcherProfileTests(APITestCase):
         )
         self.client.force_authenticate(self.user)
 
-    def select(self, identifier):
-        return self.client.patch(URL, {"openalex_author_id": identifier}, format="json")
+    def select(self, *identifiers):
+        return self.client.patch(
+            URL, {"openalex_author_ids": list(identifiers)}, format="json"
+        )
 
     def test_requires_authentication(self):
         # Arrange
@@ -67,7 +69,7 @@ class ResearcherProfileTests(APITestCase):
         first = response.data["results"][0]
         self.assertEqual(first["openalex_author_id"], "A123")
         self.assertEqual(first["top_topics"], ["Ecology"])
-        self.assertIsNone(self.client.get(URL).data["author"])
+        self.assertEqual(self.client.get(URL).data["authors"], [])
 
     def test_save_is_private_idempotent_and_survives_new_session(self):
         # Arrange
@@ -84,14 +86,15 @@ class ResearcherProfileTests(APITestCase):
         self.assertEqual(saved.status_code, 200)
         lookup.assert_called_once_with("A123")
         self.client.force_authenticate(other)
-        self.assertIsNone(self.client.get(URL).data["author"])
-        self.select(None)
+        self.assertEqual(self.client.get(URL).data["authors"], [])
+        self.select()
         self.client.force_authenticate(self.user)
         self.assertEqual(
-            self.client.get(URL).data["author"]["openalex_author_id"], "A123"
+            [a["openalex_author_id"] for a in self.client.get(URL).data["authors"]],
+            ["A123"],
         )
         self.assertEqual(self.user.author_profile.openalex_ids, [])
-        self.assertEqual(self.select(None).data, {"author": None})
+        self.assertEqual(self.select().data, {"authors": []})
         self.assertFalse(ResearcherProfile.objects.exists())
 
     def test_direct_id_lookup_is_normalized_and_uses_latest_affiliation(self):
@@ -209,13 +212,39 @@ class ResearcherProfileTests(APITestCase):
     def test_invalid_change_preserves_choice(self):
         # Arrange
         ResearcherProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author=AUTHOR
+            user=self.user, openalex_author_ids=["A123"], authors=[AUTHOR]
         )
+        missing = Response()
+        missing.status_code = 404
         # Act & Assert
-        with patch.object(OpenAlex, "get_author", return_value=AUTHOR) as lookup:
+        with patch.object(OpenAlex, "get_author") as lookup:
             self.assertEqual(self.select("badA123").status_code, 400)
+            self.assertEqual(
+                self.select(*[f"A{n}" for n in range(11)]).status_code, 400
+            )
             lookup.assert_not_called()
-            self.assertEqual(self.select("A456").status_code, 400)
+            lookup.side_effect = HTTPError(response=missing)
+            self.assertEqual(self.select("A123", "A456").status_code, 400)
             lookup.side_effect = Timeout
             self.assertEqual(self.select("A456").status_code, 503)
-        self.assertEqual(self.client.get(URL).data["author"], AUTHOR)
+        self.assertEqual(self.client.get(URL).data["authors"], [AUTHOR])
+
+    def test_several_records_keep_order_and_merged_ids_resolve(self):
+        # Arrange
+        records = {
+            "A123": AUTHOR,
+            "A456": {**AUTHOR, "id": "https://openalex.org/A456"},
+            # OpenAlex answers an ID it merged away with the surviving record.
+            "A789": AUTHOR,
+        }
+        # Act
+        with patch.object(OpenAlex, "get_author", side_effect=records.get):
+            saved = self.select("A456", "A123", "A456", "A789")
+        # Assert
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(
+            [a["openalex_author_id"] for a in saved.data["authors"]], ["A456", "A123"]
+        )
+        self.assertEqual(
+            ResearcherProfile.selected_author_ids(self.user.pk), ["A456", "A123"]
+        )

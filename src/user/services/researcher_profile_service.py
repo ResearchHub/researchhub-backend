@@ -12,6 +12,8 @@ from utils.openalex import OpenAlex, author_view, normalize_openalex_id
 
 AUTHOR_ID = re.compile(r"\AA[0-9]{1,31}\Z")
 MAX_AUTHOR_PAGE = 1000  # OpenAlex basic paging, ten authors per page.
+# OpenAlex can split one person across records; an account may select several.
+MAX_SELECTED_AUTHORS = 10
 
 
 def _candidate(record):
@@ -115,22 +117,39 @@ class ResearcherProfileService:
         }
 
     def fetch_author(self, identifier):
+        """The current record for ``identifier``.
+
+        OpenAlex answers an ID it has merged away with the record it was merged
+        into, so the result can carry a different ID.
+        """
         candidate = _candidate(self.client.get_author(identifier))
-        if not candidate or candidate["openalex_author_id"] != identifier:
+        if not candidate:
             raise AuthorNotFoundError
         return candidate
 
-    def select(self, user, identifier):
-        if identifier is None:
+    def fetch_authors(self, identifiers):
+        """The current records for ``identifiers`` in order, each once."""
+        authors = {}
+        for identifier in identifiers:
+            author = self.fetch_author(identifier)
+            authors.setdefault(author["openalex_author_id"], author)
+        return list(authors.values())
+
+    def select(self, user, identifiers):
+        if not identifiers:
             ResearcherProfile.objects.filter(user=user).delete()
-            return None
+            return []
         current = ResearcherProfile.objects.filter(
-            user=user, openalex_author_id=identifier
+            user=user, openalex_author_ids=identifiers
         ).first()
         if current:
-            return current.author
-        author = self.fetch_author(identifier)
+            return current.authors
+        authors = self.fetch_authors(identifiers)
         ResearcherProfile.objects.update_or_create(
-            user=user, defaults={"openalex_author_id": identifier, "author": author}
+            user=user,
+            defaults={
+                "openalex_author_ids": [a["openalex_author_id"] for a in authors],
+                "authors": authors,
+            },
         )
-        return author
+        return authors

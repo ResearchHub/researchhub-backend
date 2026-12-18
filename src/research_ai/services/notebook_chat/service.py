@@ -732,11 +732,11 @@ class NotebookChatService:
 
                 # Pin the choice for the prompt and both tools at submission.
                 if locked_conversation.workflow in (WORKFLOW, ASSISTANT_WORKFLOW):
-                    selected = ResearcherProfile.selected_author_id(
+                    selected = ResearcherProfile.selected_author_ids(
                         locked_conversation.user_id
                     )
                     if selected:
-                        configuration["openalex_author_id"] = selected
+                        configuration["openalex_author_ids"] = selected
 
                 prepared = self.chat.prepare_turn(
                     locked_conversation,
@@ -748,7 +748,7 @@ class NotebookChatService:
                     system_prompt=self._system_prompt_for(
                         locked_conversation,
                         note,
-                        configuration.get("openalex_author_id"),
+                        configuration.get("openalex_author_ids"),
                     ),
                 )
                 attached = self.files.attach(prepared.human_message, file_ids)
@@ -1017,7 +1017,7 @@ class NotebookChatService:
                 conversation,
                 note,
                 note_toolset,
-                selected_author_id=stored_configuration.get("openalex_author_id"),
+                selected_author_ids=stored_configuration.get("openalex_author_ids"),
                 oa_client=oa_client,
                 web_fetch_toolset=web_fetch_toolset,
                 attachment_toolset=attachment_toolset,
@@ -1184,7 +1184,7 @@ class NotebookChatService:
         note: Note | None,
         note_toolset: NoteToolset,
         *,
-        selected_author_id: str | None,
+        selected_author_ids: list[str] | None,
         oa_client: OpenAlex,
         web_fetch_toolset: WebFetchToolset,
         attachment_toolset: AttachmentToolset,
@@ -1194,10 +1194,10 @@ class NotebookChatService:
         return compose_notebook_toolset(
             note_toolset=note_toolset,
             user_profile_toolset=UserProfileToolset(
-                user=conversation.user, selected_author_id=selected_author_id
+                user=conversation.user, selected_author_ids=selected_author_ids
             ),
             researcher_profile_toolset=self._researcher_profile_toolset_factory(
-                user=conversation.user, selected_author_id=selected_author_id
+                user=conversation.user, selected_author_ids=selected_author_ids
             ),
             grant_toolset=self._grant_toolset_factory(user=conversation.user),
             selected_rfp_toolset=(
@@ -1248,12 +1248,12 @@ class NotebookChatService:
         self,
         conversation: AgentConversation,
         note: Note | None,
-        selected_author_id: str | None,
+        selected_author_ids: list[str] | None,
     ) -> str:
         chat_workflow = self._chat_workflow(conversation.workflow)
         if chat_workflow is not None:
             return chat_workflow.system_prompt()
-        return self._system_prompt(note) + build_profile_notice(selected_author_id)
+        return self._system_prompt(note) + build_profile_notice(selected_author_ids)
 
     @staticmethod
     def _system_prompt(note: Note | None) -> str:

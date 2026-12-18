@@ -12,6 +12,7 @@ from user.models import ResearcherProfile
 from user.services.researcher_profile_service import (
     AUTHOR_ID,
     MAX_AUTHOR_PAGE,
+    MAX_SELECTED_AUTHORS,
     AuthorNotFoundError,
     ResearcherProfileService,
 )
@@ -29,9 +30,15 @@ class SearchSerializer(serializers.Serializer):
 
 
 class SelectionSerializer(serializers.Serializer):
-    openalex_author_id = serializers.RegexField(
-        AUTHOR_ID, allow_null=True, max_length=32
+    """The account's OpenAlex records, primary first; empty disconnects them."""
+
+    openalex_author_ids = serializers.ListField(
+        child=serializers.RegexField(AUTHOR_ID, max_length=32),
+        max_length=MAX_SELECTED_AUTHORS,
     )
+
+    def validate_openalex_author_ids(self, value):
+        return list(dict.fromkeys(value))
 
 
 def _unavailable():
@@ -111,25 +118,25 @@ class ResearcherProfileView(APIView):
         if (
             self.request.method == "PATCH"
             and isinstance(self.request.data, dict)
-            and self.request.data.get("openalex_author_id") is not None
+            and self.request.data.get("openalex_author_ids")
         ):
             return [ResearcherProfileWriteThrottle()]
         return super().get_throttles()
 
     def get(self, request):
-        author = (
+        authors = (
             ResearcherProfile.objects.filter(user=request.user)
-            .values_list("author", flat=True)
+            .values_list("authors", flat=True)
             .first()
         )
-        return Response({"author": author})
+        return Response({"authors": authors or []})
 
     def patch(self, request):
         serializer = SelectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            author = ResearcherProfileService().select(
-                request.user, serializer.validated_data["openalex_author_id"]
+            authors = ResearcherProfileService().select(
+                request.user, serializer.validated_data["openalex_author_ids"]
             )
         except (AuthorNotFoundError, RequestException) as exc:
             if isinstance(exc, RequestException) and (
@@ -140,4 +147,4 @@ class ResearcherProfileView(APIView):
                 {"detail": "OpenAlex author not found."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return Response({"author": author})
+        return Response({"authors": authors})

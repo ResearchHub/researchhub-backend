@@ -88,8 +88,8 @@ class AssistantChatServiceTests(TestCase):
         # Arrange
         selection = ResearcherProfile.objects.create(
             user=self.user,
-            openalex_author_id="A123",
-            author={"display_name": "Test Person"},
+            openalex_author_ids=["A123"],
+            authors=[{"display_name": "Test Person"}],
         )
         # Act
         execution, _ = self._submit()
@@ -103,7 +103,7 @@ class AssistantChatServiceTests(TestCase):
         self.assertIn("A123", execution.system_prompt)
         self.assertIn("Test Person", str(provider.calls[-1]))
         self.assertNotIn("A123", second.system_prompt)
-        self.assertNotIn("openalex_author_id", second.configuration)
+        self.assertNotIn("openalex_author_ids", second.configuration)
 
     def test_submit_message_prepares_a_note_less_turn(self):
         # Act

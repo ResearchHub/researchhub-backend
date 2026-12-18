@@ -243,12 +243,15 @@ class Work:
 
     @staticmethod
     def _author_position(entity: dict, author_id: str | None) -> str | None:
-        target = normalize_openalex_id(author_id).lower()
-        if not target:
+        # ``author_id`` may be an OpenAlex OR filter value: ``A1|A2``.
+        targets = {
+            normalize_openalex_id(part).lower() for part in (author_id or "").split("|")
+        } - {""}
+        if not targets:
             return None
         for authorship in entity.get("authorships") or []:
             author = (authorship or {}).get("author") or {}
-            if normalize_openalex_id(author.get("id")).lower() == target:
+            if normalize_openalex_id(author.get("id")).lower() in targets:
                 return authorship.get("author_position") or None
         return None
 

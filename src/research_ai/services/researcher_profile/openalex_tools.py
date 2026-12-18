@@ -96,10 +96,10 @@ class OpenAlexToolset:
         pdf_text_fetcher: Callable[[str], str] | None = None,
         max_fulltext_fetches: int = _MAX_FULLTEXT_FETCHES,
         open_access_only_default: bool = True,
-        selected_author_id: str | None = None,
+        selected_author_ids: list[str] | None = None,
     ):
         self._oa = client or OpenAlex()
-        self._selected_author_id = selected_author_id
+        self._selected_author_ids = list(selected_author_ids or [])
         self._open_access_only_default = open_access_only_default
         self._pdf_text_fetcher = pdf_text_fetcher or self._fetch_pdf_text
         self._max_fulltext_fetches = max_fulltext_fetches
@@ -302,7 +302,7 @@ class OpenAlexToolset:
     def as_toolset(self) -> Toolset:
         """Wrap ``build_tools()`` in a core ``Toolset`` for the ``Agent``."""
         tools = self.build_tools()
-        if self._selected_author_id:
+        if self._selected_author_ids:
             tools = [
                 tool
                 for tool in tools
@@ -362,9 +362,10 @@ class OpenAlexToolset:
 
     def _get_author_works(self, args: dict) -> dict:
         author_id = str(args.get("openalex_author_id") or "").strip()
-        if self._selected_author_id:
-            # Only works from this author may enter the grounding set.
-            author_id = self._selected_author_id
+        if self._selected_author_ids:
+            # Only the selected records' works may enter the grounding set. One
+            # OpenAlex filter covers them all and lists a shared work once.
+            author_id = "|".join(self._selected_author_ids)
         if not author_id:
             return {"error": "openalex_author_id is required"}
         try:
@@ -473,8 +474,8 @@ class OpenAlexToolset:
         """The work at ``source_url``: one this toolset listed, else looked up."""
         if source_url in self.returned_works:
             return self.returned_works[source_url]
-        if self._selected_author_id:
-            # A personal profile can only draw on the selected author's works.
+        if self._selected_author_ids:
+            # A personal profile can only draw on the selected records' works.
             return None
         if source_url not in self._resolved_works:
             work = self._resolve_work(source_url)

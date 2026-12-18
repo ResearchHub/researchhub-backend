@@ -22,8 +22,8 @@ _PROFILE_KEYS = ("schema_version", "built_at", "resolution", "works", "capabilit
 class ResearcherProfileToolset:
     """Read the acting user's expert researcher profile."""
 
-    def __init__(self, *, user: User, selected_author_id: str | None = None):
-        self._selected_author_id = selected_author_id
+    def __init__(self, *, user: User, selected_author_ids: list[str] | None = None):
+        self._selected_author_ids = list(selected_author_ids or [])
         self._user = user
 
     def build_tools(self) -> list[Tool]:
@@ -50,30 +50,35 @@ class ResearcherProfileToolset:
     def _selected_profile(self):
         selection = (
             ResearcherProfile.objects.select_related("ai_enrichment")
-            .filter(user=self._user, openalex_author_id=self._selected_author_id)
+            .filter(user=self._user, openalex_author_ids=self._selected_author_ids)
             .first()
         )
         enrichment = getattr(selection, "ai_enrichment", None)
         profile = enrichment.profile if enrichment else {}
-        author = selection.author if selection else {}
+        authors = selection.authors if selection else []
         return {
             "status": "ready" if profile else "partial",
             "profile": {
                 "resolution": {
-                    **author,
-                    "openalex_author_id": self._selected_author_id,
+                    **(authors[0] if authors else {}),
+                    "openalex_author_id": self._selected_author_ids[0],
+                    "openalex_author_ids": self._selected_author_ids,
+                    "records": authors,
                     "source": "user_selected",
                 },
                 "built_at": profile.get("built_at"),
                 "works": profile.get("works", []),
                 "capabilities": profile.get("capabilities", []),
             },
-            "guidance": "Use get_author_works with the selected ID for more papers.",
+            "guidance": (
+                "These records are one person. Use get_author_works with each "
+                "selected ID for more papers."
+            ),
         }
 
     def _get_researcher_profile(self, _args: dict) -> dict:
         try:
-            if self._selected_author_id:
+            if self._selected_author_ids:
                 return self._selected_profile()
             expert = expert_for_user(self._user)
         except Exception:  # noqa: BLE001 - tool failures are model-readable

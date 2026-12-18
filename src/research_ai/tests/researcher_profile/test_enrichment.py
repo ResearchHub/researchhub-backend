@@ -31,7 +31,7 @@ AUTHOR = {
     "topics": [{"display_name": "Ecology"}],
 }
 PROFILE = {
-    "resolution": {"openalex_author_id": "A123"},
+    "resolution": {"openalex_author_id": "A123", "openalex_author_ids": ["A123"]},
     "works": [{"title": "Paper"}],
     "capabilities": [{"name": "Imaging"}],
 }
@@ -53,7 +53,8 @@ class ResearcherProfileEnrichmentTests(APITestCase):
         self.client.force_authenticate(self.user)
 
     def select(self, identifier):
-        return self.client.patch(URL, {"openalex_author_id": identifier}, format="json")
+        ids = [identifier] if identifier else []
+        return self.client.patch(URL, {"openalex_author_ids": ids}, format="json")
 
     def test_changed_selection_enqueues_once_after_commit(self):
         # Arrange
@@ -91,13 +92,13 @@ class ResearcherProfileEnrichmentTests(APITestCase):
             profile={"works": [{"title": "Wrong"}]},
         )
         row = ResearcherProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}
+            user=self.user, openalex_author_ids=["A123"], authors=[]
         )
         tool = ResearcherProfileToolset(
-            user=self.user, selected_author_id="A123"
+            user=self.user, selected_author_ids=["A123"]
         ).build_tools()[0]
         public = UserProfileToolset(
-            user=self.user, selected_author_id="A123"
+            user=self.user, selected_author_ids=["A123"]
         ).build_tools()[0]
         self.assertEqual(tool.handler({})["profile"]["works"], [])
         self.assertEqual(public.handler({})["identifiers"]["openalex"], [AUTHOR["id"]])
@@ -124,14 +125,14 @@ class ResearcherProfileEnrichmentTests(APITestCase):
     def test_old_build_cannot_overwrite_replacement(self):
         # Arrange
         row = ResearcherProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}
+            user=self.user, openalex_author_ids=["A123"], authors=[]
         )
         client = Mock()
         client.get_author.side_effect = [AUTHOR, {**AUTHOR, "id": "A456"}]
         service = ResearcherProfileService(client)
 
         def replace(*args, **kwargs):
-            service.select(self.user, "A456")
+            service.select(self.user, ["A456"])
             return PROFILE
 
         # Act
@@ -143,13 +144,13 @@ class ResearcherProfileEnrichmentTests(APITestCase):
             EnrichmentService(client).refresh(row.pk)
         # Assert
         row.refresh_from_db()
-        self.assertEqual(row.openalex_author_id, "A456")
+        self.assertEqual(row.openalex_author_ids, ["A456"])
         self.assertEqual(row.ai_enrichment.profile, {})
 
     def test_disconnect_while_refreshing_does_not_restore_selection(self):
         # Arrange
         row = ResearcherProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}
+            user=self.user, openalex_author_ids=["A123"], authors=[]
         )
 
         def disconnect(**kwargs):
@@ -172,7 +173,7 @@ class ResearcherProfileEnrichmentTests(APITestCase):
     def test_sweep_and_failure_preserve_previous_profile(self):
         # Arrange
         row = ResearcherProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}
+            user=self.user, openalex_author_ids=["A123"], authors=[]
         )
         ResearcherProfileEnrichment.objects.filter(pk=row.pk).update(profile=PROFILE)
         # Act
@@ -193,7 +194,7 @@ class ResearcherProfileEnrichmentTests(APITestCase):
     def test_spent_budget_defers_the_build(self):
         # Arrange
         row = ResearcherProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}
+            user=self.user, openalex_author_ids=["A123"], authors=[]
         )
         LLMUsageEvent.objects.create(
             user=self.user,
@@ -219,7 +220,7 @@ class ResearcherProfileEnrichmentTests(APITestCase):
     def test_build_is_charged_to_the_user_without_a_turn(self):
         # Arrange
         row = ResearcherProfile.objects.create(
-            user=self.user, openalex_author_id="A123", author={}
+            user=self.user, openalex_author_ids=["A123"], authors=[]
         )
         provider = UsageProvider([_text_turn("Nothing found.")])
         # Act
@@ -233,3 +234,29 @@ class ResearcherProfileEnrichmentTests(APITestCase):
         self.assertEqual((event.user, event.feature), (self.user, "researcher_profile"))
         self.assertGreater(event.cost_microusd, 0)
         self.assertEqual(budget_status(self.user).turns_used, 0)
+
+    def test_refresh_records_the_record_a_selection_was_merged_into(self):
+        # Arrange
+        row = ResearcherProfile.objects.create(
+            user=self.user, openalex_author_ids=["A999"], authors=[]
+        )
+        # Act
+        with (
+            # OpenAlex answers the merged-away A999 with the surviving A123.
+            patch.object(OpenAlex, "get_author", return_value=AUTHOR),
+            patch.object(
+                enrichment_service, "run_profile_agent", return_value=PROFILE
+            ) as build,
+            patch.object(refresh_researcher_profile, "delay") as queue,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            refresh_researcher_profile(row.pk)
+        # Assert
+        self.assertEqual(
+            build.call_args.kwargs["selected_authors"][0]["openalex_author_id"], "A123"
+        )
+        row.refresh_from_db()
+        self.assertEqual(row.openalex_author_ids, ["A123"])
+        self.assertEqual(row.authors[0]["display_name"], "Lee")
+        self.assertEqual(row.ai_enrichment.profile, PROFILE)
+        queue.assert_not_called()

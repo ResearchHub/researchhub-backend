@@ -104,11 +104,11 @@ class UserProfileToolset:
         self,
         *,
         user,
-        selected_author_id: str | None = None,
+        selected_author_ids: list[str] | None = None,
         orcid_client: OrcidClient | None = None,
         scholar_client: GoogleScholarClient | None = None,
     ):
-        self._selected_author_id = selected_author_id
+        self._selected_author_ids = list(selected_author_ids or [])
         self._user = user
         self._orcid_client = orcid_client
         self._scholar_client = scholar_client
@@ -237,8 +237,8 @@ class UserProfileToolset:
         openalex_ids = list(getattr(author, "openalex_ids", None) or [])[
             :_MAX_OPENALEX_IDS
         ]
-        if self._selected_author_id:
-            openalex_ids = [self._selected_author_id]
+        if self._selected_author_ids:
+            openalex_ids = self._selected_author_ids
         openalex_urls = [
             url for url in (_openalex_url(value) for value in openalex_ids) if url
         ]

@@ -200,7 +200,9 @@ def _get_generated_email(ses_message_id: str) -> GeneratedEmail | None:
 )
 def on_researcher_profile_saved(sender, instance, raw, update_fields, **kwargs):
     """Invalidate the previous author's context in the selection transaction."""
-    if raw or (update_fields is not None and "openalex_author_id" not in update_fields):
+    if raw or (
+        update_fields is not None and "openalex_author_ids" not in update_fields
+    ):
         return
     ResearcherProfileEnrichment.objects.update_or_create(
         researcher_profile=instance,

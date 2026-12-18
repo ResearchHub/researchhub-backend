@@ -20,13 +20,20 @@ def build_assistant_chat_system_prompt() -> str:
     )
 
 
-def build_profile_notice(author_id: str | None) -> str:
+def build_profile_notice(author_ids: list[str] | None) -> str:
     """Only the account preference at submission can establish a selection."""
-    if author_id:
+    if author_ids:
+        records = (
+            f"OpenAlex author {author_ids[0]}"
+            if len(author_ids) == 1
+            else "OpenAlex author records "
+            + ", ".join(author_ids)
+            + " (one person whose works OpenAlex split across records)"
+        )
         return (
-            f"\n\nThe user selected OpenAlex author {author_id} for personalization. "
-            "This overrides earlier identities in chat. Use get_researcher_profile "
-            "and this ID for their works. This selection does not verify authorship."
+            f"\n\nThe user selected {records} for personalization. This overrides "
+            "earlier identities in chat. Use get_researcher_profile and these IDs "
+            "for their works. This selection does not verify authorship."
         )
     return (
         "\n\nNo OpenAlex author is selected. Ignore prior profile selections in "

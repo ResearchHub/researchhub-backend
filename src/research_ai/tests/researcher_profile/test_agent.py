@@ -99,7 +99,7 @@ def _as_submitted_work(work: Work) -> dict:
 
 
 class RunProfileAgentTests(SimpleTestCase):
-    def test_selected_author_pins_lookup_and_resolution(self):
+    def test_selected_records_pin_lookup_and_resolution(self):
         # Arrange
         work = _work()
         client = _oa_client_returning(work)
@@ -130,15 +130,24 @@ class RunProfileAgentTests(SimpleTestCase):
         # Act
         result = run_profile_agent(
             None,
-            selected_author={"openalex_author_id": "A123", "display_name": "Lee"},
+            selected_authors=[
+                {"openalex_author_id": "A123", "display_name": "Lee"},
+                {"openalex_author_id": "A456", "display_name": "L. Lee", "orcid": "X"},
+            ],
             provider=provider,
             oa_client=client,
         )
         # Assert
+        # One OpenAlex OR filter lists works from both records.
         self.assertEqual(
-            client.get_works.call_args.kwargs["openalex_author_id"], "A123"
+            client.get_works.call_args.kwargs["openalex_author_id"], "A123|A456"
         )
-        self.assertEqual(result["resolution"]["openalex_author_id"], "A123")
+        resolution = result["resolution"]
+        self.assertEqual(resolution["openalex_author_id"], "A123")
+        self.assertEqual(resolution["openalex_author_ids"], ["A123", "A456"])
+        self.assertEqual(
+            (resolution["display_name"], resolution["orcid"]), ("Lee", "X")
+        )
         self.assertEqual(result["works"][0]["title"], work.title)
         self.assertEqual([c["name"] for c in result["capabilities"]], ["Imaging"])
 

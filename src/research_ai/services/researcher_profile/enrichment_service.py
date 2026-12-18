@@ -45,17 +45,19 @@ class EnrichmentService:
             check_spend_admission(selection.user)
         except UsageLimitExceededError:
             return
-        identifier = selection.openalex_author_id
-        author = self.profiles.fetch_author(identifier)
+        stored = selection.openalex_author_ids
+        # Merged-away records come back as the records they were merged into.
+        authors = self.profiles.fetch_authors(stored)
+        identifiers = [author["openalex_author_id"] for author in authors]
         try:
             profile = run_profile_agent(
-                selected_author=author,
+                selected_authors=authors,
                 oa_client=self.profiles.client,
                 budget_user=selection.user,
             )
         except BudgetExceededError:
             return
-        if profile["resolution"]["openalex_author_id"] != identifier:
+        if profile["resolution"].get("openalex_author_ids") != identifiers:
             return
         if row.profile.get("works") and not profile["works"]:
             return
@@ -63,9 +65,10 @@ class EnrichmentService:
             # Match the save path's lock order. Switching or disconnecting the
             # account cancels the claim, including a switch away and back.
             current = ResearcherProfile.objects.filter(
-                pk=pk, openalex_author_id=identifier
+                pk=pk, openalex_author_ids=stored
             )
             if not current.select_for_update().exists():
                 return
             if claimed.update(profile=profile, refresh_at=now + REFRESH_INTERVAL):
-                current.update(author=author)
+                # A queryset update records merged IDs without a new refresh.
+                current.update(openalex_author_ids=identifiers, authors=authors)
