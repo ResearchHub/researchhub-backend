@@ -8,6 +8,7 @@ from research_ai.services.agent.errors import ProviderError
 from research_ai.services.agent.model_pricing import model_pricing
 from research_ai.services.agent.providers.registry import split_model_ref
 from research_ai.services.agent.types import AssistantTurn, Message, TurnUsage
+from research_ai.services.usage_budget.config import DOLLAR_ONLY_FEATURES
 from research_ai.services.usage_budget.reservation import renew_active_reservation
 from research_ai.services.usage_budget.service import ensure_budget_available, record
 
@@ -77,7 +78,10 @@ class AgentLoopBudgetRecorder:
                 retryable=False,
             )
         if self.user is not None:
-            self._checked_tier = ensure_budget_available(self.user)
+            # A feature that takes no turns is not stopped by the turn cap.
+            self._checked_tier = ensure_budget_available(
+                self.user, spend_only=self.feature in DOLLAR_ONLY_FEATURES
+            )
         # A lapsed lease may already have admitted another job for this user.
         if self._lease_lost():
             raise InterruptedError("usage reservation lease was lost")

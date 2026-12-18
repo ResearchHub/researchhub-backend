@@ -3,13 +3,32 @@
 from dataclasses import dataclass, replace
 
 # What a new chat or draft runs when the user picks no model, in every tier.
-DEFAULT_MODEL = "openrouter:openai/gpt-6.1-sol"
+DEFAULT_MODEL = "openrouter:google/gemini-4-neon"
 # Former defaults: default-tier chats already pinned to them keep running.
 LEGACY_DEFAULT_TIER_MODELS = (
+    "openrouter:openai/gpt-6.1-sol",
     "claude_platform:claude-opus-5-5",
     "openrouter:deepseek/deepseek-v4-flash-0731",
 )
 BUDGETS_ENFORCED = True
+# Usage recorded under these features spends the daily dollar budget but never
+# counts as a turn.
+COVER_IMAGE_FEATURE = "cover_image_generation"
+RECRUITING_CONTACT_LOOKUP_FEATURE = "recruiting_contact_lookup"
+RECRUITING_REFILL_FEATURE = "recruiting_refill"
+RESEARCHER_PROFILE_FEATURE = "researcher_profile"
+TRANSCRIPTION_FEATURE = "transcription"
+DOLLAR_ONLY_FEATURES = frozenset(
+    {
+        COVER_IMAGE_FEATURE,
+        RECRUITING_CONTACT_LOOKUP_FEATURE,
+        RECRUITING_REFILL_FEATURE,
+        RESEARCHER_PROFILE_FEATURE,
+        TRANSCRIPTION_FEATURE,
+    }
+)
+# Tiers on the extended budget, which also unlock paid recruiting features.
+EXTENDED_TIERS = frozenset({"invited", "privileged"})
 MAX_IN_FLIGHT_JOBS_PER_USER = 5
 DEFAULT_DAILY_BUDGET_MICROUSD = 1_000_000
 # Shared by every default-tier user combined, on top of the per-user budget.
@@ -46,8 +65,9 @@ def tier_policies() -> dict[str, TierPolicy]:
         daily_turn_cap=None,
         allowed_model_refs=(DEFAULT_MODEL, *LEGACY_DEFAULT_TIER_MODELS),
         default_model_ref=DEFAULT_MODEL,
-        # The lowest effort of Sol and Opus 5.5. Thinking is left to each model:
-        # both only think adaptively, and DeepSeek runs with effort "none".
+        # The lowest effort of Neon, Sol and Opus 5.5. Thinking is left to each
+        # model: all three only think adaptively, and DeepSeek runs with effort
+        # "none".
         max_effort="low",
         pool_daily_budget_microusd=DEFAULT_POOL_DAILY_BUDGET_MICROUSD,
     )

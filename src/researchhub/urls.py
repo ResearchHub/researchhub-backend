@@ -15,6 +15,8 @@ from dj_rest_auth.views import (
 from django.conf import settings
 from django.urls import include, path, re_path
 from django_ses.views import SESEventWebhookView
+from health_check import Cache, Database
+from health_check.views import HealthCheckView
 from rest_framework import routers
 
 import hub.views
@@ -33,10 +35,10 @@ import user.views
 from analytics.views import AmplitudeWebhookView
 from feed.views import (
     ActivityFeedViewSet,
+    FeaturedItemViewSet,
     FeedViewSet,
     FundingFeedViewSet,
     GrantFeedViewSet,
-    JournalFeedViewSet,
     JournalV2FeedViewSet,
     ModeratorFeedViewSet,
 )
@@ -46,6 +48,7 @@ from organizations.views import NonprofitFundraiseLinkViewSet, NonprofitOrgViewS
 from purchase.views import (
     CircleWebhookView,
     DepositAddressView,
+    DonateGgWebhookView,
     EndaomentCallbackView,
     EndaomentConnectView,
     EndaomentDisconnectView,
@@ -53,6 +56,7 @@ from purchase.views import (
     EndaomentViewSet,
     stripe_webhook_view,
 )
+from researchhub.health_check import GitHashHealthCheck
 from researchhub.views import AssetUploadView
 from researchhub_comment.views.rh_comment_view import RhCommentViewSet
 from review.views.review_availability_view import ReviewAvailabilityView
@@ -99,6 +103,12 @@ router.register(
 
 router.register(r"purchase", purchase.views.PurchaseViewSet, basename="purchase")
 
+router.register(
+    r"donate_gg_coin",
+    purchase.views.DonateGgCoinViewSet,
+    basename="donate_gg_coin",
+)
+
 router.register(r"endaoment", EndaomentViewSet, basename="endaoment")
 
 router.register(r"transactions", purchase.views.BalanceViewSet, basename="transactions")
@@ -135,6 +145,8 @@ router.register(r"note", note_views.NoteViewSet, basename="notes")
 
 router.register(r"note_content", note_views.NoteContentViewSet, basename="note_content")
 
+router.register(r"note_draft", note_views.NoteDraftViewSet, basename="note_draft")
+
 router.register(
     r"note_template", note_views.NoteTemplateViewSet, basename="note_template"
 )
@@ -166,6 +178,8 @@ router.register(
 
 router.register(r"fundraise", purchase.views.FundraiseViewSet, basename="fundraise")
 
+router.register(r"daf_grant", purchase.views.DafGrantViewSet, basename="daf_grant")
+
 router.register(r"funder", purchase.views.FunderViewSet, basename="funder")
 
 router.register(
@@ -184,7 +198,7 @@ router.register(r"funding_feed", FundingFeedViewSet, basename="funding_feed")
 
 router.register(r"grant_feed", GrantFeedViewSet, basename="grant_feed")
 
-router.register(r"journal_feed", JournalFeedViewSet, basename="journal_feed")
+router.register(r"featured_items", FeaturedItemViewSet, basename="featured_items")
 
 router.register(r"journal_v2_feed", JournalV2FeedViewSet, basename="journal_v2_feed")
 
@@ -193,7 +207,8 @@ urlpatterns = [
     path(
         r"health/"
         + (settings.HEALTH_CHECK_TOKEN + "/" if settings.HEALTH_CHECK_TOKEN else ""),
-        include("health_check.urls"),
+        HealthCheckView.as_view(checks=[Cache, Database, GitHashHealthCheck]),
+        name="health_check",
     ),
     path(
         "api/researchhubpost/create_registered_report_draft/",
@@ -205,6 +220,7 @@ urlpatterns = [
         EmailUnsubscribeView.as_view(),
         name="email_unsubscribe",
     ),
+    path("api/user/", include("user.urls")),
     re_path(r"^api/", include(router.urls)),
     # Nested routes for list items
     path(
@@ -281,6 +297,7 @@ urlpatterns = [
     path(
         "api/auth/google/login/", oauth.views.GoogleLogin.as_view(), name="google_login"
     ),
+    path("api/auth/x/login/", oauth.views.XLogin.as_view(), name="x_login"),
     path(
         "api/auth/register/verify-email/",
         CustomVerifyEmailView.as_view(),
@@ -315,6 +332,8 @@ urlpatterns = [
         name="asset_upload",
     ),
     path("robots.txt", researchhub.views.robots_txt, name="robots_txt"),
+    # OAuth 2.0 authorization server
+    path("", include("oauth.urls")),
     #
     # Webhooks
     #
@@ -327,6 +346,11 @@ urlpatterns = [
         "webhooks/circle/",
         CircleWebhookView.as_view(),
         name="circle_webhook",
+    ),
+    path(
+        "webhooks/donate-gg/",
+        DonateGgWebhookView.as_view(),
+        name="donate_gg_webhook",
     ),
     path(
         "webhooks/persona/",

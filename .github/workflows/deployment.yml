@@ -33,7 +33,7 @@ env:
   DEPLOY_SUCCEEDED: "${{ github.event.inputs.deploy_env == 'prod' && ':white_check_mark: Shipped' || ':white_check_mark: Deployed' }}"
   DEPLOY_FAILED: "${{ github.event.inputs.deploy_env == 'prod' && ':x: Failed to ship' || ':x: Failed to deploy' }}"
   DEPLOY_REF: "`${{ github.event.inputs.git_ref }}`"
-  DEPLOY_TARGET: "to *${{ github.event.inputs.deploy_env }}* (started by ${{ github.actor }}) · <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View run>"
+  DEPLOY_TARGET: "to *${{ github.event.inputs.deploy_env }}* (started by ${{ github.actor }}) | <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View run>"
 
 jobs:
   build:
@@ -143,13 +143,13 @@ jobs:
         run: |
           # Compared from the ref, so base_commit is the deployed commit and ahead_by is how far main is ahead
           gh api "repos/$GITHUB_REPOSITORY/compare/$GIT_REF...main" --jq '
-            "commit= (<\(.base_commit.html_url)|\(.base_commit.sha[:7])>)",
-            "note=" + if .ahead_by > 0 then " · :warning: \(.ahead_by) commit(s) behind `main`" else "" end
+            "commit= [<\(.base_commit.html_url)|\(.base_commit.sha[:7])>]",
+            "note=" + if .ahead_by > 0 then " | :warning: \(.ahead_by) commit(s) behind `main`" else "" end
           ' >> "$GITHUB_OUTPUT"
 
       - name: Post deployment start to Slack
         id: slack
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
@@ -173,7 +173,7 @@ jobs:
     permissions: {}
     steps:
       - name: Update Slack message with deployment result
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           method: chat.update
           token: ${{ secrets.SLACK_BOT_TOKEN }}

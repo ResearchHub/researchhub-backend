@@ -1,3 +1,4 @@
+from note.serializers.note_history_serializer import NoteHistoryEntrySerializer
 from note.serializers.note_serializer import (
     DynamicNoteContentSerializer,
     DynamicNoteSerializer,
@@ -14,6 +15,7 @@ __all__ = [
     "DynamicNoteSerializer",
     "DynamicNoteTemplateSerializer",
     "NoteContentSerializer",
+    "NoteHistoryEntrySerializer",
     "NoteSerializer",
     "NoteTemplateSerializer",
 ]

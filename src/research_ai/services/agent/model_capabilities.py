@@ -67,6 +67,10 @@ _OPENROUTER_GPT_MANDATORY_REASONING = ModelCapabilities(
     effort=("low", "medium", "high", "xhigh", "max"),
     thinking=("adaptive",),
 )
+_OPENROUTER_CLAUDE_MANDATORY_THINKING = ModelCapabilities(
+    effort=CLAUDE_EFFORT_LEVELS,
+    thinking=("adaptive",),
+)
 _OPENROUTER_MUSE = ModelCapabilities(
     effort=("minimal", "low", "medium", "high", "xhigh", "max"),
     thinking=("adaptive",),
@@ -79,6 +83,11 @@ _OPENROUTER_QWEN_MANDATORY_REASONING = ModelCapabilities(
 )
 _OPENROUTER_GEMINI = ModelCapabilities(
     effort=("low", "medium", "high"),
+    thinking=("adaptive",),
+    temperature=True,
+)
+_OPENROUTER_GEMINI_4 = ModelCapabilities(
+    effort=("low", "medium", "high", "xhigh"),
     thinking=("adaptive",),
     temperature=True,
 )
@@ -159,6 +168,7 @@ _CLAUDE_MODELS = {
 # Most are no longer in the picker; retained for conversations pinned to them.
 _OPENROUTER_MODELS = {
     "anthropic/claude-opus-5": _model(_OPENROUTER_REASONING, 128_000),
+    "anthropic/claude-opus-5.5": _model(_OPENROUTER_CLAUDE_MANDATORY_THINKING, 128_000),
     "anthropic/claude-sonnet-5": _model(_OPENROUTER_REASONING, 128_000),
     "openai/gpt-5.6-sol": _model(_OPENROUTER_REASONING, 128_000),
     "openai/gpt-5.6-terra": _model(_OPENROUTER_REASONING, 128_000),
@@ -170,6 +180,9 @@ _OPENROUTER_MODELS = {
     "google/gemini-3.1-pro-preview": _model(_OPENROUTER_GEMINI, 65_536),
     "google/gemini-3.7-flash": _model(_OPENROUTER_GEMINI, 65_536),
     "google/gemini-3.8-flash": _model(_OPENROUTER_GEMINI, 65_536),
+    # Google AI Studio's standard endpoint caps output at 65,536; Vertex and the
+    # priority tier allow more, but OpenRouter may route to any of them.
+    "google/gemini-4-neon": _model(_OPENROUTER_GEMINI_4, 65_536),
     "x-ai/grok-4.6": _model(_OPENROUTER_GROK, 450_000),
     "x-ai/grok-4.7": _model(_OPENROUTER_GROK, 450_000),
     "z-ai/glm-5.3-flash": _model(_OPENROUTER_MANDATORY_REASONING, 131_072),
@@ -180,23 +193,42 @@ _OPENROUTER_MODELS = {
         _OPENROUTER_OPEN_WEIGHT, 384_000, vision=False
     ),
     "moonshotai/kimi-k3": _model(_OPENROUTER_OPEN_WEIGHT, 943_718),
+    # Live-checked 2026-10-26: every OpenRouter effort is accepted, reasoning
+    # turns off, and no endpoint takes temperature.
+    "moonshotai/kimi-k3.1-pro": _model(_OPENROUTER_REASONING, 943_718),
     "xiaomi/mimo-v2.6-pro": _model(_OPENROUTER_REASONING_TOGGLE, 131_072),
     "qwen/qwen3.8-max-0902": _model(_OPENROUTER_QWEN_MANDATORY_REASONING, 131_072),
 }
 
-# The Converse adapter currently exposes sampling only; Claude-specific effort
-# and adaptive-thinking fields are implemented by Claude Platform.
+# The agent's Converse adapter currently exposes sampling only; Claude-specific
+# effort and adaptive-thinking fields are implemented by Claude Platform. Rows
+# still list the thinking modes a model takes, which single-call Bedrock
+# services read.
 _BEDROCK_MODELS = {
     "claude-haiku-4-5": _model(_TEMPERATURE, 64_000),
+    # Thinks by default; thinking can be turned off at effort high or below.
+    "claude-haiku-5-5": _model(ModelCapabilities(thinking=THINKING_MODES), 128_000),
     "claude-sonnet-4-5": _model(_TEMPERATURE, 64_000),
-    # The adapter's default; listed so it is sent images.
+    # Kept for conversations pinned to it.
     "claude-opus-5": _model(ModelCapabilities(), 128_000),
+    # The adapter's default; listed so it is sent images.
+    "claude-opus-5-5": _model(ModelCapabilities(), 128_000),
+}
+
+# Called directly through OpenAI's Responses API, outside the agent adapters.
+# GPT-6 models reason by default and reject sampling params (2026-10-26).
+_OPENAI_MODELS = {
+    "gpt-6-luna": _model(
+        ModelCapabilities(effort=("none", "low", "medium", "high", "xhigh", "max")),
+        128_000,
+    ),
 }
 
 _PROVIDER_MODELS = {
     "claude_platform": _CLAUDE_MODELS,
     "openrouter": _OPENROUTER_MODELS,
     "bedrock": _BEDROCK_MODELS,
+    "openai": _OPENAI_MODELS,
 }
 
 

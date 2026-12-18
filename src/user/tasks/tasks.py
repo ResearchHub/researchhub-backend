@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Iterator
 
+import requests
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
@@ -10,6 +11,7 @@ from django.utils import timezone
 from discussion.constants.flag_reasons import NOT_SPECIFIED
 from discussion.models import Flag, Vote
 from discussion.views import censor
+from feed.activity_feed_cache import schedule_activity_feed_cache_warm
 from feed.models import FeedEntry
 from notification.models import Notification
 from paper.models import Paper
@@ -17,7 +19,7 @@ from purchase.models import Fundraise, Grant
 from purchase.services.fundraise_service import FundraiseService
 from reputation.models import Bounty
 from researchhub.celery import app
-from researchhub.services.storage_service import S3StorageService
+from researchhub.services.storage_service import S3StorageService, object_key_from_url
 from researchhub_comment.models import RhCommentModel
 from researchhub_document.models import ResearchhubUnifiedDocument
 from review.models.review_model import Review
@@ -95,6 +97,7 @@ def handle_spam_user_task(user_id, requestor=None):
 
     # Resolve any open moderation flags on the user's content
     _resolve_open_flags_for_user(user, requestor)
+    schedule_activity_feed_cache_warm()
 
     # Quarantine S3 objects backing the user's content
     _quarantine_user_files(user)
@@ -155,11 +158,13 @@ def _user_file_keys(user: User) -> Iterator[str]:
     for paper in user.papers.iterator():
         if paper.file:
             yield paper.file.name
+        # User-uploaded papers reference their PDF in our bucket via `pdf_url`
+        if pdf_key := object_key_from_url(paper.pdf_url):
+            yield pdf_key
 
     for post in user.created_posts.iterator():
-        for file_field in (post.discussion_src, post.eln_src):
-            if file_field:
-                yield file_field.name
+        if post.discussion_src:
+            yield post.discussion_src.name
 
     comments = RhCommentModel.all_objects.filter(created_by=user)
     for comment in comments.iterator():
@@ -256,7 +261,12 @@ def execute_editor_daily_payout_task():
     return result
 
 
-@app.task
+@app.task(
+    autoretry_for=(requests.RequestException,),
+    max_retries=3,
+    retry_backoff=60,
+    retry_backoff_max=600,
+)
 def execute_rsc_exchange_rate_record_tasks():
     result = rsc_exchange_rate_record_tasks()
     logger.info("Completed rsc_exchange_rate_record_tasks with result: %s", result)

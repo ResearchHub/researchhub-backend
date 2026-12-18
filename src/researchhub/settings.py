@@ -27,6 +27,17 @@ APP_ENV = os.environ.get("APP_ENV") or "development"
 DEVELOPMENT = "development" in APP_ENV
 PRODUCTION = "production" in APP_ENV
 STAGING = "staging" in APP_ENV
+# Enable polling only for the namespace used by import_partner_rfps.
+DONATE_GG_PARTNER_ORGANIZATION = os.getenv("DONATE_GG_PARTNER_ORGANIZATION", "")
+# Staging post IDs overlap production ones, so only production reads the
+# production API; every other environment reads Donate.gg staging.
+DONATE_GG_API_URL = (
+    "https://api.donate.gg/api/v2" if PRODUCTION else "https://api.donate.fun/api/v2"
+)
+DONATE_GG_API_KEY = os.getenv("DONATE_GG_API_KEY", "")
+# Signing secret (whsec_...) of this environment's Donate.gg webhook endpoint.
+DONATE_GG_WEBHOOK_SECRET = os.getenv("DONATE_GG_WEBHOOK_SECRET", "")
+
 CELERY_WORKER = os.environ.get("CELERY_WORKER", "false").strip().lower() == "true"
 ELASTIC_APM_OFF = os.environ.get("ELASTIC_APM_OFF", False)
 
@@ -81,12 +92,21 @@ LOGGING = {
             "exc_info_as_array": True,
             "stack_info_as_array": True,
         },
+        "json_access": {
+            "()": "utils.log_formatters.UvicornAccessJsonFormatter",
+            "fmt": "%(asctime)s %(levelname)s %(name)s %(message)s",
+        },
     },
     "handlers": {
         "console": {
             "level": "DEBUG",
             "class": "logging.StreamHandler",
             "formatter": "json" if ELASTIC_BEANSTALK else "verbose",
+        },
+        "access": {
+            "class": "logging.StreamHandler",
+            "formatter": "json_access",
+            "stream": "ext://sys.stdout",
         },
     },
     "root": {
@@ -101,6 +121,13 @@ LOGGING = {
         },
     },
 }
+
+if ELASTIC_BEANSTALK:
+    LOGGING["loggers"] |= {
+        # Uvicorn loggers
+        "uvicorn": {"propagate": True},
+        "uvicorn.access": {"handlers": ["access"], "propagate": False},
+    }
 
 # Django Debug Toolbar
 USE_DEBUG_TOOLBAR = os.environ.get("USE_DEBUG_TOOLBAR", "False") == "True"
@@ -187,11 +214,13 @@ INSTALLED_APPS = [
     "allauth.account",
     "allauth.socialaccount",
     "allauth.socialaccount.providers.google",
+    "allauth.socialaccount.providers.twitter_oauth2",
     "allauth.socialaccount.providers.orcid",
     "rest_framework.authtoken",
     "dj_rest_auth",
     "dj_rest_auth.mfa",
     "dj_rest_auth.registration",
+    "oauth2_provider",
     # Storage
     "storages",
     # Search
@@ -236,8 +265,6 @@ INSTALLED_APPS = [
     "ai_peer_review",
     # Health checks
     "health_check",
-    "health_check.db",
-    "health_check.cache",
 ]
 
 SITE_ID = 1
@@ -245,6 +272,7 @@ SITE_ID = 1
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
@@ -377,12 +405,32 @@ if STAGING or PRODUCTION:
 SOCIALACCOUNT_EMAIL_VERIFICATION = "none"
 SOCIALACCOUNT_EMAIL_REQUIRED = False
 SOCIALACCOUNT_QUERY_EMAIL = True
-# Let Google sign-ins attach to an existing account when the email matches.
+# Let trusted social sign-ins attach when the confirmed email matches.
 # See: https://docs.allauth.org/en/dev/socialaccount/configuration.html
 SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True
 SOCIALACCOUNT_PROVIDERS = {
     "google": {
         "EMAIL_AUTHENTICATION": True,
+    },
+    # allauth's X provider id. The SocialApp must set provider_id="x_oauth2",
+    # which is what X social accounts are stored under.
+    "twitter_oauth2": {
+        "EMAIL_AUTHENTICATION": True,
+        "SCOPE": ["users.read", "users.email", "tweet.read"],
+        # Sent as user.fields. XOAuth2Adapter requires confirmed_email.
+        # The verification and Premium fields are stored on the X
+        # SocialAccount.extra_data and refreshed on each login.
+        "FIELDS": [
+            "id",
+            "name",
+            "username",
+            "confirmed_email",
+            "profile_image_url",
+            "verified",
+            "verified_type",
+            "subscription_type",
+            "is_identity_verified",
+        ],
     },
 }
 
@@ -395,6 +443,77 @@ ORCID_CLIENT_SECRET = os.environ.get(
 ORCID_REDIRECT_URL = os.environ.get(
     "ORCID_REDIRECT_URL", getattr(keys, "ORCID_REDIRECT_URL", "")
 )
+
+
+# OAuth 2.0 Authorization Server
+OAUTH_ENABLED = (
+    os.environ.get(
+        "OAUTH_ENABLED",
+        getattr(keys, "OAUTH_ENABLED", "false"),
+    ).lower()
+    == "true"
+)
+if PRODUCTION:
+    OAUTH_ISSUER = "https://api.researchhub.com"
+    OAUTH_MCP_RESOURCE = "https://mcp.researchhub.com/v1/mcp"
+    OAUTH_API_RESOURCE = "https://api.researchhub.com"
+elif STAGING:
+    OAUTH_ISSUER = "https://api.staging.researchhub.com"
+    OAUTH_MCP_RESOURCE = "https://mcp.staging.researchhub.com/v1/mcp"
+    OAUTH_API_RESOURCE = "https://api.staging.researchhub.com"
+else:
+    OAUTH_ISSUER = os.environ.get("OAUTH_ISSUER", "http://localhost:8000")
+    OAUTH_MCP_RESOURCE = os.environ.get(
+        "OAUTH_MCP_RESOURCE", "http://localhost:8080/v1/mcp"
+    )
+    OAUTH_API_RESOURCE = os.environ.get("OAUTH_API_RESOURCE", "http://localhost:8000")
+
+# The MCP server's confidential client, the only one allowed to exchange tokens
+OAUTH_MCP_CLIENT_ID = os.environ.get(
+    "OAUTH_MCP_CLIENT_ID", getattr(keys, "OAUTH_MCP_CLIENT_ID", "")
+)
+OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL = "oauth2_provider.AccessToken"
+
+OAUTH2_PROVIDER = {
+    "OIDC_ISS_ENDPOINT": OAUTH_ISSUER,
+    "SCOPES": {
+        "read": "Read your own and shared ResearchHub data",
+        "draft": "Create, read and edit your drafts in your ResearchHub workspace",
+    },
+    "DEFAULT_SCOPES": ["read"],
+    "OAUTH2_GRANT_TYPES_SUPPORTED": [
+        "authorization_code",
+        "refresh_token",
+    ],
+    "OAUTH2_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED": [
+        "none",
+        "client_secret_basic",
+    ],
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 60 * 60,  # 1 hour
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 180 * 24 * 60 * 60,  # 180 days
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,
+    # Let clients identify themselves through metadata at their client_id URL.
+    # See: https://django-oauth-toolkit.readthedocs.io/en/latest/cimd.html
+    "CIMD_ENABLED": True,
+    "CIMD_METADATA_FETCHER": "oauth.cimd.SupportedMetadataFetcher",
+    # Adds the token exchange grant for the MCP server:
+    "OAUTH2_SERVER_CLASS": "oauth.token_exchange.OAuthServer",
+    # No implicit grants allowed:
+    "COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT": True,
+    # No password grants allowed:
+    "COMPLIANT_BCP_RFC9700_PASSWORD_GRANT": True,
+    # S256 PKCE only:
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    # Bearer tokens only in headers:
+    "COMPLIANT_BCP_RFC9700_ACCESS_TOKEN_TRANSPORT": True,
+    # `iss` in authorization responses:
+    "COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS": True,
+    # Only hashes of tokens are stored:
+    "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
+    # Fail deploy checks if refresh token reuse protection is ever turned off:
+    "COMPLIANT_BCP_RFC9700_REFRESH_TOKEN": True,
+}
+
 # Database
 # https://docs.djangoproject.com/en/2.2/ref/settings/#databases
 
@@ -535,26 +654,33 @@ RESEARCH_AI_GENERATOR_PROVIDER = os.environ.get(
     "RESEARCH_AI_GENERATOR_PROVIDER", "claude_platform"
 )
 
-# Model a research_ai conversation moves to once its own model refuses a turn;
-# it needs reviewed pricing. Empty stops new moves, not ones already made.
-RESEARCH_AI_REFUSAL_FALLBACK_MODEL = os.environ.get(
-    "RESEARCH_AI_REFUSAL_FALLBACK_MODEL", "openrouter:moonshotai/kimi-k3"
-)
-
-# Score each chat message for spam and off-purpose use with Jev (record only).
-RESEARCH_AI_MESSAGE_SCREENING = not TESTING and (
-    os.environ.get("RESEARCH_AI_MESSAGE_SCREENING", "true").lower() == "true"
-)
-
-AI_PEER_REVIEW_BEDROCK_MODEL_ID = os.environ.get(
-    "AI_PEER_REVIEW_BEDROCK_MODEL_ID",
-    getattr(keys, "AI_PEER_REVIEW_BEDROCK_MODEL_ID", ""),
-)
+# For whom a background job, instead of an agent turn, refills a Scientist
+# Finder list after a filter change. "off" (default): nobody, and any other
+# value means off too. "privileged": the privileged Research AI tier only.
+# "extended": everyone who may change filters (the pass, a hand-granted tier,
+# or the privileged tier).
+RESEARCH_AI_RECRUITING_REFILL_JOB = os.environ.get(
+    "RESEARCH_AI_RECRUITING_REFILL_JOB", "off"
+).lower()
 
 AI_PEER_REVIEW_EXPERT_EMAIL = os.environ.get(
     "AI_PEER_REVIEW_EXPERT_EMAIL",
     getattr(keys, "AI_PEER_REVIEW_EXPERT_EMAIL", ""),
 )
+
+AI_REVIEW_SAVE_DELAY_SECONDS = int(
+    os.environ.get("AI_REVIEW_SAVE_DELAY_SECONDS", "900")
+)
+AI_KEY_INSIGHTS_DELAY_SECONDS = int(
+    os.environ.get("AI_KEY_INSIGHTS_DELAY_SECONDS", "120")
+)
+AI_REVIEW_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_REVIEW_DAILY_CAP_PER_PROPOSAL", "3")
+)
+AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL", "5")
+)
+AI_REVIEW_EDITOR_FLOW = os.environ.get("AI_REVIEW_EDITOR_FLOW", "off")
 
 if not (CLOUD or TESTING) and os.environ.get("AWS_PROFILE") is None:
     # Set AWS profile for local development
@@ -858,19 +984,6 @@ EXPERT_FINDER_OUTREACH_ENABLED = (
     os.environ.get("EXPERT_FINDER_OUTREACH_ENABLED", "false").lower() == "true"
 )
 
-# Crossref
-CROSSREF_DOI_RSC_FEE = 5
-CROSSREF_DOI_PREFIX = "10.55277/researchhub."
-CROSSREF_DOI_RHJ_PREFIX = "10.55277/rhj."
-CROSSREF_DOI_SUFFIX_LENGTH = 8
-CROSSREF_LOGIN_ID = os.environ.get("CROSSREF_LOGIN_ID", keys.CROSSREF_LOGIN_ID)
-CROSSREF_LOGIN_PASSWORD = os.environ.get(
-    "CROSSREF_LOGIN_PASSWORD", keys.CROSSREF_LOGIN_PASSWORD
-)
-CROSSREF_API_URL = (
-    f"https://{'doi' if PRODUCTION else 'test'}.crossref.org/servlet/deposit"
-)
-
 WEB3_NETWORK = os.environ.get("WEB3_NETWORK", keys.WEB3_NETWORK)
 WEB3_KEYSTORE_SECRET_ID = os.environ.get(
     "WEB3_KEYSTORE_SECRET_ID", keys.WEB3_KEYSTORE_SECRET_ID
@@ -979,3 +1092,6 @@ BLUESKY_PASSWORD = os.environ.get(
 
 # X (Twitter)
 X_BEARER_TOKEN = os.environ.get("X_BEARER_TOKEN", getattr(keys, "X_BEARER_TOKEN", ""))
+
+# xAI (Grok), for the prospect signals' search of X by meaning
+XAI_API_KEY = os.environ.get("XAI_API_KEY", getattr(keys, "XAI_API_KEY", ""))

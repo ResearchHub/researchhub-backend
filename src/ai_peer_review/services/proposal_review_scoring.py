@@ -198,6 +198,14 @@ def compute_overall_rating_totals(review_dict: dict) -> tuple[str, int, int]:
     return rating, total, n
 
 
+def average_category_score(review_dict: dict) -> float | None:
+    """The mean of the scored categories, to two decimals (4, 4, 5, 2 is 3.75)."""
+    scores = [s for s in category_scores(review_dict).values() if s is not None]
+    if not scores:
+        return None
+    return round(sum(scores) / len(scores), 2)
+
+
 def category_scores(review_dict: dict) -> dict[str, int | None]:
     """Return each category score 1-5; ``None`` if missing category object."""
     out: dict[str, int | None] = {}

@@ -232,6 +232,7 @@ class FundingFeedListDtoTests(AWSMockTestCase):
             short_title="Test Grant",
             description="Grant description",
             status=Grant.OPEN,
+            funding_mechanism=Grant.AWARD,
         )
         GrantApplication.objects.create(
             grant=grant, preregistration_post=prereg_post, applicant=self.user
@@ -259,6 +260,7 @@ class FundingFeedListDtoTests(AWSMockTestCase):
         self.assertEqual(len(grants), 1)
         self.assertEqual(grants[0]["post_id"], grant_post.id)
         self.assertEqual(grants[0]["num_applicants"], 1)
+        self.assertEqual(grants[0]["funding_mechanism"], Grant.AWARD)
 
     @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.usd_to_rsc")
     def test_funding_nonprofit_is_slim(self, mock_usd_to_rsc):
@@ -304,17 +306,14 @@ class FundingFeedListDtoTests(AWSMockTestCase):
         self.assertEqual(nonprofit_data, {"id": nonprofit.id, "name": "Test Nonprofit"})
         self.assertNotIn("ein", nonprofit_data)
 
-    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.rsc_to_usd")
-    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.usd_to_rsc")
+    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.get_latest")
     def test_serializes_only_public_fundraise_contributor_fields(
         self,
-        mock_usd_to_rsc: MagicMock,
-        mock_rsc_to_usd: MagicMock,
+        mock_get_latest: MagicMock,
     ) -> None:
         """The funding feed serializes only public fundraise contributor fields."""
         # Arrange
-        mock_usd_to_rsc.return_value = 200.0
-        mock_rsc_to_usd.return_value = 100.0
+        mock_get_latest.return_value = 0.5
 
         unified_doc = ResearchhubUnifiedDocument.objects.create(
             document_type=PREREGISTRATION

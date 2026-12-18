@@ -4,12 +4,14 @@ import math
 import os
 from datetime import datetime
 from decimal import Decimal
+from functools import partial
 
 import requests
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from web3 import Web3
+from web3.exceptions import TransactionNotFound
 
 import ethereum.lib
 import ethereum.utils
@@ -448,18 +450,17 @@ def evaluate_transaction_hash(transaction_hash, network="ETHEREUM"):
     paid_date = None
     paid_status = PaidStatusModelMixin.PENDING
     try:
-        timeout = 5 * 1  # 5 second timeout
-        w3_instance = (
-            web3_provider.ethereum if network == "ETHEREUM" else web3_provider.base
-        )
-        transaction_receipt = w3_instance.eth.wait_for_transaction_receipt(
-            transaction_hash, timeout=timeout
-        )
+        w3_instance = _get_w3_for_network(network)
+        # Non-blocking lookup: callers hold a row lock, and an unmined
+        # transaction is simply re-checked on the next run.
+        transaction_receipt = w3_instance.eth.get_transaction_receipt(transaction_hash)
         if transaction_receipt["status"] == 0:
             paid_status = "FAILED"
         elif transaction_receipt["status"] == 1:
             paid_status = "PAID"
             paid_date = datetime.now()
+    except TransactionNotFound:
+        logger.info("Transaction not mined yet hash=%s", transaction_hash)
     except Exception:
         logger.exception("Error evaluating transaction hash=%s", transaction_hash)
 
@@ -470,7 +471,7 @@ def check_pending_withdrawal():
     """
     Re-enqueue stuck broadcasts and promote PENDING withdrawals based on receipts.
     """
-    from reputation.tasks import broadcast_withdrawal
+    from reputation.tasks import broadcast_withdrawal, send_withdrawal_email
 
     stuck_withdrawals = Withdrawal.objects.filter(
         Q(paid_status=PaidStatusModelMixin.INITIATED)
@@ -489,12 +490,18 @@ def check_pending_withdrawal():
     for withdrawal in pending_withdrawals:
         with transaction.atomic():
             withdrawal = Withdrawal.objects.select_for_update().get(id=withdrawal.id)
+            if withdrawal.paid_status != PaidStatusModelMixin.PENDING:
+                continue
             paid_status, paid_date = evaluate_transaction_hash(
                 withdrawal.transaction_hash, network=withdrawal.network
             )
             withdrawal.paid_status = paid_status
             withdrawal.paid_date = paid_date
             withdrawal.save()
+            if paid_status != PaidStatusModelMixin.PENDING:
+                transaction.on_commit(
+                    partial(send_withdrawal_email.delay, withdrawal.id, paid_status)
+                )
 
 
 def check_hotwallet():

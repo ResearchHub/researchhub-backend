@@ -67,12 +67,17 @@ class FeedViewMixin:
 
     @staticmethod
     def build_unsaved_feed_entry(
-        item: Model, content_type: ContentType, author: Model
+        item: Model,
+        content_type: ContentType,
+        author: Model,
+        metrics: dict | None = None,
     ) -> FeedEntry:
         """Build a transient FeedEntry for feeds that render items without a
         persisted FeedEntry (e.g. journal, funding, grant, and pending-moderation
         feeds). The entry is never saved; it only carries the item and its
-        metrics through the standard feed serializer."""
+        metrics through the standard feed serializer. A feed that computes its
+        own ``metrics`` (or does not show them) passes them, which skips the
+        default per-item metric queries."""
         feed_entry = FeedEntry(
             id=item.id,
             content_type=content_type,
@@ -83,7 +88,11 @@ class FeedViewMixin:
             unified_document=item.unified_document,
         )
         feed_entry.item = item
-        feed_entry.metrics = serialize_feed_metrics(item, content_type)
+        feed_entry.metrics = (
+            metrics
+            if metrics is not None
+            else serialize_feed_metrics(item, content_type)
+        )
         return feed_entry
 
     def add_user_votes_to_response(self, user, response_data):

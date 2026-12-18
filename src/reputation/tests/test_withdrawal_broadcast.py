@@ -6,6 +6,7 @@ from celery.exceptions import Retry
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.test import override_settings
+from web3.exceptions import TransactionNotFound
 
 from purchase.models import Balance, RscExchangeRate
 from reputation.lib import (
@@ -34,13 +35,11 @@ class EvaluateTransactionHashTests(AWSMockTransactionTestCase):
 
         self.assertEqual(paid_status, PaidStatusModelMixin.PENDING)
         self.assertIsNone(paid_date)
-        mock_provider.ethereum.eth.wait_for_transaction_receipt.assert_not_called()
+        mock_provider.ethereum.eth.get_transaction_receipt.assert_not_called()
 
     @mock.patch("reputation.lib.web3_provider")
     def test_reverted_receipt_returns_failed(self, mock_provider):
-        mock_provider.ethereum.eth.wait_for_transaction_receipt.return_value = {
-            "status": 0
-        }
+        mock_provider.ethereum.eth.get_transaction_receipt.return_value = {"status": 0}
 
         paid_status, paid_date = evaluate_transaction_hash(
             "0xfailed", network="ETHEREUM"
@@ -48,6 +47,57 @@ class EvaluateTransactionHashTests(AWSMockTransactionTestCase):
 
         self.assertEqual(paid_status, PaidStatusModelMixin.FAILED)
         self.assertIsNone(paid_date)
+
+    @mock.patch("reputation.lib.web3_provider")
+    def test_successful_receipt_on_base_returns_paid(self, mock_provider):
+        # Arrange
+        mock_provider.base.eth.get_transaction_receipt.return_value = {"status": 1}
+
+        # Act
+        paid_status, paid_date = evaluate_transaction_hash("0xpaid", network="BASE")
+
+        # Assert
+        self.assertEqual(paid_status, PaidStatusModelMixin.PAID)
+        self.assertIsNotNone(paid_date)
+        mock_provider.ethereum.eth.get_transaction_receipt.assert_not_called()
+
+    @mock.patch("reputation.lib.logger")
+    @mock.patch("reputation.lib.web3_provider")
+    def test_unmined_transaction_stays_pending_without_error_log(
+        self, mock_provider, mock_logger
+    ):
+        # Arrange
+        mock_provider.base.eth.get_transaction_receipt.side_effect = (
+            TransactionNotFound("not found")
+        )
+
+        # Act
+        paid_status, paid_date = evaluate_transaction_hash("0xpending", network="BASE")
+
+        # Assert
+        self.assertEqual(paid_status, PaidStatusModelMixin.PENDING)
+        self.assertIsNone(paid_date)
+        mock_logger.exception.assert_not_called()
+
+    @mock.patch("reputation.lib.logger")
+    @mock.patch("reputation.lib.web3_provider")
+    def test_rpc_error_stays_pending_and_logs_exception(
+        self, mock_provider, mock_logger
+    ):
+        # Arrange
+        mock_provider.ethereum.eth.get_transaction_receipt.side_effect = (
+            ConnectionError("rpc down")
+        )
+
+        # Act
+        paid_status, paid_date = evaluate_transaction_hash(
+            "0xrpcerror", network="ETHEREUM"
+        )
+
+        # Assert
+        self.assertEqual(paid_status, PaidStatusModelMixin.PENDING)
+        self.assertIsNone(paid_date)
+        mock_logger.exception.assert_called_once()
 
 
 class BroadcastWithdrawalTransferTests(AWSMockTransactionTestCase):
@@ -139,11 +189,12 @@ class BroadcastWithdrawalTransferTests(AWSMockTransactionTestCase):
         mock_transfer.assert_not_called()
         mock_get_private_key.assert_not_called()
 
+    @mock.patch("reputation.tasks.send_withdrawal_email.delay")
     @mock.patch("reputation.tasks.logger")
     @mock.patch("reputation.tasks.broadcast_withdrawal.retry")
     @mock.patch("reputation.tasks.broadcast_withdrawal_transfer")
     def test_broadcast_withdrawal_failure_handling(
-        self, mock_transfer, mock_retry, mock_logger
+        self, mock_transfer, mock_retry, mock_logger, mock_email
     ):
         mock_transfer.side_effect = Exception("RPC unavailable")
 
@@ -155,6 +206,7 @@ class BroadcastWithdrawalTransferTests(AWSMockTransactionTestCase):
         withdrawal.refresh_from_db()
         self.assertEqual(withdrawal.paid_status, PaidStatusModelMixin.INITIATED)
         self.assertEqual(self.user.get_balance(), self.initial_balance - Decimal(510))
+        mock_email.assert_not_called()
 
         with mock.patch.object(
             broadcast_withdrawal.request,
@@ -166,6 +218,7 @@ class BroadcastWithdrawalTransferTests(AWSMockTransactionTestCase):
         withdrawal.refresh_from_db()
         self.assertEqual(withdrawal.paid_status, PaidStatusModelMixin.FAILED)
         self.assertEqual(self.user.get_balance(), self.initial_balance)
+        mock_email.assert_called_once_with(withdrawal.id, PaidStatusModelMixin.FAILED)
 
         pending_with_hash = self._create_withdrawal_with_balance(
             paid_status=PaidStatusModelMixin.PENDING,
@@ -181,6 +234,7 @@ class BroadcastWithdrawalTransferTests(AWSMockTransactionTestCase):
         pending_with_hash.refresh_from_db()
         self.assertEqual(pending_with_hash.paid_status, PaidStatusModelMixin.PENDING)
         self.assertEqual(self.user.get_balance(), self.initial_balance - Decimal(510))
+        mock_email.assert_called_once()
 
 
 class CheckPendingWithdrawalRecoveryTests(AWSMockTransactionTestCase):
@@ -219,6 +273,45 @@ class CheckPendingWithdrawalRecoveryTests(AWSMockTransactionTestCase):
 
         mock_delay.assert_called_once_with(withdrawal.id)
 
+    @mock.patch("reputation.tasks.send_withdrawal_email.delay")
+    @mock.patch("reputation.lib.evaluate_transaction_hash")
+    def test_email_sent_once_when_withdrawal_settles(self, mock_evaluate, mock_email):
+        # Arrange
+        withdrawal = Withdrawal.objects.create(
+            user=create_random_authenticated_user("pending_user"),
+            token_address="0xtoken",
+            from_address="0xfrom",
+            to_address="0xto",
+            amount="100",
+            fee="10",
+            network="ETHEREUM",
+            paid_status=PaidStatusModelMixin.PENDING,
+            transaction_hash="0xsubmitted",
+        )
+
+        for paid_status in (
+            PaidStatusModelMixin.PENDING,
+            PaidStatusModelMixin.FAILED,
+            PaidStatusModelMixin.PAID,
+        ):
+            with self.subTest(paid_status=paid_status):
+                Withdrawal.objects.filter(id=withdrawal.id).update(
+                    paid_status=PaidStatusModelMixin.PENDING
+                )
+                mock_evaluate.return_value = (paid_status, None)
+                mock_email.reset_mock()
+
+                # Act
+                check_pending_withdrawal()
+                if paid_status != PaidStatusModelMixin.PENDING:
+                    check_pending_withdrawal()
+
+                # Assert
+                if paid_status == PaidStatusModelMixin.PENDING:
+                    mock_email.assert_not_called()
+                else:
+                    mock_email.assert_called_once_with(withdrawal.id, paid_status)
+
 
 @override_settings(CELERY_TASK_ALWAYS_EAGER=True, CELERY_TASK_EAGER_PROPAGATES=True)
 class WithdrawalOnCommitTests(AWSMockTransactionTestCase):
@@ -254,11 +347,14 @@ class WithdrawalOnCommitTests(AWSMockTransactionTestCase):
         self.settings_patcher.stop()
         self.requests_get_patcher.stop()
 
+    @mock.patch("reputation.tasks.send_withdrawal_email.delay")
     @mock.patch("reputation.tasks.broadcast_withdrawal.delay")
     @mock.patch.object(
         WithdrawalViewSet, "_check_hotwallet_balance", return_value=(True, None)
     )
-    def test_broadcast_scheduled_after_commit(self, mock_hotwallet, mock_delay):
+    def test_broadcast_scheduled_after_commit(
+        self, mock_hotwallet, mock_delay, mock_email
+    ):
         from rest_framework.test import APIClient
 
         client = APIClient()
@@ -277,6 +373,9 @@ class WithdrawalOnCommitTests(AWSMockTransactionTestCase):
         withdrawal = Withdrawal.objects.get(id=response.data["id"])
         self.assertEqual(withdrawal.paid_status, PaidStatusModelMixin.INITIATED)
         mock_delay.assert_called_once_with(withdrawal.id)
+        mock_email.assert_called_once_with(
+            withdrawal.id, PaidStatusModelMixin.INITIATED
+        )
 
         balance = Balance.objects.get(
             content_type=ContentType.objects.get_for_model(Withdrawal),

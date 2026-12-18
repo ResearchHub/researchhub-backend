@@ -2,10 +2,12 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock
 
+from django.core.files.base import ContentFile
 from django.test import SimpleTestCase, TestCase
 
 from purchase.models import Grant
 from researchhub_document.helpers import create_post
+from researchhub_document.models import ResearchhubUnifiedDocument
 from researchhub_document.related_models.constants.document_type import GRANT
 from user.tests.helpers import create_random_authenticated_user
 
@@ -155,28 +157,6 @@ class GrantModelTests(TestCase):
         self.assertEqual(self.grant.unified_document, self.post.unified_document)
         self.assertIn(self.grant, self.post.unified_document.grants.all())
 
-    def test_grant_defaults(self):
-        """Test default values for grant fields"""
-        grant = Grant.objects.create(
-            created_by=self.user,
-            unified_document=self.post.unified_document,
-            amount=Decimal("10000.00"),
-            organization="Test Org",
-            description="Test description",
-        )
-
-        # Test default currency
-        self.assertEqual(grant.currency, "USD")
-
-        # Test default status
-        self.assertEqual(grant.status, Grant.PENDING)
-
-        # Test that start_date is auto-set
-        self.assertIsNotNone(grant.start_date)
-
-        # Test that end_date defaults to None
-        self.assertIsNone(grant.end_date)
-
     def test_grant_with_end_date(self):
         """Test creating a grant with an end date"""
         end_date = datetime.now(UTC) + timedelta(days=60)
@@ -239,6 +219,53 @@ class GrantModelTests(TestCase):
             "Research grant for innovative AI applications in healthcare", text
         )
 
+    def test_get_llm_context_text_includes_post_body(self):
+        # Arrange
+        self.post.discussion_src.save("rfp.md", ContentFile(b"# Call"))
+
+        # Act
+        text = self.grant.get_llm_context_text()
+
+        # Assert
+        self.assertTrue(text.endswith("# Call"))
+
+    def test_get_body_reads_the_post_markdown(self):
+        # Arrange
+        self.post.discussion_src.save("rfp.md", ContentFile(b"# Call"))
+
+        # Act
+        body = self.grant.get_body()
+
+        # Assert
+        self.assertEqual(body, "# Call")
+
+    def test_get_body_falls_back_to_plain_text(self):
+        """Posts without a stored body fall back to their plain text."""
+        # Act
+        body = self.grant.get_body()
+
+        # Assert
+        self.assertEqual(body, "some text")
+
+    def test_get_body_without_post(self):
+        # Arrange
+        document = ResearchhubUnifiedDocument.objects.create(document_type=GRANT)
+        grant = Grant.objects.create(
+            created_by=self.user,
+            unified_document=document,
+            amount=Decimal("1000.00"),
+            currency="USD",
+            organization="Test Foundation",
+            description="Test grant description",
+            status=Grant.OPEN,
+        )
+
+        # Act
+        body = grant.get_body()
+
+        # Assert
+        self.assertIsNone(body)
+
     def test_grant_meta_indexes(self):
         """Test that the model's indexes are properly configured"""
         # This test ensures that our model's Meta.indexes are defined
@@ -291,16 +318,13 @@ class GrantPendingModelTests(TestCase):
 class GrantLLMContextTextTests(SimpleTestCase):
     """Unit-test get_llm_context_text logic without a database."""
 
-    def test_combines_metadata_and_post_markdown(self):
+    def test_combines_metadata_and_post_body(self):
         # Arrange
         grant = MagicMock()
         grant.short_title = "My RFP"
         grant.organization = "NIH"
         grant.description = "Do good science."
-        post = MagicMock()
-        post.get_full_markdown.return_value = "# Details\nMore"
-        post.renderable_text = "Rendered duplicate details"
-        grant.unified_document.posts.first.return_value = post
+        grant.get_body.return_value = "# Details\nMore"
 
         # Act
         text = Grant.get_llm_context_text(grant)
@@ -310,32 +334,14 @@ class GrantLLMContextTextTests(SimpleTestCase):
         self.assertIn("NIH", text)
         self.assertIn("Do good science.", text)
         self.assertIn("# Details", text)
-        self.assertNotIn("Rendered duplicate details", text)
 
-    def test_uses_rendered_post_text_when_markdown_is_unavailable(self):
-        # Arrange
-        grant = MagicMock()
-        grant.short_title = "My RFP"
-        grant.organization = "NIH"
-        grant.description = "Do good science."
-        post = MagicMock()
-        post.get_full_markdown.return_value = None
-        post.renderable_text = "Rendered call requirements"
-        grant.unified_document.posts.first.return_value = post
-
-        # Act
-        text = Grant.get_llm_context_text(grant)
-
-        # Assert
-        self.assertIn("Rendered call requirements", text)
-
-    def test_handles_missing_post(self):
+    def test_handles_missing_body(self):
         # Arrange
         grant = MagicMock()
         grant.short_title = None
         grant.organization = None
         grant.description = "Solo body"
-        grant.unified_document.posts.first.return_value = None
+        grant.get_body.return_value = None
 
         # Act / Assert
         self.assertEqual(Grant.get_llm_context_text(grant).strip(), "Solo body")

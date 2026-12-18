@@ -136,7 +136,7 @@ class PostDocument(BaseDocument):
                 if author.first_name and author.last_name
             ]
             all_authors_as_str = ", ".join(author_names_only)
-            created_by = instance.created_by.full_name()
+            created_by = instance.created_by.public_full_name
 
             phrases.append(all_authors_as_str)
             phrases.append(created_by)

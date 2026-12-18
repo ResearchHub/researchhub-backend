@@ -53,13 +53,14 @@ class AvailableModelsViewTests(APITestCase):
         # Assert
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
-        self.assertEqual(data["default"], "openrouter:openai/gpt-6.1-sol")
-        opus, sol, *others = data["models"]
+        self.assertEqual(data["default"], "openrouter:google/gemini-4-neon")
+        opus, sol, neon, *others = data["models"]
         self.assertTrue(opus["allowed"])
         self.assertTrue(sol["allowed"])
+        self.assertTrue(neon["allowed"])
         self.assertEqual([model["allowed"] for model in others], [False] * 4)
-        self.assertEqual(sol["capabilities"]["effort"], ["low"])
-        self.assertEqual(sol["capabilities"]["thinking"], ["adaptive"])
+        self.assertEqual(neon["capabilities"]["effort"], ["low"])
+        self.assertEqual(neon["capabilities"]["thinking"], ["adaptive"])
 
     def test_lists_models_and_the_default(self):
         # Arrange
@@ -71,16 +72,17 @@ class AvailableModelsViewTests(APITestCase):
         # Assert
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
-        self.assertEqual(data["default"], "openrouter:openai/gpt-6.1-sol")
+        self.assertEqual(data["default"], "openrouter:google/gemini-4-neon")
         refs = [model["ref"] for model in data["models"]]
         self.assertEqual(
             refs,
             [
                 "claude_platform:claude-opus-5-5",
                 "openrouter:openai/gpt-6.1-sol",
+                "openrouter:google/gemini-4-neon",
                 "openrouter:x-ai/grok-4.7",
                 "openrouter:meta/muse-spark-1.3",
-                "openrouter:moonshotai/kimi-k3",
+                "openrouter:moonshotai/kimi-k3.1-pro",
                 "openrouter:xiaomi/mimo-v2.6-pro",
             ],
         )

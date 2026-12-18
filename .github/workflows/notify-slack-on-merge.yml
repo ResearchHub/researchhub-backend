@@ -1,0 +1,43 @@
+name: Notify Slack on Merge
+
+# Runs on the push to main, not on pull_request_target, which GitHub
+# blocks on public repositories by default
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Find the merged pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq 'map(select(.merged_at != null and .base.ref == "main")) | first | .number // empty')
+          if [ -z "$pr" ]; then
+            echo "No merged pull request for $GITHUB_SHA"
+            exit 0
+          fi
+          # Slack treats &, < and > as control characters, e.g. "a -> b" would cut the PR link short
+          text=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '
+            (.title | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")) as $title
+            | ":merge: Merged <\(.html_url)|#\(.number) \($title)> into `main` (by \(.merged_by.login))"')
+          echo "text=$text" >> "$GITHUB_OUTPUT"
+
+      - name: Post merge message to Slack
+        if: steps.pr.outputs.text
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          errors: true
+          payload: |
+            channel: ${{ vars.SLACK_CHANNEL_ID }}
+            text: ${{ toJSON(steps.pr.outputs.text) }}

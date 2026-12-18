@@ -5,11 +5,19 @@ from functools import partial
 from django.utils import timezone
 
 from research_ai.constants import VALID_EMAIL_TEMPLATE_KEYS
-from research_ai.models import ExpertSearch, GeneratedEmail, ProposalDraft
+from research_ai.models import (
+    ExpertSearch,
+    GeneratedEmail,
+    ProposalDraft,
+    ResearcherProfileEnrichment,
+)
 from research_ai.services.agent_files import AgentFileService
+from research_ai.services.content_screening_service import ContentScreeningService
+from research_ai.services.cover_image_service import CoverImageService
 from research_ai.services.expert_finder import finder as expert_finder_mod
 from research_ai.services.expert_finder.display import ExpertDisplay
 from research_ai.services.expert_finder.persist import ExpertPersist
+from research_ai.services.jev_client import DecisionError
 from research_ai.services.notebook_chat import NotebookChatService
 from research_ai.services.outreach.email_generator import generate_expert_email
 from research_ai.services.outreach.email_sender import send_outreach_email
@@ -28,13 +36,32 @@ from research_ai.services.proposal_draft.cancel_service import ACTIVE_STATUSES
 from research_ai.services.proposal_draft.liveness_service import (
     ProposalDraftLivenessService,
 )
+from research_ai.services.prospect_signals.account_lookup import (
+    ProspectAccountLookupService,
+)
+from research_ai.services.prospect_signals.config import (
+    RUN_SECONDS as PROSPECT_SIGNALS_RUN_SECONDS,
+)
+from research_ai.services.prospect_signals.run_service import ProspectRunService
+from research_ai.services.recruiting_chat.contact_service import (
+    RecruitingContactService,
+)
+from research_ai.services.recruiting_chat.refill_job import (
+    RecruitingRefillJobService,
+)
+from research_ai.services.researcher_profile.enrichment_service import EnrichmentService
 from research_ai.services.social_share_service import (
     GENERATION_TIME_LIMIT_SECONDS,
     SocialShareService,
 )
+from research_ai.services.transcription_service import (
+    TIME_LIMIT_SECONDS as TRANSCRIPTION_TIME_LIMIT_SECONDS,
+)
+from research_ai.services.transcription_service import TranscriptionService
 from research_ai.services.usage_budget import ReservationHeartbeat
 from research_ai.services.usage_budget.reservation import reservation_deadline
 from researchhub.celery import QUEUE_AGENTS, app
+from researchhub_comment.models import RhCommentModel
 from user.models import User
 
 logger = logging.getLogger(__name__)
@@ -46,6 +73,24 @@ PROPOSAL_DRAFT_TIME_LIMIT = 4 * 60 * 60
 HARD_TIME_LIMIT_GRACE = 5 * 60
 # A lost file task is failed by the first status read past its timeout.
 AGENT_FILE_PROCESSING_TIME_LIMIT = 5 * 60
+# One lookup bounds itself to about two minutes; this is the backstop.
+RECRUITING_EMAIL_LOOKUP_TIME_LIMIT = 5 * 60
+# Likewise: a refill bounds itself to a minute from when it was asked for.
+RECRUITING_REFILL_TIME_LIMIT = 2 * 60
+
+
+@app.task(queue=QUEUE_AGENTS, time_limit=15 * 60)
+def refresh_researcher_profile(pk: int):
+    EnrichmentService().refresh(pk)
+
+
+@app.task(queue=QUEUE_AGENTS)
+def refresh_due_researcher_profiles():
+    due = ResearcherProfileEnrichment.objects.filter(
+        refresh_at__lte=timezone.now()
+    ).order_by("refresh_at")
+    for pk in due.values_list("pk", flat=True)[:100]:
+        refresh_researcher_profile.delay(pk)
 
 
 def _update_search_progress(
@@ -274,6 +319,63 @@ def run_notebook_chat_turn_task(execution_id: int):
     return result
 
 
+@app.task(
+    queue=QUEUE_AGENTS,
+    soft_time_limit=RECRUITING_EMAIL_LOOKUP_TIME_LIMIT,
+    time_limit=RECRUITING_EMAIL_LOOKUP_TIME_LIMIT + HARD_TIME_LIMIT_GRACE,
+)
+def find_recruiting_email_task(entry_id: int):
+    """
+    Look up the email address of one person on a recruiting list.
+    """
+    return {
+        "entry_id": entry_id,
+        "status": RecruitingContactService().run_lookup(entry_id),
+    }
+
+
+@app.task(
+    queue=QUEUE_AGENTS,
+    soft_time_limit=RECRUITING_REFILL_TIME_LIMIT,
+    time_limit=RECRUITING_REFILL_TIME_LIMIT + HARD_TIME_LIMIT_GRACE,
+)
+def refill_recruiting_list_task(job_id: int):
+    """
+    Refill a recruiting list after a filter change.
+    """
+    return {"job_id": job_id, "status": RecruitingRefillJobService().run(job_id)}
+
+
+@app.task(
+    queue=QUEUE_AGENTS,
+    soft_time_limit=PROSPECT_SIGNALS_RUN_SECONDS,
+    time_limit=PROSPECT_SIGNALS_RUN_SECONDS + HARD_TIME_LIMIT_GRACE,
+)
+def run_prospect_signals_task(
+    include_grok: bool = False, trigger: str = "schedule", run_id: int | None = None
+):
+    """
+    Look for people on X who say they want research done. Beat starts
+    scheduled runs (``trigger`` "schedule"), which do nothing outside
+    production; a manual run is started by the API and passed as ``run_id``.
+    """
+    service = ProspectRunService()
+    if run_id is not None:
+        return {"run_id": run_id, "status": service.run(run_id)}
+    if trigger != "schedule":
+        raise ValueError(f"a {trigger} run needs a run_id")
+    return {"status": service.run_scheduled(include_grok=include_grok)}
+
+
+@app.task(queue=QUEUE_AGENTS)
+def look_up_prospect_accounts_task():
+    """
+    Look up on X the watchlist accounts a moderator added. Queued on the
+    agents queue, whose worker holds the X token.
+    """
+    return {"settled": ProspectAccountLookupService().look_up_unchecked()}
+
+
 @app.task(queue=QUEUE_AGENTS)
 def reclaim_lost_agent_runs():
     """
@@ -297,6 +399,18 @@ def process_agent_file_task(file_id: int):
     Extract the text of one uploaded chat file.
     """
     return {"file_id": file_id, "status": AgentFileService().process(file_id)}
+
+
+@app.task(
+    queue=QUEUE_AGENTS,
+    soft_time_limit=CoverImageService.TIME_LIMIT_SECONDS,
+    time_limit=CoverImageService.TIME_LIMIT_SECONDS + HARD_TIME_LIMIT_GRACE,
+)
+def generate_cover_image_task(generation_id: int):
+    """
+    Generate the cover image of one proposal or RFP request.
+    """
+    CoverImageService().run(generation_id)
 
 
 @app.task(queue=QUEUE_AGENTS)
@@ -644,3 +758,23 @@ def send_queued_emails_task(
 def generate_share_post_task(post_id: int, lock_key: str, token: str):
     """Write and cache the share post the API queued for ``post_id``."""
     SocialShareService().generate_and_cache(post_id, lock_key, token)
+
+
+@app.task(
+    queue=QUEUE_AGENTS,
+    soft_time_limit=TRANSCRIPTION_TIME_LIMIT_SECONDS,
+    time_limit=TRANSCRIPTION_TIME_LIMIT_SECONDS + 10,
+)
+def transcribe_recording_task(user_id: int, transcription_id: str):
+    """Transcribe the recording the API queued."""
+    TranscriptionService().run(user_id, transcription_id)
+
+
+@app.task(bind=True, max_retries=3, default_retry_delay=60)
+def screen_comment_task(self, comment_id: int) -> None:
+    """Screen the comment with Jev, retrying while Jev is unavailable."""
+    comment = RhCommentModel.objects.get(id=comment_id)
+    try:
+        ContentScreeningService().screen_comment(comment)
+    except DecisionError as exc:
+        raise self.retry(exc=exc)

@@ -17,10 +17,11 @@ updates:
     ignore:
       - dependency-name: "python"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-    groups:
-      base-images:
-        patterns: ["*"]
   - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: weekly
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: weekly

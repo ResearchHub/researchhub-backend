@@ -84,6 +84,8 @@ class ModelPricingTests(SimpleTestCase):
         cases = (
             # $0.80 input, $15 output, $0.55 cached input.
             ("moonshotai/kimi-k3", 16_350_000),
+            # $2 input, $10 output, $0.20 cached input.
+            ("moonshotai/kimi-k3.1-pro", 12_200_000),
             # $0.0055 input, $1.28 output, $0.0055 cached input.
             ("deepseek/deepseek-v4-flash-0731", 1_291_000),
         )
@@ -102,6 +104,21 @@ class ModelPricingTests(SimpleTestCase):
 
         # Assert: OpenRouter lists $0.014 per search.
         self.assertEqual(cost, 28_000)
+
+    def test_gemini_4_neon_uses_openrouter_list_prices(self):
+        # Arrange
+        usage = TurnUsage(
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            cache_read_tokens=1_000_000,
+            web_search_requests=1,
+        )
+
+        # Act
+        cost = cost_microusd("openrouter", "google/gemini-4-neon", usage)
+
+        # Assert: $3 input, $15 output, $0.15 cached input, $0.014 per search.
+        self.assertEqual(cost, 18_164_000)
 
     def test_opus_5_5_cache_reads_use_its_model_specific_rate(self):
         # Arrange

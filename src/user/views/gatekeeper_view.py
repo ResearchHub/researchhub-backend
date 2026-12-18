@@ -1,17 +1,16 @@
 from django.db.models import Q
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 
-from hub.permissions import IsModerator
 from user.related_models.gatekeeper_model import Gatekeeper
 from user.serializers import GatekeeperSerializer
 
 
 class GatekeeperViewSet(ModelViewSet):
-    permission_classes = [IsModerator]
+    permission_classes = [IsAdminUser]
     queryset = Gatekeeper.objects.all()
     serializer_class = GatekeeperSerializer
 

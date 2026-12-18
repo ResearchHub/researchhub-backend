@@ -10,6 +10,7 @@ from ai_peer_review.models import (
     ProposalKeyInsight,
     ProposalKeyInsightItem,
     ProposalReview,
+    RecheckStatus,
     Status,
 )
 from ai_peer_review.serializers import ProposalReviewSerializer
@@ -27,12 +28,15 @@ from user.tests.helpers import create_random_authenticated_user
 
 _CANNED_JSON = json.dumps(
     {
-        "tldr": "First. Second. Third.",
-        "strengths": [
+        "summary_first": "First.",
+        "summary_second": "Second.",
+        "facts": [{"label": "Runs", "value": "18 months"}],
+        "current": [],
+        "new_strengths": [
             {"label": "Strong A", "description": "Desc A."},
             {"label": "Strong B", "description": "Desc B."},
         ],
-        "weaknesses": [
+        "new_weaknesses": [
             {"label": "Weak X", "description": "Desc X."},
         ],
     }
@@ -149,7 +153,10 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         ki = ProposalKeyInsightsService().run(self.review.id, force=True)
         ki.refresh_from_db()
         self.assertEqual(ki.status, Status.COMPLETED)
-        self.assertIn("First.", ki.tldr)
+        self.assertEqual(ki.tldr, "First. Second.")
+        self.assertEqual(ki.summary_first, "First.")
+        self.assertEqual(ki.summary_second, "Second.")
+        self.assertEqual(ki.facts, [{"label": "Runs", "value": "18 months"}])
         self.assertEqual(ki.llm_model, "us.test.model")
         self.assertIsNotNone(ki.processing_time)
         st = list(
@@ -167,22 +174,95 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         self.assertEqual([x.label for x in wk], ["Weak X"])
         self.assertEqual([x.order for x in wk], [0])
 
-    def test_force_replaces_items_and_tldr(self, mock_bedrock, _mock_proposal_markdown):
+    def test_success_records_the_run_time_and_done(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
+        # Arrange
+        self._mock_llm(mock_bedrock, _CANNED_JSON)
+
+        # Act
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+
+        # Assert
+        ki.refresh_from_db()
+        self.assertIsNotNone(ki.last_run_at)
+        self.assertEqual(ki.rechecked_at, ki.last_run_at)
+        self.assertEqual(ki.recheck_status, RecheckStatus.DONE)
+
+    def test_failure_records_failed_and_keeps_the_last_run_time(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
+        # Arrange
         self._mock_llm(mock_bedrock, _CANNED_JSON)
         ProposalKeyInsightsService().run(self.review.id, force=True)
+        last_run_at = ProposalKeyInsight.objects.get(
+            proposal_review=self.review
+        ).last_run_at
+        self._mock_llm(mock_bedrock, "not valid json {")
+
+        # Act
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+
+        # Assert
+        ki.refresh_from_db()
+        self.assertEqual(ki.recheck_status, RecheckStatus.FAILED)
+        self.assertEqual(ki.last_run_at, last_run_at)
+        self.assertGreater(ki.rechecked_at, last_run_at)
+
+    def test_rerun_keeps_points_by_id_and_retires_instead_of_deleting(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
+        # Arrange
+        self._mock_llm(mock_bedrock, _CANNED_JSON)
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+        strong_a = ki.items.get(label="Strong A")
+        strong_b = ki.items.get(label="Strong B")
+        weak_x = ki.items.get(label="Weak X")
         v2 = json.dumps(
             {
-                "tldr": "Replaced one. Two. Three.",
-                "strengths": [{"label": "OnlyS", "description": "D"}],
-                "weaknesses": [],
+                "summary_first": "Replaced one.",
+                "summary_second": "Two.",
+                "current": [
+                    {"id": strong_a.id, "action": "keep"},
+                    {"id": strong_b.id, "action": "retire", "reason": "outdated"},
+                    {"id": weak_x.id, "action": "retire", "reason": "resolved"},
+                ],
+                "new_strengths": [],
+                "new_weaknesses": [{"label": "Weak Y", "description": "D"}],
             }
         )
         self._mock_llm(mock_bedrock, v2)
+
+        # Act
         ProposalKeyInsightsService().run(self.review.id, force=True)
-        ki = ProposalKeyInsight.objects.get(proposal_review=self.review)
-        self.assertIn("Replaced", ki.tldr)
-        self.assertEqual(ki.items.count(), 1)
-        self.assertEqual(ki.items.get().label, "OnlyS")
+
+        # Assert
+        ki.refresh_from_db()
+        self.assertEqual(ki.tldr, "Replaced one. Two.")
+        self.assertEqual(ki.items.count(), 4)
+        self.assertEqual(
+            [i.label for i in ki.items.all() if i.is_active], ["Strong A", "Weak Y"]
+        )
+        weak_x.refresh_from_db()
+        self.assertEqual(weak_x.inactive_reason, "resolved")
+
+    def test_prompt_lists_current_and_retired_points(
+        self, mock_bedrock, _mock_proposal_markdown
+    ):
+        # Arrange
+        self._mock_llm(mock_bedrock, _CANNED_JSON)
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+        weak_x = ki.items.get(label="Weak X")
+        ki.items.filter(label="Strong B").update(state="removed")
+        ki.items.filter(pk=weak_x.pk).update(state="needs_review")
+
+        # Act
+        ProposalKeyInsightsService().run(self.review.id, force=True)
+
+        # Assert
+        user_prompt = mock_bedrock.return_value.invoke.call_args.args[1]
+        self.assertIn(f"- id {weak_x.id}, weakness, locked: Weak X", user_prompt)
+        self.assertIn("RETIRED POINTS:\n- strength: Strong B", user_prompt)
 
     def test_invalid_json_marks_failed_and_does_not_clear_previous_items(
         self, mock_bedrock, _mock_proposal_markdown

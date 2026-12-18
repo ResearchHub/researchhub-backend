@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 
 from analytics.amplitude import track_event
 from purchase.services.payment_service import PaymentService
+from purchase.services.subscription_service import SubscriptionService
 
 logger = logging.getLogger(__name__)
 
@@ -24,12 +25,19 @@ class StripeWebhookView(APIView):
 
     permission_classes = [AllowAny]
 
-    def __init__(self, payment_service: PaymentService = None, *args, **kwargs):
+    def __init__(
+        self,
+        payment_service: PaymentService = None,
+        subscription_service: SubscriptionService = None,
+        *args,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         # Set attributes for Amplitude tracking
         self.basename = "stripe_webhook"
         self.action = "process"
         self.payment_service = payment_service or PaymentService()
+        self.subscription_service = subscription_service or SubscriptionService()
 
     @track_event
     def post(self, request, *args, **kwargs):
@@ -60,13 +68,23 @@ class StripeWebhookView(APIView):
             match event_type:
                 case "checkout.session.completed":
                     checkout_session = event["data"]["object"]
-                    self.payment_service.insert_payment_from_checkout_session(
-                        checkout_session
-                    )
+                    if checkout_session.get("mode") == "subscription":
+                        # Its payment is recorded on invoice.paid.
+                        self.subscription_service.sync(checkout_session["subscription"])
+                    else:
+                        self.payment_service.insert_payment_from_checkout_session(
+                            checkout_session
+                        )
                     logger.info(
                         "Completed checkout session ID=%s processed",
                         checkout_session["id"],
                     )
+                case "invoice.paid":
+                    self.subscription_service.record_paid_invoice(
+                        event["data"]["object"]["id"]
+                    )
+                case "customer.subscription.updated" | "customer.subscription.deleted":
+                    self.subscription_service.sync(event["data"]["object"]["id"])
                 case "payment_intent.succeeded":
                     payment_intent = event["data"]["object"]
                     logger.info("Payment intent ID=%s succeeded", payment_intent["id"])
@@ -78,13 +96,14 @@ class StripeWebhookView(APIView):
                         )
                     )
 
-                    logger.info(
-                        "Payment record created successfully: "
-                        "ID=%s, Amount=%s, User=%s",
-                        payment.id,
-                        payment.amount,
-                        payment.user_id,
-                    )
+                    if payment:
+                        logger.info(
+                            "Payment record created successfully: "
+                            "ID=%s, Amount=%s, User=%s",
+                            payment.id,
+                            payment.amount,
+                            payment.user_id,
+                        )
 
                     if fundraise_contribution:
                         logger.info(

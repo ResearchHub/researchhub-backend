@@ -17,7 +17,12 @@ from ai_peer_review.serializers import (
     RFPSummarySerializer,
     build_proposal_comparison_row,
 )
-from ai_peer_review.services.proposal_review_service import validate_grant_application
+from ai_peer_review.services.auto_run_guards import REVIEW, AutoRunGuardsService
+from ai_peer_review.services.editor_flow import editor_flow_enabled
+from ai_peer_review.services.proposal_review_service import (
+    reset_proposal_review_for_rerun,
+    validate_grant_application,
+)
 from ai_peer_review.services.rfp_summary_service import run_executive_comparison
 from ai_peer_review.tasks import process_proposal_review_task, process_rfp_summary_task
 from purchase.models import Grant, GrantApplication
@@ -31,6 +36,8 @@ from user.permissions import IsModerator, UserIsEditor
 logger = logging.getLogger(__name__)
 
 _EDITOR_PERMS = [IsAuthenticated, AIPeerReviewPermission, UserIsEditor | IsModerator]
+
+DAILY_LIMIT_MESSAGE = "Daily limit for AI reviews reached. Try again tomorrow."
 
 
 def _proposal_title(ud: ResearchhubUnifiedDocument) -> str:
@@ -95,11 +102,34 @@ class ProposalReviewCreateView(APIView):
         except IntegrityError:
             review = ProposalReview.objects.get(unified_document=ud, grant=grant)
             created = False
+        rerun = (
+            ser.validated_data.get("force")
+            and not created
+            and review.status == Status.COMPLETED
+            and editor_flow_enabled(review)
+        )
+        if rerun:
+            # The editor's "Re-run": the review runs again, and key insights
+            # follow it as after any completed run. Over the cap, the
+            # completed review stays as it is.
+            if not AutoRunGuardsService.take_daily_slot(REVIEW, ud.id):
+                return Response(
+                    {"detail": DAILY_LIMIT_MESSAGE},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+            reset_proposal_review_for_rerun(review)
+            process_proposal_review_task.delay(review.id)
+            return Response(
+                ProposalReviewSerializer(review, context={"request": request}).data,
+                status=status.HTTP_202_ACCEPTED,
+            )
         if not created:
             if review.status == Status.COMPLETED:
                 return Response(
                     {
-                        **ProposalReviewSerializer(review).data,
+                        **ProposalReviewSerializer(
+                            review, context={"request": request}
+                        ).data,
                         "already_exists": True,
                     },
                     status=status.HTTP_200_OK,
@@ -109,7 +139,7 @@ class ProposalReviewCreateView(APIView):
                 Status.PROCESSING,
             ):
                 return Response(
-                    ProposalReviewSerializer(review).data,
+                    ProposalReviewSerializer(review, context={"request": request}).data,
                     status=status.HTTP_202_ACCEPTED,
                 )
             if review.status == Status.FAILED:
@@ -130,9 +160,18 @@ class ProposalReviewCreateView(APIView):
                         "updated_date",
                     ]
                 )
+        if not AutoRunGuardsService.take_daily_slot(REVIEW, ud.id):
+            # Left failed so the editor can try again tomorrow.
+            review.status = Status.FAILED
+            review.error_message = DAILY_LIMIT_MESSAGE
+            review.save(update_fields=["status", "error_message", "updated_date"])
+            return Response(
+                {"detail": DAILY_LIMIT_MESSAGE},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         process_proposal_review_task.delay(review.id)
         return Response(
-            ProposalReviewSerializer(review).data,
+            ProposalReviewSerializer(review, context={"request": request}).data,
             status=status.HTTP_202_ACCEPTED,
         )
 
@@ -150,6 +189,7 @@ class ProposalReviewDetailView(APIView):
                 ProposalReview.objects.select_related("grant", "key_insight")
                 .prefetch_related(
                     "key_insight__items",
+                    "key_insight__items__checks__user__author_profile",
                     Prefetch(
                         "unified_document",
                         queryset=ResearchhubUnifiedDocument.objects.select_related(
@@ -162,7 +202,9 @@ class ProposalReviewDetailView(APIView):
         except ProposalReview.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         self.check_object_permissions(request, review)
-        return Response(ProposalReviewSerializer(review).data)
+        return Response(
+            ProposalReviewSerializer(review, context={"request": request}).data
+        )
 
 
 class ProposalReviewByGrantView(APIView):

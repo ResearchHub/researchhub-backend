@@ -18,7 +18,10 @@ from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from reputation.distributions import create_preregistration_update_reward_distribution
 from reputation.distributor import Distributor
 from reputation.related_models.distribution import Distribution as DistributionModel
-from researchhub_comment.constants.rh_comment_thread_types import AUTHOR_UPDATE
+from researchhub_comment.constants.rh_comment_thread_types import (
+    AUTHOR_UPDATE,
+    COMMUNITY_REVIEW,
+)
 from researchhub_comment.models import RhCommentModel
 from researchhub_comment.services.comment_html_service import render_comment_html
 from researchhub_document.related_models.constants.document_type import PREREGISTRATION
@@ -35,6 +38,8 @@ PREREGISTRATION_UPDATE_REWARD_AMOUNT_USD = 50
     post_save, sender=RhCommentModel, dispatch_uid="create_rh_comment_notifiation"
 )
 def create_thread_notification(sender, instance, created, **kwargs):
+    if created and _review_notice_waits_for_award(instance):
+        return
     if created:
         creator = instance.created_by
         if instance.parent:
@@ -52,6 +57,35 @@ def create_thread_notification(sender, instance, created, **kwargs):
                     item=instance,
                     unified_document=instance.unified_document,
                 )
+
+
+def _review_notice_waits_for_award(comment) -> bool:
+    """A proposal review's notice is sent when it is awarded (setting on)."""
+    if comment.comment_type != COMMUNITY_REVIEW or comment.parent_id is not None:
+        return False
+    from ai_peer_review.services.editor_flow import (
+        editor_flow_off,
+        review_notices_wait_for_award,
+    )
+
+    if editor_flow_off():
+        return False
+    unified_document = comment.unified_document
+    return review_notices_wait_for_award(getattr(unified_document, "id", None))
+
+
+def send_review_comment_notification(comment) -> None:
+    """The notice held back at post time, now that the review is awarded."""
+    notifications = NotificationService()
+    for recipient in comment.users_to_notify:
+        if recipient and recipient != comment.created_by:
+            notifications.send_once(
+                Notification.COMMENT,
+                recipient=recipient,
+                action_user=comment.created_by,
+                item=comment,
+                unified_document=comment.unified_document,
+            )
 
 
 @receiver(
@@ -121,9 +155,7 @@ def _create_author_update_notification(comment: RhCommentModel) -> None:
         )
 
     if recipient_emails:
-        subject = (
-            f"{author.full_name()} [Author] just shared an update on {document.title}"
-        )
+        subject = f"{author.public_full_name} just shared an update on {document.title}"
         message = render_to_string(
             "email_activity_card.html",
             {

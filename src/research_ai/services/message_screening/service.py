@@ -1,10 +1,11 @@
-"""Score chat messages for spam and off-purpose use, and record the verdict."""
+"""Score chat messages for spam and off-purpose use, and keep flagged ones out."""
 
 import logging
 
 from note.related_models.note_model import Note
 from research_ai.models import AgentConversationMessage, AgentMessageScreening
-from research_ai.services.message_screening.jev_client import DecisionError, JevClient
+from research_ai.services.agent.errors import AgentRunError
+from research_ai.services.jev_client import DecisionError, JevClient
 
 logger = logging.getLogger(__name__)
 
@@ -67,11 +68,46 @@ QUESTIONS = {
 }
 
 
-class MessageScreeningService:
-    """Records a Jev verdict per user message; the verdict changes nothing yet."""
+class MessageRejectedError(AgentRunError):
+    """The user's message was flagged, so the turn never reached the model."""
 
-    def __init__(self, client: JevClient | None = None):
+    stop_reason = "message_rejected"
+
+
+# The questions a verdict can store: each one's probability has its column.
+SCORE_FIELDS = ("promotional", "off_purpose")
+
+
+class MessageScreeningService:
+    """Records a Jev verdict per user message, and rejects flagged ones.
+
+    ``questions`` is the question set to ask, keyed by the column each score
+    is stored in (``SCORE_FIELDS``); the notebook and assistant chats' set by
+    default. A message is flagged when any score reaches ``FLAG_THRESHOLD``.
+    """
+
+    def __init__(
+        self,
+        client: JevClient | None = None,
+        *,
+        questions: dict[str, dict] = QUESTIONS,
+    ):
+        unknown = set(questions) - set(SCORE_FIELDS)
+        if not questions or unknown:
+            raise ValueError(f"screening questions must be keyed by {SCORE_FIELDS}")
         self.client = JevClient.from_settings() if client is None else client
+        self.questions = questions
+
+    def rejects(
+        self, message: AgentConversationMessage, *, note: Note | None = None
+    ) -> bool:
+        """Whether to keep the message from the model.
+
+        Only a flagged verdict rejects: a message Jev could not score goes
+        through, so a Jev outage never stops chat.
+        """
+        screening = self.screen(message, note=note)
+        return screening is not None and screening.flagged
 
     def screen(
         self, message: AgentConversationMessage, *, note: Note | None = None
@@ -84,21 +120,20 @@ class MessageScreeningService:
         if existing is not None:
             return existing
         try:
-            decision = self.client.decide(self._state(message, note), QUESTIONS)
+            decision = self.client.decide(self._state(message, note), self.questions)
         except DecisionError as exc:
             logger.warning("could not screen chat message %s: %s", message.id, exc)
             return AgentMessageScreening.objects.create(
                 message=message, model=self.client.model, error=str(exc)
             )
-        promotional = decision.answers["promotional"]
-        off_purpose = decision.answers["off_purpose"]
+        # A question left unasked keeps its column null.
+        scores = {key: decision.answers[key] for key in self.questions}
         return AgentMessageScreening.objects.create(
             message=message,
             model=decision.model,
-            promotional=promotional,
-            off_purpose=off_purpose,
-            flagged=max(promotional, off_purpose) >= FLAG_THRESHOLD,
+            flagged=max(scores.values()) >= FLAG_THRESHOLD,
             cost_microusd=decision.cost_microusd,
+            **scores,
         )
 
     def _state(self, message: AgentConversationMessage, note: Note | None) -> dict:

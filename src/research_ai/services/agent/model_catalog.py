@@ -3,7 +3,7 @@
 The notebook assistant and proposal drafting accept a curated allowlist of
 provider-prefixed model refs (the registry's ``[<provider>:]<model id>``
 grammar), so request input can never route to an arbitrary model id. The
-picker lists six current models; older supported models remain valid for
+picker lists seven current models; older supported models remain valid for
 existing conversations and explicit model refs without appearing in that list.
 
 Claude models are served through Claude Platform for its first-party features
@@ -65,6 +65,11 @@ _CATALOG: tuple[ModelOption, ...] = (
         description="OpenAI's model for complex analysis and agent workflows.",
     ),
     ModelOption(
+        ref=f"{OPENROUTER}:google/gemini-4-neon",
+        label="Gemini 4 Neon",
+        description="Google's fast, mid-priced model for agentic research work.",
+    ),
+    ModelOption(
         ref=f"{OPENROUTER}:x-ai/grok-4.7",
         label="Grok 4.7",
         description="xAI's flagship for agentic tasks and knowledge work.",
@@ -75,8 +80,8 @@ _CATALOG: tuple[ModelOption, ...] = (
         description="Meta's reasoning model for long multi-step work at low cost.",
     ),
     ModelOption(
-        ref=f"{OPENROUTER}:moonshotai/kimi-k3",
-        label="Kimi K3",
+        ref=f"{OPENROUTER}:moonshotai/kimi-k3.1-pro",
+        label="Kimi K3.1 Pro",
         description="Moonshot's frontier open-weight model.",
     ),
     ModelOption(
@@ -94,6 +99,10 @@ _HIDDEN_REFS = frozenset(
         f"{CLAUDE_PLATFORM}:claude-sonnet-5",
         "bedrock:us.anthropic.claude-opus-5",
         f"{OPENROUTER}:anthropic/claude-opus-5",
+        # The Bedrock and OpenRouter adapters' defaults; Opus 5.5 is offered
+        # through Claude Platform.
+        "bedrock:us.anthropic.claude-opus-5-5",
+        f"{OPENROUTER}:anthropic/claude-opus-5.5",
         f"{OPENROUTER}:openai/gpt-6-sol",
         f"{OPENROUTER}:openai/gpt-6-luna",
         f"{OPENROUTER}:openai/gpt-5.6-sol",
@@ -101,6 +110,7 @@ _HIDDEN_REFS = frozenset(
         f"{OPENROUTER}:openai/gpt-5.6-luna",
         f"{OPENROUTER}:google/gemini-3.8-flash",
         f"{OPENROUTER}:x-ai/grok-4.6",
+        f"{OPENROUTER}:moonshotai/kimi-k3",
         f"{OPENROUTER}:z-ai/glm-5.3-flash",
         f"{OPENROUTER}:deepseek/deepseek-v4-flash-0731",
         f"{OPENROUTER}:deepseek/deepseek-v4-pro-0813",

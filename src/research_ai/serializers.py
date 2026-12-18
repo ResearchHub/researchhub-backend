@@ -13,6 +13,7 @@ from research_ai.constants import (
     Region,
 )
 from research_ai.models import (
+    CoverImageGeneration,
     EmailTemplate,
     Expert,
     ExpertSearch,
@@ -1152,3 +1153,74 @@ class ProposalDraftSerializer(serializers.ModelSerializer):
             "completed_at",
         ]
         read_only_fields = fields
+
+
+class TranscriptionCreateSerializer(serializers.Serializer):
+    """
+    A recording to transcribe; ``TranscriptionService`` checks what is in it.
+    """
+
+    audio = serializers.FileField(allow_empty_file=True)
+
+
+class CoverImageGenerationCreateSerializer(serializers.Serializer):
+    """
+    The text a proposal or RFP cover banner shows, taken from the publishing form.
+    """
+
+    document_type = serializers.ChoiceField(
+        choices=CoverImageGeneration.DocumentType.choices
+    )
+    title = serializers.CharField(max_length=500)
+    subtitle = serializers.CharField(
+        max_length=2000, required=False, allow_blank=True, default=""
+    )
+    organization = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default=""
+    )
+    funding_amount_usd = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=0,
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    note_id = serializers.IntegerField(
+        min_value=1, required=False, allow_null=True, default=None
+    )
+
+
+class RecruitingSubscriptionSerializer(serializers.Serializer):
+    """A live ``Subscription``, as the account's plan shows it."""
+
+    status = serializers.CharField(read_only=True)
+    cancel_at_period_end = serializers.BooleanField(read_only=True)
+    current_period_end = serializers.DateTimeField(read_only=True, allow_null=True)
+
+
+class RecruitingPlanSerializer(serializers.Serializer):
+    """``RecruitingAccessService.plan``: the extended flag, the pass on offer,
+    and the free searches."""
+
+    extended = serializers.BooleanField(read_only=True)
+    pass_expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    pass_price_usd = serializers.IntegerField(read_only=True)
+    pass_interval = serializers.CharField(read_only=True)
+    subscription = RecruitingSubscriptionSerializer(read_only=True, allow_null=True)
+    free_searches = serializers.IntegerField(read_only=True)
+    free_searches_left = serializers.IntegerField(read_only=True, allow_null=True)
+    can_start_search = serializers.BooleanField(read_only=True)
+    free_visible_people = serializers.IntegerField(read_only=True)
+    free_followups = serializers.IntegerField(read_only=True)
+
+
+class RecruitingAccessSerializer(serializers.Serializer):
+    """A ``RecruitingAccess``: ``status`` and ``plan``.
+
+    Serializes ``{"status", "plan"}``; ``plan`` is left out when the instance
+    has none.
+    """
+
+    status = serializers.CharField(read_only=True)
+    plan = RecruitingPlanSerializer(read_only=True, required=False)

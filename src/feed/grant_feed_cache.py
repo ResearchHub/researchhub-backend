@@ -15,17 +15,8 @@ from feed.cache_segment import (
     is_cacheable_page,
 )
 
-GRANT_FEED_WARM_ORDERINGS = ("most_applicants", "newest", "amount_raised")
+GRANT_FEED_WARM_ORDERINGS = ("most_applicants", "newest", "amount_raised", "featured")
 GRANT_FEED_WARM_SEGMENTS = (FEED_CACHE_SEGMENT_PUBLIC, FEED_CACHE_SEGMENT_ADMIN)
-
-GRANT_FEED_INVALIDATION_ORDERINGS = [
-    "latest",
-    "newest",
-    "upvotes",
-    "most_applicants",
-    "amount_raised",
-]
-GRANT_FEED_INVALIDATION_STATUSES = ["", "OPEN", "CLOSED", "COMPLETED"]
 
 
 def should_cache_grant_feed(request: Request) -> bool:

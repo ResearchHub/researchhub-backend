@@ -1,6 +1,7 @@
 import math
 import re
 from dataclasses import dataclass, field
+from itertools import islice
 from unicodedata import normalize
 
 from dateutil import parser
@@ -23,6 +24,9 @@ SOURCE_TO_OPENALEX_ID = {
     "AUTHOREA": "s4306402105",
     "SSRN": "s4210172589",
 }
+
+# OpenAlex caps a ``search.semantic`` query at 2,000 characters.
+_SEMANTIC_QUERY_CHARS = 2000
 
 
 def normalize_openalex_id(value: str | None) -> str:
@@ -66,6 +70,37 @@ def author_institution_names(entity: dict) -> list[str]:
         if inst.get("display_name"):
             names.append(inst["display_name"])
     return names
+
+
+def _institution_names(record: dict) -> list[str]:
+    """Distinct institution display names for an author, most recent first."""
+    names: list[str] = []
+    for institution in author_institution_names(record):
+        name = institution.strip()
+        if name and name not in names:
+            names.append(name)
+        if len(names) >= 5:
+            break
+    return names
+
+
+def author_view(record: dict) -> dict:
+    """Compact projection of an OpenAlex author entity."""
+    topics = [
+        (topic.get("display_name") or "").strip()
+        for topic in (record.get("topics") or [])
+    ]
+    alternatives = record.get("display_name_alternatives") or []
+    return {
+        "openalex_author_id": record.get("id"),
+        "display_name": record.get("display_name"),
+        "display_name_alternatives": list(islice(alternatives, 5)),
+        "orcid": record.get("orcid"),
+        "institutions": _institution_names(record),
+        "top_topics": [t for t in topics if t][:8],
+        "works_count": record.get("works_count"),
+        "cited_by_count": record.get("cited_by_count"),
+    }
 
 
 def work_author_names(entity: dict) -> list[str]:
@@ -209,12 +244,15 @@ class Work:
 
     @staticmethod
     def _author_position(entity: dict, author_id: str | None) -> str | None:
-        target = normalize_openalex_id(author_id).lower()
-        if not target:
+        # ``author_id`` may be an OpenAlex OR filter value: ``A1|A2``.
+        targets = {
+            normalize_openalex_id(part).lower() for part in (author_id or "").split("|")
+        } - {""}
+        if not targets:
             return None
         for authorship in entity.get("authorships") or []:
             author = (authorship or {}).get("author") or {}
-            if normalize_openalex_id(author.get("id")).lower() == target:
+            if normalize_openalex_id(author.get("id")).lower() in targets:
                 return authorship.get("author_position") or None
         return None
 
@@ -610,23 +648,34 @@ class OpenAlex:
         results = response.get("results", [])
         return results[0] if results else None
 
-    def search_works(self, query, per_page=5):
-        """Relevance-ranked, DOI-bearing works matching a free-text query.
+    def search_works(self, query, per_page=5, *, semantic=False, filters=None):
+        """Relevance-ranked works matching a free-text query.
 
         For citation grounding: a caller that knows a paper's title but not its
-        DOI can retrieve the real record instead of guessing a DOI. Restricted
-        to works that carry a DOI (``has_doi:true``) so every result is citable.
-        Returns raw OpenAlex work entities (possibly empty).
+        DOI can retrieve the real record instead of guessing a DOI. Keyword
+        search is restricted to works that carry a DOI (``has_doi:true``) so
+        every result is citable.
+
+        ``semantic=True`` ranks by embedding similarity over title and abstract
+        instead. OpenAlex accepts only a few filters there (``publication_year``
+        and ``type`` among them) and rejects ``has_doi``, so semantic callers
+        drop DOI-less works themselves. ``filters`` maps extra OpenAlex filter
+        names to values. Returns raw OpenAlex work entities (possibly empty).
         """
         query = str(query or "").strip()
         if not query:
             return []
-        filters = {
-            "search": query,
-            "filter": "has_doi:true",
+        filter_values = {} if semantic else {"has_doi": "true"}
+        filter_values.update(filters or {})
+        params = {
+            "search.semantic" if semantic else "search": (
+                query[:_SEMANTIC_QUERY_CHARS] if semantic else query
+            ),
             "per-page": per_page,
         }
-        response = self._get("works", filters=filters)
+        if filter_values:
+            params["filter"] = ",".join(f"{k}:{v}" for k, v in filter_values.items())
+        response = self._get("works", filters=params)
         return response.get("results", []) or []
 
     @classmethod

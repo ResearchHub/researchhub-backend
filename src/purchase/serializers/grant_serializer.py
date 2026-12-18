@@ -4,9 +4,13 @@ from django.core.exceptions import ObjectDoesNotExist
 from rest_framework import serializers
 
 from ai_peer_review.serializers import ProposalKeyInsightSerializer
+from feed.services.proposal_ranking_service import ProposalRankingService
 from purchase.models import Grant
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
-from purchase.serializers.funding_pool_serializer import DynamicFundingPoolSerializer
+from purchase.serializers.funding_pool_serializer import (
+    FUNDING_POOL_AMOUNT_FIELDS,
+    DynamicFundingPoolSerializer,
+)
 from researchhub.serializers import DynamicModelFieldSerializer
 from user.serializers import DynamicAuthorSerializer, DynamicUserSerializer
 
@@ -19,6 +23,8 @@ class GrantSerializer(serializers.ModelSerializer):
             "created_date",
             "updated_date",
             "start_date",
+            "funding_mechanism",
+            "accepts_daf",
         ]
 
 
@@ -36,6 +42,7 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
     class Meta:
         model = Grant
         fields = "__all__"
+        read_only_fields = ("funding_mechanism", "accepts_daf")
 
     def get_created_by(self, grant):
         context = self.context
@@ -63,15 +70,7 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
         context = self.context
         _context_fields = context.get(
             "pch_dgs_get_funding_pool",
-            {
-                "_include_fields": (
-                    "id",
-                    "amount_holding",
-                    "amount_distributed",
-                    "amount_raised",
-                    "status",
-                )
-            },
+            {"_include_fields": FUNDING_POOL_AMOUNT_FIELDS},
         )
         serializer = DynamicFundingPoolSerializer(
             pool, context=context, **_context_fields
@@ -93,12 +92,16 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
         """
         usd_amount = float(grant.amount)
 
-        # Handle case where no exchange rate exists (e.g., in tests)
-        try:
-            rsc_amount = RscExchangeRate.usd_to_rsc(usd_amount)
-        except AttributeError:
-            # Fallback to None if no exchange rate is available
-            rsc_amount = None
+        if usd_amount == 0:
+            # Zero needs no exchange rate, including when none is available.
+            rsc_amount = 0
+        else:
+            # Handle case where no exchange rate exists (e.g., in tests)
+            try:
+                rsc_amount = RscExchangeRate.usd_to_rsc(usd_amount)
+            except AttributeError:
+                # Fallback to None if no exchange rate is available
+                rsc_amount = None
 
         return {
             "usd": usd_amount,
@@ -146,8 +149,11 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
         )
 
         review_by_ud = {r.unified_document_id: r for r in grant.proposal_reviews.all()}
+        applications = ProposalRankingService().sort_grant_applications(
+            grant.applications.all()
+        )
         application_data = []
-        for application in grant.applications.all():
+        for application in applications:
             author_profile = getattr(application.applicant, "author_profile", None)
             if not author_profile:
                 continue
@@ -172,7 +178,19 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
                         if application.preregistration_post
                         else None
                     ),
-                    "fundraise": self._serialize_application_fundraise(application),
+                    "preregistration_post_slug": (
+                        application.preregistration_post.slug
+                        if application.preregistration_post
+                        else None
+                    ),
+                    "preregistration_post_image_url": (
+                        application.preregistration_post.get_image_url()
+                        if application.preregistration_post
+                        else None
+                    ),
+                    "fundraise": self._serialize_application_fundraise(
+                        application, grant
+                    ),
                     "key_insight": self._serialize_application_key_insight(
                         application, review_by_ud
                     ),
@@ -197,7 +215,7 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
         return ProposalKeyInsightSerializer(ki).data
 
     @classmethod
-    def _serialize_application_fundraise(cls, application):
+    def _serialize_application_fundraise(cls, application, grant):
         post = application.preregistration_post
         if (
             not post
@@ -214,33 +232,9 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
         if not fundraises:
             return None
         fundraise = fundraises[0]
-
-        usd_goal = float(fundraise.goal_amount)
-        try:
-            rsc_goal = RscExchangeRate.usd_to_rsc(usd_goal)
-        except AttributeError:
-            rsc_goal = None
-
+        goal_amount = cls._application_goal_amount(fundraise, grant)
         aggregated = fundraise.get_contributors_summary()
-
-        rsc_raised = sum(c.total_rsc for c in aggregated.top)
-        usd_raised = sum(c.total_usd for c in aggregated.top)
-        if fundraise.escrow:
-            escrow_rsc = float(
-                fundraise.escrow.amount_holding + fundraise.escrow.amount_paid
-            )
-            rsc_raised += escrow_rsc
-
-        try:
-            total_usd = usd_raised + (
-                RscExchangeRate.rsc_to_usd(rsc_raised) if rsc_raised > 0 else 0
-            )
-            total_rsc = rsc_raised + (
-                RscExchangeRate.usd_to_rsc(usd_raised) if usd_raised > 0 else 0
-            )
-        except AttributeError:
-            total_usd = usd_raised
-            total_rsc = rsc_raised
+        amount_raised = fundraise.get_raised_totals()
 
         contributors = []
         for entry in aggregated.top:
@@ -255,8 +249,8 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             contributors.append(
                 {
                     "id": entry.user.id,
-                    "first_name": entry.user.first_name,
-                    "last_name": entry.user.last_name,
+                    "first_name": entry.user.public_first_name,
+                    "last_name": entry.user.public_last_name,
                     "profile_image": profile_image,
                     "total_contribution": {
                         "rsc": entry.total_rsc,
@@ -287,23 +281,23 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             for r in ud.reviews.all()
         ]
 
-        assessed_scores = [r["score"] for r in reviews if r["is_assessed"]]
+        # Like get_review_details: every assessed review counts, and the average
+        # skips reviews without a score (those answering a bounty's points).
+        assessed = [r for r in reviews if r["is_assessed"]]
+        assessed_scores = [r["score"] for r in assessed if r["score"] is not None]
         review_metrics = {
             "avg": (
                 sum(assessed_scores) / len(assessed_scores) if assessed_scores else 0
             ),
-            "count": len(assessed_scores),
+            "count": len(assessed),
         }
 
         return {
             "id": fundraise.id,
             "title": post.title,
             "status": fundraise.status,
-            "goal_amount": {"usd": usd_goal, "rsc": rsc_goal},
-            "amount_raised": {
-                "usd": total_usd,
-                "rsc": total_rsc,
-            },
+            **({} if goal_amount is None else {"goal_amount": goal_amount}),
+            "amount_raised": amount_raised,
             "contributors": {
                 "total": aggregated.total,
                 "top": contributors,
@@ -312,6 +306,18 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             "review_metrics": review_metrics,
             "reviews": reviews,
         }
+
+    @staticmethod
+    def _application_goal_amount(fundraise, grant):
+        """Return the proposal goal, omitted for an award."""
+        if grant.funding_mechanism == Grant.AWARD:
+            return None
+        usd_goal = float(fundraise.goal_amount)
+        try:
+            rsc_goal = RscExchangeRate.usd_to_rsc(usd_goal)
+        except AttributeError:
+            rsc_goal = None
+        return {"usd": usd_goal, "rsc": rsc_goal}
 
     @staticmethod
     def _serialize_review_author(review):
@@ -331,3 +337,21 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             "last_name": author.last_name,
             "profile_image": profile_image,
         }
+
+
+class DynamicGrantDetailSerializer(DynamicGrantSerializer):
+    """A single grant with the title and full text of its RFP.
+
+    Feeds serialize many grants with ``DynamicGrantSerializer``, and reading
+    each body is a storage read, so only the detail view adds it.
+    """
+
+    title = serializers.SerializerMethodField()
+    body = serializers.SerializerMethodField()
+
+    def get_title(self, grant):
+        posts = grant.unified_document.posts.all()
+        return posts[0].title if posts else None
+
+    def get_body(self, grant):
+        return grant.get_body()

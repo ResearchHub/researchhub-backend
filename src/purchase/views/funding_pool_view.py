@@ -6,10 +6,12 @@ from rest_framework.response import Response
 
 from analytics.amplitude import track_event
 from purchase.models import FundingPool
+from purchase.related_models.constants.currency import USD
 from purchase.serializers.funding_pool_serializer import (
     FUNDING_POOL_DETAIL_FIELDS,
     DynamicFundingPoolSerializer,
     FundingPoolContributionSerializer,
+    FundingPoolDistributeDafSerializer,
     FundingPoolDistributeSerializer,
 )
 from purchase.services.funding_pool_service import FundingPoolService
@@ -38,6 +40,7 @@ class FundingPoolViewSet(viewsets.ReadOnlyModelViewSet):
             .get_queryset()
             .filter(grant__unified_document_id__in=visible_doc_ids)
             .select_related("grant")
+            .with_daf_totals()
         )
 
     def get_serializer(self, *args, **kwargs):
@@ -72,6 +75,11 @@ class FundingPoolViewSet(viewsets.ReadOnlyModelViewSet):
         }
         return context
 
+    @staticmethod
+    def _can_distribute(user, pool) -> bool:
+        """Only the RFP creator or a moderator moves pool money to proposals."""
+        return user == pool.grant.created_by or bool(user.moderator)
+
     def _get_pool_or_error(self, pk):
         try:
             return self.get_queryset().get(id=pk), None
@@ -95,13 +103,15 @@ class FundingPoolViewSet(viewsets.ReadOnlyModelViewSet):
         if error_response:
             return error_response
 
+        currency = validated["amount_currency"]
         try:
-            self.funding_pool_service.create_contribution(
+            contribution = self.funding_pool_service.create_contribution(
                 user=request.user,
                 pool=pool,
                 amount=validated["amount"],
-                currency=validated["amount_currency"],
+                currency=currency,
                 use_credits=validated["use_credits"],
+                origin_fund_id=validated.get("origin_fund_id") or None,
             )
         except ValueError as error:
             return Response({"message": str(error)}, status=400)
@@ -119,7 +129,18 @@ class FundingPoolViewSet(viewsets.ReadOnlyModelViewSet):
         pool.refresh_from_db()
         context = self.get_serializer_context()
         serializer = self.get_serializer(pool, context=context)
-        return Response(serializer.data)
+        response = Response(serializer.data)
+        if currency == USD:
+            response.amplitude_data = {
+                "usd_contribution_id": contribution.id,
+                "amount_currency": currency,
+            }
+        else:
+            response.amplitude_data = {
+                "purchase_id": contribution.id,
+                "amount_currency": currency,
+            }
+        return response
 
     @track_event
     @action(
@@ -136,8 +157,7 @@ class FundingPoolViewSet(viewsets.ReadOnlyModelViewSet):
         if error_response:
             return error_response
 
-        grant = pool.grant
-        if request.user != grant.created_by and not request.user.moderator:
+        if not self._can_distribute(request.user, pool):
             return Response({"message": "Permission denied"}, status=403)
 
         try:
@@ -145,6 +165,39 @@ class FundingPoolViewSet(viewsets.ReadOnlyModelViewSet):
                 pool=pool,
                 distributed_by=request.user,
                 amount=validated["amount"],
+                application_id=validated["application_id"],
+            )
+        except ValueError as error:
+            return Response({"message": str(error)}, status=400)
+
+        pool.refresh_from_db()
+        context = self.get_serializer_context()
+        serializer = self.get_serializer(pool, context=context)
+        return Response(serializer.data)
+
+    @track_event
+    @action(
+        methods=["POST"],
+        detail=True,
+        permission_classes=[IsAuthenticated],
+    )
+    def distribute_daf(self, request, *args, **kwargs):
+        input_serializer = FundingPoolDistributeDafSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        validated = input_serializer.validated_data
+
+        pool, error_response = self._get_pool_or_error(kwargs.get("pk"))
+        if error_response:
+            return error_response
+
+        if not self._can_distribute(request.user, pool):
+            return Response({"message": "Permission denied"}, status=403)
+
+        try:
+            self.funding_pool_service.distribute_daf(
+                pool=pool,
+                distributed_by=request.user,
+                amount_cents=validated["amount_cents"],
                 application_id=validated["application_id"],
             )
         except ValueError as error:

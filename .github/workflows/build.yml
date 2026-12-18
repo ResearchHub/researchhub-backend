@@ -23,8 +23,30 @@ env:
   CONTAINER_REPOSITORY: ${{ vars.CONTAINER_REPOSITORY }}
 
 jobs:
+  resolve:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      git_sha: ${{ steps.git_sha.outputs.long }}
+
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.git_ref }}
+
+      - name: Resolve Git SHA
+        id: git_sha
+        run: echo "long=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: resolve
     runs-on: ubuntu-26.04-arm
+    concurrency:
+      group: build-${{ needs.resolve.outputs.git_sha }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       id-token: write # required for requesting JWT token from AWS
@@ -35,7 +57,7 @@ jobs:
       - name: Check out sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.git_ref }}
+          ref: ${{ needs.resolve.outputs.git_sha }}
 
       - name: Get Git SHA
         id: git_sha
@@ -47,7 +69,7 @@ jobs:
           echo "long=$GIT_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE }}
           aws-region: ${{ env.AWS_REGION }}
@@ -77,7 +99,7 @@ jobs:
 
       - name: Log in to Amazon ECR
         if: steps.image.outputs.exists == 'false'
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
       - name: Build and push image
         if: steps.image.outputs.exists == 'false'

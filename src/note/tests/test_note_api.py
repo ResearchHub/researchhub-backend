@@ -1731,6 +1731,8 @@ class NoteTests(APITestCase):
         # Arrange
         first_grant = self._create_grant()
         second_grant = self._create_grant()
+        second_grant.funding_mechanism = Grant.AWARD
+        second_grant.save(update_fields=["funding_mechanism"])
         grant_post = first_grant.unified_document.posts.get()
         grant_post.title = "Kindness Research RFP"
         grant_post.image = "grant-cover.png"
@@ -1767,16 +1769,22 @@ class NoteTests(APITestCase):
         selected_grant_details = add_response.data["selected_grant_details"]
         self.assertEqual(selected_grant_details["short_title"], "Kindness RFP")
         self.assertEqual(selected_grant_details["title"], "Kindness Research RFP")
+        self.assertEqual(selected_grant_details["funding_mechanism"], Grant.FUNDING)
         self.assertIn(
             "grant-cover.png",
             selected_grant_details["image_url"],
         )
         self.assertEqual(replace_response.status_code, 200)
         self.assertEqual(replace_response.data["selected_grant"], second_grant.id)
+        self.assertEqual(
+            replace_response.data["selected_grant_details"]["funding_mechanism"],
+            Grant.AWARD,
+        )
         self.assertEqual(retain_response.status_code, 400)
         self.assertEqual(remove_response.status_code, 200)
         self.assertEqual(remove_response.data["document_type"], DISCUSSION)
         self.assertIsNone(remove_response.data["selected_grant"])
+        self.assertIsNone(remove_response.data["selected_grant_details"])
 
     def test_rejects_invalid_selected_grant_changes(self) -> None:
         """Selections reject invalid note, grant, and publication states."""
@@ -1953,6 +1961,26 @@ class NoteTests(APITestCase):
         self.assertEqual(cleared_settings["currency"], "USD")
         self.assertFalse(Grant.objects.filter(created_by=self.user).exists())
 
+    def test_saves_grant_settings_accepts_daf(self) -> None:
+        """The DAF toggle is saved on the draft and read back."""
+        # Arrange
+        note_id = self.client.post(
+            "/api/note/", {"document_type": GRANT, "title": "RFP draft"}
+        ).data["id"]
+
+        # Act
+        on_response = self.client.patch(
+            f"/api/note/{note_id}/",
+            {"grant_settings": {"accepts_daf": True}},
+            format="json",
+        )
+        read_response = self.client.get(f"/api/note/{note_id}/")
+
+        # Assert
+        self.assertEqual(on_response.status_code, 200)
+        self.assertTrue(on_response.data["grant_settings"]["accepts_daf"])
+        self.assertTrue(read_response.data["grant_settings"]["accepts_daf"])
+
     def test_saves_preregistration_settings_on_preregistration_note(self) -> None:
         """Fundraise and visibility values round-trip without a live fundraise."""
         # Arrange
@@ -2029,6 +2057,59 @@ class NoteTests(APITestCase):
         self.assertEqual(
             restored_response.data["grant_settings"]["organization"],
             "Kind Foundation",
+        )
+
+    def _create_workspace_note_with_viewer(self):
+        note = self.client.post(
+            "/api/note/",
+            {
+                "grouping": "WORKSPACE",
+                "organization_slug": self.org["slug"],
+                "title": "TEST",
+            },
+        ).data
+        viewer_user = get_user_model().objects.create_user(
+            username="note_viewer@researchhub_test.com",
+            password=uuid.uuid4().hex,
+            email="note_viewer@researchhub_test.com",
+        )
+        Permission.objects.create(
+            access_type="VIEWER",
+            content_type=self.unified_doc_ct,
+            object_id=note["unified_document"]["id"],
+            user=viewer_user,
+        )
+        return Note.objects.get(id=note["id"]), viewer_user
+
+    def test_note_viewer_cannot_delete_note(self):
+        # Arrange
+        note, viewer_user = self._create_workspace_note_with_viewer()
+        self.client.force_authenticate(viewer_user)
+
+        # Act
+        response = self.client.post(f"/api/note/{note.id}/delete/")
+
+        # Assert
+        self.assertEqual(response.status_code, 403)
+        note.unified_document.refresh_from_db()
+        self.assertFalse(note.unified_document.is_removed)
+
+    def test_note_viewer_cannot_make_note_private(self):
+        # Arrange
+        note, viewer_user = self._create_workspace_note_with_viewer()
+        permissions_before = set(
+            note.permissions.values_list("id", "access_type", "user_id")
+        )
+        self.client.force_authenticate(viewer_user)
+
+        # Act
+        response = self.client.post(f"/api/note/{note.id}/make_private/")
+
+        # Assert
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            set(note.permissions.values_list("id", "access_type", "user_id")),
+            permissions_before,
         )
 
 

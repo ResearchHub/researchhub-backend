@@ -252,3 +252,52 @@ class HiddenFeedEntry(DefaultModel):
 
     def __str__(self):
         return f"HiddenFeedEntry feed_entry={self.feed_entry_id}"
+
+
+class FeaturedItem(DefaultModel):
+    """An RFP or proposal a moderator placed in the homepage Featured order."""
+
+    RFP = "RFP"
+    PROPOSAL = "PROPOSAL"
+    ITEM_TYPES = [
+        (RFP, "RFP"),
+        (PROPOSAL, "Proposal"),
+    ]
+
+    item_type = models.CharField(max_length=16, choices=ITEM_TYPES)
+    unified_document = models.ForeignKey(
+        ResearchhubUnifiedDocument,
+        on_delete=models.CASCADE,
+        related_name="featured_items",
+    )
+    position = models.PositiveIntegerField(
+        help_text="Order within the item type, lowest first. Gaps are allowed.",
+    )
+    added_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+
+    class Meta:
+        ordering = ["item_type", "position"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["item_type", "unified_document"],
+                name="unique_featured_item_per_type",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["item_type", "position"],
+                name="feed_featured_type_pos_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"FeaturedItem {self.item_type} "
+            f"unified_document={self.unified_document_id} position={self.position}"
+        )
