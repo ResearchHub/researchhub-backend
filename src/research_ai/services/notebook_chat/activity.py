@@ -61,6 +61,7 @@ from research_ai.services.notebook_chat.grant_tools import (
 from research_ai.services.notebook_chat.people_search_tools import FIND_PEOPLE
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     GET_RESEARCHER_PROFILE,
+    PROPOSE_OPENALEX_REMOVAL,
     SUGGEST_OPENALEX_RECORDS,
 )
 from research_ai.services.notebook_chat.rfp_details_tools import (
@@ -118,6 +119,7 @@ _LABELS = {
     SEARCH_WORK_FULLTEXT: "Searched a paper",
     GET_RESEARCHER_PROFILE: "Read your researcher profile",
     SUGGEST_OPENALEX_RECORDS: "Suggested OpenAlex records",
+    PROPOSE_OPENALEX_REMOVAL: "Proposed removing OpenAlex records",
     GET_USER_PROFILE: "Read your profile",
     GET_ORCID_RECORD: "Read your ORCID record",
     GET_GOOGLE_SCHOLAR_PROFILE: "Read your Google Scholar profile",
@@ -158,6 +160,7 @@ _ACTIVE_LABELS = {
     SEARCH_WORK_FULLTEXT: "Searching a paper",
     GET_RESEARCHER_PROFILE: "Reading your researcher profile",
     SUGGEST_OPENALEX_RECORDS: "Looking up OpenAlex records",
+    PROPOSE_OPENALEX_REMOVAL: "Checking your OpenAlex records",
     GET_USER_PROFILE: "Reading your profile",
     GET_ORCID_RECORD: "Reading your ORCID record",
     GET_GOOGLE_SCHOLAR_PROFILE: "Reading your Google Scholar profile",
@@ -351,6 +354,11 @@ def _public_tool_call(event: ToolCallEvent, execution_active: bool) -> dict:
         records = (event.result or {}).get("records")
         if isinstance(records, list) and records:
             public["openalex_records"] = records
+    if succeeded and event.tool == PROPOSE_OPENALEX_REMOVAL:
+        # Shown with a remove button; only that click removes them.
+        records = (event.result or {}).get("records")
+        if isinstance(records, list) and records:
+            public["openalex_removals"] = records
     if succeeded and event.tool in (SET_LIST, SET_FILTERS):
         # Tells a client its copy of the recruiting list is stale.
         version = (event.result or {}).get("version")

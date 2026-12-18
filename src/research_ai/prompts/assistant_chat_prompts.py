@@ -35,7 +35,9 @@ def build_profile_notice(author_ids: list[str] | None) -> str:
             "earlier identities in chat. Use get_researcher_profile and these IDs "
             "for their works. This selection does not verify authorship. If you "
             "find another record that lists their papers, offer it with "
-            "suggest_openalex_records."
+            "suggest_openalex_records. If they say a selected record is not "
+            "theirs, offer its removal with propose_openalex_removal; only "
+            "their click changes the records."
         )
     return (
         "\n\nNo OpenAlex author is selected. Ignore prior profile selections in "

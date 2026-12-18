@@ -3,7 +3,7 @@
 Prefers the user's selected OpenAlex author over inferred expert matches. Scoped
 to the conversation's user, mirroring ``UserProfileToolset``'s identity
 boundary. Nothing here writes the account's selection: the model can only
-suggest records, and the user saves them by confirming in the app.
+suggest records to link or remove, and the user applies them in the app.
 """
 
 import logging
@@ -25,6 +25,37 @@ logger = logging.getLogger(__name__)
 
 GET_RESEARCHER_PROFILE = "get_researcher_profile"
 SUGGEST_OPENALEX_RECORDS = "suggest_openalex_records"
+PROPOSE_OPENALEX_REMOVAL = "propose_openalex_removal"
+
+_AUTHOR_IDS_INPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "openalex_author_ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": MAX_SELECTED_AUTHORS,
+            "description": "OpenAlex author IDs, such as A5023888391.",
+        }
+    },
+    "required": ["openalex_author_ids"],
+}
+
+
+def _author_ids(args: dict) -> list[str] | dict:
+    """The requested IDs, normalized and each once, or a model-readable error."""
+    requested = args.get("openalex_author_ids")
+    if not isinstance(requested, list) or not requested:
+        return {"error": "openalex_author_ids must list at least one ID"}
+    identifiers = []
+    for value in requested[:MAX_SELECTED_AUTHORS]:
+        identifier = normalize_openalex_id(str(value)).upper()
+        if not AUTHOR_ID.fullmatch(identifier):
+            return {"error": f"{value!r} is not an OpenAlex author ID"}
+        if identifier not in identifiers:
+            identifiers.append(identifier)
+    return identifiers
+
 
 _EMPTY_INPUT_SCHEMA = {"type": "object", "properties": {}}
 _PROFILE_KEYS = ("schema_version", "built_at", "resolution", "works", "capabilities")
@@ -75,20 +106,22 @@ class ResearcherProfileToolset:
                     "and never say records are linked until "
                     "get_researcher_profile shows them."
                 ),
-                input_schema={
-                    "type": "object",
-                    "properties": {
-                        "openalex_author_ids": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "minItems": 1,
-                            "maxItems": MAX_SELECTED_AUTHORS,
-                            "description": "OpenAlex author IDs, such as A5023888391.",
-                        }
-                    },
-                    "required": ["openalex_author_ids"],
-                },
+                input_schema=_AUTHOR_IDS_INPUT_SCHEMA,
                 handler=self._suggest_openalex_records,
+            ),
+            Tool(
+                name=PROPOSE_OPENALEX_REMOVAL,
+                description=(
+                    "Propose removing OpenAlex author records from the current "
+                    "user's ResearchHub account, for example records they say "
+                    "are not theirs. This removes nothing: the app shows the "
+                    "records under your message with a button, and only the "
+                    "user's click removes them. Only records linked to the "
+                    "account can be proposed; never say a record is removed "
+                    "until get_researcher_profile no longer shows it."
+                ),
+                input_schema=_AUTHOR_IDS_INPUT_SCHEMA,
+                handler=self._propose_openalex_removal,
             ),
         ]
 
@@ -148,16 +181,9 @@ class ResearcherProfileToolset:
         }
 
     def _suggest_openalex_records(self, args: dict) -> dict:
-        requested = args.get("openalex_author_ids")
-        if not isinstance(requested, list) or not requested:
-            return {"error": "openalex_author_ids must list at least one ID"}
-        identifiers = []
-        for value in requested[:MAX_SELECTED_AUTHORS]:
-            identifier = normalize_openalex_id(str(value)).upper()
-            if not AUTHOR_ID.fullmatch(identifier):
-                return {"error": f"{value!r} is not an OpenAlex author ID"}
-            if identifier not in identifiers:
-                identifiers.append(identifier)
+        identifiers = _author_ids(args)
+        if isinstance(identifiers, dict):
+            return identifiers
         try:
             records = self._profiles.fetch_authors(identifiers)
         except AuthorNotFoundError:
@@ -179,5 +205,32 @@ class ResearcherProfileToolset:
                 "Nothing is saved. The user sees these records under your "
                 "message with a button to link them; tell them to check and "
                 "confirm there, not to reply yes."
+            ),
+        }
+
+    def _propose_openalex_removal(self, args: dict) -> dict:
+        identifiers = _author_ids(args)
+        if isinstance(identifiers, dict):
+            return identifiers
+        linked = (
+            ResearcherProfile.objects.filter(user=self._user)
+            .values_list("authors", flat=True)
+            .first()
+        ) or []
+        by_id = {author.get("openalex_author_id"): author for author in linked}
+        records = [by_id[i] for i in identifiers if i in by_id]
+        if not records:
+            return {
+                "status": "not_linked",
+                "guidance": "None of these records is linked to the account.",
+            }
+        return {
+            "status": "proposed",
+            "records": records,
+            "not_linked": [i for i in identifiers if i not in by_id],
+            "guidance": (
+                "Nothing is removed. The user sees these records under your "
+                "message with a button to remove them; tell them to confirm "
+                "there, not to reply yes."
             ),
         }

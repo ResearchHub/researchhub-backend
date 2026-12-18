@@ -39,6 +39,7 @@ PUBLIC_EVENT_KEYS = {
     "detail",
     "note_version_id",
     "openalex_records",
+    "openalex_removals",
     "sources",
 }
 

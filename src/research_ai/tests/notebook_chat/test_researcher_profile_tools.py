@@ -8,6 +8,7 @@ from django.test import TestCase
 from research_ai.models import Expert
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     GET_RESEARCHER_PROFILE,
+    PROPOSE_OPENALEX_REMOVAL,
     SUGGEST_OPENALEX_RECORDS,
     ResearcherProfileToolset,
 )
@@ -116,6 +117,27 @@ class SuggestOpenAlexRecordsToolTests(TestCase):
         # Assert
         self.assertIn("error", result)
         profiles.fetch_authors.assert_not_called()
+
+
+class ProposeOpenAlexRemovalToolTests(TestCase):
+    def test_proposes_only_linked_records_without_removing_them(self):
+        # Arrange
+        user = _make_user()
+        ResearcherProfile.objects.create(
+            user=user,
+            openalex_author_ids=["A1", "A2"],
+            authors=[_record("A1"), _record("A2")],
+        )
+        toolset = ResearcherProfileToolset(user=user, profiles=Mock())
+        # Act
+        result = _handler(toolset, PROPOSE_OPENALEX_REMOVAL)(
+            {"openalex_author_ids": ["A2", "A9"]}
+        )
+        # Assert
+        self.assertEqual(result["status"], "proposed")
+        self.assertEqual(result["records"], [_record("A2")])
+        self.assertEqual(result["not_linked"], ["A9"])
+        self.assertEqual(ResearcherProfile.selected_author_ids(user.id), ["A1", "A2"])
 
 
 class ComposeToolsetTests(TestCase):
