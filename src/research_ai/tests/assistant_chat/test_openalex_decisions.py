@@ -13,6 +13,7 @@ from research_ai.tests.agent.persistence_test_helpers import (
 )
 from research_ai.tests.assistant_chat.test_assistant_chat_service import MODEL_SETTINGS
 from user.models import ResearcherProfile
+from user.throttles import ResearcherProfileWriteThrottle
 from utils.openalex import OpenAlex
 
 
@@ -67,6 +68,49 @@ class OpenAlexDecisionTests(APITestCase):
             },
             format="json",
         )
+
+    def test_profile_and_chat_share_six_writes_per_user_per_minute(self):
+        # Arrange
+        pk = self.propose()
+        choices = {"A1": False, "A2": True}
+        other = get_user_model().objects.create_user(
+            username="other@example.org", email="other@example.org", password="password"
+        )
+        ResearcherProfile.objects.create(
+            user=other,
+            openalex_author_ids=self.ids,
+            authors=[record(i) for i in self.ids],
+        )
+
+        def save_profile():
+            return self.client.patch(
+                "/api/user/researcher-profile/",
+                {"openalex_author_ids": self.ids},
+                format="json",
+            )
+
+        # Act
+        with patch.object(
+            ResearcherProfileWriteThrottle, "timer", return_value=100
+        ) as timer:
+            first_six = [save_profile().status_code for _ in range(6)]
+            blocked = save_profile()
+            self.client.force_authenticate(other)
+            independent = save_profile()
+            self.client.force_authenticate(self.user)
+            timer.return_value = 159
+            still_blocked = self.decide(pk, choices)
+            timer.return_value = 160
+            retry = self.decide(pk, choices)
+
+        # Assert
+        self.assertEqual(first_six, [200] * 6)
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(blocked["Retry-After"], "60")
+        self.assertEqual(independent.status_code, 200)
+        self.assertEqual(still_blocked.status_code, 429)
+        self.assertEqual(still_blocked["Retry-After"], "1")
+        self.assertEqual(retry.status_code, 200)
 
     def test_partial_removal_survives_reload_and_settings_changes(self):
         # Arrange

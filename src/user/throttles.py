@@ -16,4 +16,4 @@ class ResearcherProfileWriteThrottle(UserRateThrottle):
     """A new selection queues a metered profile build."""
 
     scope = "researcher_profile_write"
-    rate = "6/hour"
+    rate = "6/minute"
