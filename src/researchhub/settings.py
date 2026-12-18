@@ -382,6 +382,9 @@ REST_AUTH = {
     "REGISTER_SERIALIZER": "user.serializers.RegisterSerializer",
     "PASSWORD_RESET_SERIALIZER": "user.custom_allauth.CustomPasswordResetSerializer",
     "MFA_TOTP_ISSUER": "ResearchHub",
+    "MFA_TOTP_ACTIVATE_CONFIRM_SERIALIZER": (
+        "user.totp_activate_serializer.TOTPActivateConfirmSerializer"
+    ),
 }
 
 

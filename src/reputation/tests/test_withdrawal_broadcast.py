@@ -352,8 +352,9 @@ class WithdrawalOnCommitTests(AWSMockTransactionTestCase):
     @mock.patch.object(
         WithdrawalViewSet, "_check_hotwallet_balance", return_value=(True, None)
     )
+    @mock.patch.object(WithdrawalViewSet, "_check_mfa", return_value=None)
     def test_broadcast_scheduled_after_commit(
-        self, mock_hotwallet, mock_delay, mock_email
+        self, mock_check_mfa, mock_hotwallet, mock_delay, mock_email
     ):
         from rest_framework.test import APIClient
 

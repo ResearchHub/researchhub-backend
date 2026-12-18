@@ -1,3 +1,5 @@
+from unittest import mock
+
 import pyotp
 from allauth.account.models import EmailAddress
 from django.contrib.auth import get_user_model
@@ -6,6 +8,8 @@ from rest_framework.test import APIClient, APITestCase
 from utils.test_helpers import generate_password
 
 User = get_user_model()
+
+EMAIL_CODE = "123456"
 
 
 class MFAFlowTests(APITestCase):
@@ -44,7 +48,11 @@ class MFAFlowTests(APITestCase):
         client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
         return client
 
-    def enable_mfa(self, email, password):
+    @mock.patch(
+        "user.services.mfa_email_code_service.get_random_string",
+        return_value=EMAIL_CODE,
+    )
+    def start_mfa_setup(self, email, password, _mock_get_random_string):
         login_response = self.login(email, password)
         self.assertEqual(login_response.status_code, 200)
         token = login_response.data["key"]
@@ -52,6 +60,10 @@ class MFAFlowTests(APITestCase):
         authed_client = self.authenticated_client(token)
         init_response = authed_client.get("/api/auth/mfa/totp/activate/", format="json")
         self.assertEqual(init_response.status_code, 200)
+        return authed_client, init_response
+
+    def enable_mfa(self, email, password):
+        authed_client, init_response = self.start_mfa_setup(email, password)
 
         secret = init_response.data["secret"]
         activation_token = init_response.data["activation_token"]
@@ -60,6 +72,7 @@ class MFAFlowTests(APITestCase):
             {
                 "activation_token": activation_token,
                 "code": pyotp.TOTP(secret).now(),
+                "email_code": EMAIL_CODE,
             },
             format="json",
         )
@@ -111,3 +124,28 @@ class MFAFlowTests(APITestCase):
         # Verify
         self.assertEqual(verify_response.status_code, 200)
         self.assertIn("key", verify_response.data)
+
+    def test_enabling_mfa_rejects_wrong_email_code(self):
+        """
+        MFA stays off when the submitted code is not the one emailed to the user.
+        """
+        # Arrange
+        email = "mfa-wrong-email-code@researchhub.com"
+        password = generate_password()
+        self.register_verified_user(email, password)
+        authed_client, init_response = self.start_mfa_setup(email, password)
+
+        # Act
+        response = authed_client.post(
+            "/api/auth/mfa/totp/activate/",
+            {
+                "activation_token": init_response.data["activation_token"],
+                "code": pyotp.TOTP(init_response.data["secret"]).now(),
+                "email_code": "654321",
+            },
+            format="json",
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("email_code", response.data)
