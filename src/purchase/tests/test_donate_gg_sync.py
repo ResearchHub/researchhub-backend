@@ -415,26 +415,50 @@ class DonateGgSyncTests(AWSMockTestCase):
             ],
         }
         received = signed_event("donation.received", gift)
+        settled = signed_event(
+            "donation.settled",
+            gift
+            | {
+                "coin": {"chainId": 101, "address": "CoinPump"},
+                "beneficiaries": [
+                    gift["beneficiaries"][0] | {"netUsdE6": "820000"},
+                    gift["beneficiaries"][1] | {"netUsdE6": "910000"},
+                ],
+            },
+        )
 
         # Act: the gift is received, delivered twice, then settled.
-        with patch.object(refresh_donate_gg_rfp_after_webhook, "apply_async") as task:
+        with (
+            self.assertLogs("purchase.services", "INFO") as logs,
+            patch.object(refresh_donate_gg_rfp_after_webhook, "apply_async") as task,
+        ):
             statuses = [
                 self.post_webhook(*received).status_code,
                 self.post_webhook(*received).status_code,
-                self.post_webhook(*signed_event("donation.settled", gift)).status_code,
+                self.post_webhook(*settled).status_code,
             ]
-        for call in task.call_args_list:
-            self.sync.sync_post(*call.args[0], after_webhook=True)
+            for call in task.call_args_list:
+                self.sync.sync_post(*call.args[0], after_webhook=True)
 
         # Assert: one refresh, seconds later, read the RFP and its coins
         # despite the recent read, and shows the new total less our fee.
         self.assertEqual(statuses, [204, 204, 204])
-        task.assert_called_once_with((self.post.pk,), countdown=10.0)
+        task.assert_called_once_with((self.post.pk,), countdown=20.0)
         self.assertEqual(
             [call.args[0].rsplit("/", 1)[1] for call in self.http.get.call_args_list],
             [str(self.post.pk), "coins"],
         )
         self.assertEqual(self.donate_gg()["usd"], 1.82)
+        # Each event and the read after them are logged, so a read that missed
+        # a settled gift can be told apart in the logs.
+        lines = [record.getMessage() for record in logs.records]
+        self.assertEqual(len(lines), 4)
+        self.assertIn("donation.settled", lines[2])
+        self.assertIn(
+            f"coin CoinPump, net settled RFP {self.post.pk} $0.820000", lines[2]
+        )
+        self.assertIn(f"RFP {self.post.pk} read after webhook", lines[3])
+        self.assertTrue(lines[3].endswith(", changed"))
 
     def test_retried_delivery_queues_the_refresh_a_failed_publish_missed(self):
         # Arrange: the broker is down for the first delivery only.
@@ -455,7 +479,7 @@ class DonateGgSyncTests(AWSMockTestCase):
         # Assert: the retry queued the refresh the first attempt could not.
         self.assertEqual(retried.status_code, 204)
         self.assertEqual(task.call_count, 2)
-        task.assert_called_with((self.post.pk,), countdown=10.0)
+        task.assert_called_with((self.post.pk,), countdown=20.0)
 
     def test_webhook_refresh_over_the_budget_retries(self):
         # Arrange: page opens spent this minute's reads.
