@@ -141,6 +141,9 @@ from research_ai.services.notebook_chat.grant_tools import (
 from research_ai.services.notebook_chat.people_search_tools import (
     PeopleSearchToolset,
 )
+from research_ai.services.notebook_chat.proposal_details_tools import (
+    ProposalDetailsToolset,
+)
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     ResearcherProfileToolset,
 )
@@ -1215,6 +1218,14 @@ class NotebookChatService:
             selected_rfp_toolset=(
                 SelectedRFPToolset(note=note, user=conversation.user)
                 if note is not None and note.document_type == PREREGISTRATION
+                else None
+            ),
+            # A note-less chat can create proposal notes, so it can read them too.
+            proposal_details_toolset=(
+                ProposalDetailsToolset(
+                    user=conversation.user, get_note=note_toolset.get_readable_note
+                )
+                if note is None or note.document_type == PREREGISTRATION
                 else None
             ),
             # A note-less chat can create RFP notes, so it always gets the form.
