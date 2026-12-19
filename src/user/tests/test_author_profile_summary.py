@@ -8,10 +8,8 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from feed.models import FeedEntry
-from hub.models import Hub
+from feed.models import FeedEntry, HiddenFeedEntry
 from hub.tests.helpers import create_hub
-from paper.related_models.authorship_model import Authorship
 from paper.tests.helpers import create_paper
 from purchase.models import (
     FundingDistribution,
@@ -21,15 +19,16 @@ from purchase.models import (
     GrantApplication,
     Purchase,
 )
-from purchase.related_models.constants.currency import USD
+from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.related_models.usd_fundraise_contribution_model import (
     UsdFundraiseContribution,
 )
 from reputation.models import Escrow
-from researchhub_access_group.constants import ADMIN
+from researchhub_access_group.constants import ADMIN, ASSOCIATE_EDITOR
 from researchhub_access_group.models import Permission
 from researchhub_comment.constants.rh_comment_thread_types import (
+    AUTHOR_UPDATE,
     COMMUNITY_REVIEW,
     GENERIC_COMMENT,
     PEER_REVIEW,
@@ -50,11 +49,16 @@ from researchhub_document.related_models.researchhub_unified_document_model impo
 from review.models import Review
 from user.models import Author
 from user.related_models.user_model import AI_EXPERT_EMAIL
-from user.services.author_profile_summary_service import AuthorProfileSummaryService
+from user.services.author_profile_summary_service import (
+    FUNDER_MIN_GIVEN_USD,
+    AuthorProfileSummaryService,
+)
 from user.tasks import invalidate_author_profile_caches
 from user.tests.helpers import create_random_authenticated_user, create_user
 
 AUTHOR_ACTIVITY_URL = reverse("activity_feed-author-activity")
+FUNDING_FEED_URL = "/api/funding_feed/"
+GRANT_FEED_URL = "/api/grant_feed/"
 
 # A column tested with IN after an OR, as in `a = 1 OR b IN (SELECT ...)`.
 # Postgres cannot turn an IN under an OR into a semi-join, so the whole table
@@ -79,19 +83,20 @@ class AuthorProfileSummaryTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         return response.data
 
-    def _work(self, author=None, hubs=()):
-        paper = create_paper()
-        Authorship.objects.create(author=author or self.author, paper=paper)
-        paper.unified_document.hubs.add(*hubs)
-        return paper
+    def _get_funding_given(self, author=None, **params):
+        author = author or self.author
+        response = self.client.get(
+            f"/api/author/{author.id}/funding_given/", params or None
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.data
 
-    def _proposal(self, created_by=None, credited=(), hubs=(), **document_fields):
+    def _proposal(self, created_by=None, credited=(), **document_fields):
         post = create_post(created_by=created_by, document_type=PREREGISTRATION)
         for position, author in enumerate(credited, start=1):
             ResearchhubPostAuthor.objects.create(
                 researchhub_post=post, author=author, position=position
             )
-        post.unified_document.hubs.add(*hubs)
         if document_fields:
             ResearchhubUnifiedDocument.all_objects.filter(
                 id=post.unified_document_id
@@ -143,17 +148,58 @@ class AuthorProfileSummaryTests(APITestCase):
             is_refunded=is_refunded,
         )
 
-    def _pool(self):
-        post = create_post(created_by=self.other_user, document_type=GRANT)
+    def _rfp(
+        self,
+        created_by=None,
+        amount=1000,
+        currency=USD,
+        status=Grant.OPEN,
+        **document_fields,
+    ):
+        created_by = created_by or self.other_user
+        post = create_post(created_by=created_by, document_type=GRANT)
         grant = Grant.objects.create(
-            created_by=self.other_user,
+            created_by=created_by,
             unified_document=post.unified_document,
-            amount=1000,
-            currency=USD,
+            amount=amount,
+            currency=currency,
             organization="Org",
             description="desc",
+            status=status,
         )
-        return FundingPool.objects.create(grant=grant, created_by=self.other_user)
+        if document_fields:
+            ResearchhubUnifiedDocument.all_objects.filter(
+                id=post.unified_document_id
+            ).update(**document_fields)
+        return grant
+
+    def _pool(self, created_by=None):
+        grant = self._rfp(created_by=created_by)
+        return FundingPool.objects.create(grant=grant, created_by=grant.created_by)
+
+    def _usd_pool_gift(self, user, pool, cents, is_refunded=False):
+        return UsdFundraiseContribution.objects.create(
+            user=user,
+            funding_pool=pool,
+            amount_cents=cents,
+            fee_cents=0,
+            origin_fund_id="test-fund",
+            destination_org_id="test-org",
+            is_refunded=is_refunded,
+        )
+
+    def _allocation(self, pool_gift, fundraise, cents):
+        """Part of a USD pool gift that an RFP creator allocated to a proposal."""
+        return UsdFundraiseContribution.objects.create(
+            user=pool_gift.user,
+            fundraise=fundraise,
+            source_contribution=pool_gift,
+            distributed_by=self.other_user,
+            amount_cents=cents,
+            fee_cents=0,
+            origin_fund_id="test-fund",
+            destination_org_id="test-org",
+        )
 
     def _pool_gift(self, user, pool, amount):
         return Purchase.objects.create(
@@ -214,6 +260,24 @@ class AuthorProfileSummaryTests(APITestCase):
         entry.authors.add(*authors)
         return entry
 
+    def _comment(self, document, created_by, comment_type=GENERIC_COMMENT, parent=None):
+        """A comment on ``document`` with the feed entry its publishing creates."""
+        comment = self._review(
+            document,
+            created_by,
+            comment_type=comment_type,
+            score=None,
+            thread=parent.thread if parent else None,
+            parent=parent,
+        )
+        self._feed_entry(
+            comment,
+            document.unified_document,
+            created_by,
+            [created_by.author_profile],
+        )
+        return comment
+
     def _author_activity_count(self, **params):
         response = self.client.get(
             AUTHOR_ACTIVITY_URL,
@@ -227,42 +291,13 @@ class AuthorProfileSummaryTests(APITestCase):
             AuthorProfileSummaryService().get_summary(self.author)
         return [query["sql"] for query in queries.captured_queries]
 
-    # Works
-
-    def test_works_count_matches_publications_including_merged_authors(self):
-        # Arrange
-        self._work()
-        self._work()
-        merged_author = Author.objects.create(
-            first_name="Merged", last_name="Author", merged_with_author=self.author
-        )
-        self._work(author=merged_author)
-        removed_merged_author = Author.objects.create(
-            first_name="Removed", last_name="Merged", merged_with_author=self.author
-        )
-        self._work(author=removed_merged_author)
-        Author.all_objects.filter(id=removed_merged_author.id).update(is_removed=True)
-        removed_paper = self._work()
-        ResearchhubUnifiedDocument.all_objects.filter(
-            id=removed_paper.unified_document_id
-        ).update(is_removed=True)
-        self._work(author=self.other_user.author_profile)
-
-        # Act
-        summary = self._get_summary()
-        publications = self.client.get(f"/api/author/{self.author.id}/publications/")
-
-        # Assert
-        self.assertEqual(summary["works_count"], 4)
-        self.assertEqual(publications.data["count"], 4)
-
     # Proposals
 
-    def test_proposals_count_includes_credited_and_uncredited_public_proposals(self):
+    def test_proposals_count_counts_public_proposals_the_user_published(self):
         # Arrange
-        self._proposal(created_by=self.other_user, credited=[self.author])
         self._proposal(created_by=self.user)
         self._proposal(created_by=self.user, credited=[self.other_user.author_profile])
+        self._proposal(created_by=self.other_user, credited=[self.author])
         self._proposal(created_by=self.user, is_public=False)
         self._proposal(created_by=self.user, status=ResearchhubUnifiedDocument.PENDING)
         self._proposal(created_by=self.user, is_removed=True)
@@ -274,34 +309,63 @@ class AuthorProfileSummaryTests(APITestCase):
         # Assert
         self.assertEqual(summary["proposals_count"], 2)
 
-    def test_proposals_count_matches_the_author_activity_proposals_list(self):
+    def test_proposals_count_matches_the_funding_feed_for_the_user(self):
         # Arrange
-        posts = [
-            self._proposal(created_by=self.other_user, credited=[self.author]),
-            self._proposal(created_by=self.user),
-            self._proposal(
-                created_by=self.user, credited=[self.other_user.author_profile]
-            ),
-            self._proposal(created_by=self.user, is_public=False),
-            self._proposal(
-                created_by=self.user, status=ResearchhubUnifiedDocument.PENDING
-            ),
-            self._proposal(created_by=self.user, is_removed=True),
-        ]
-        for post in posts:
-            self._feed_entry(
-                post, post.unified_document, post.created_by, post.authors.all()
-            )
+        self._proposal(created_by=self.user)
+        self._proposal(created_by=self.user, credited=[self.other_user.author_profile])
+        self._proposal(created_by=self.other_user, credited=[self.author])
+        self._proposal(created_by=self.user, is_public=False)
+        self._proposal(created_by=self.user, status=ResearchhubUnifiedDocument.PENDING)
+        self._proposal(created_by=self.user, is_removed=True)
 
         # Act
         summary = self._get_summary()
-        listed = self._author_activity_count(
-            content_type="researchhubpost", document_type=PREREGISTRATION
+        listed = self.client.get(
+            FUNDING_FEED_URL, {"created_by": self.user.id, "page_size": 100}
         )
 
         # Assert
-        self.assertEqual(summary["proposals_count"], 2)
-        self.assertEqual(listed, summary["proposals_count"])
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.data["results"]), summary["proposals_count"])
+
+    # RFPs
+
+    def test_rfps_count_and_budget_cover_the_rfps_the_user_posted(self):
+        # Arrange
+        self._rfp(created_by=self.user, amount=50000, status=Grant.OPEN)
+        self._rfp(created_by=self.user, amount=10000, status=Grant.CLOSED)
+        self._rfp(
+            created_by=self.user, amount=200, currency=RSC, status=Grant.COMPLETED
+        )
+        self._rfp(created_by=self.user, amount=999, status=Grant.PENDING)
+        self._rfp(created_by=self.user, amount=999, status=Grant.DECLINED)
+        self._rfp(created_by=self.user, amount=999, is_removed=True)
+        self._rfp(created_by=self.other_user, amount=999)
+
+        # Act
+        summary = self._get_summary()
+
+        # Assert
+        self.assertEqual(summary["rfps_count"], 3)
+        # $60,000 plus 200 RSC at $0.50.
+        self.assertEqual(summary["rfp_budget"], {"usd": 60100.0, "rsc": 120200.0})
+
+    def test_rfps_count_matches_the_grant_feed_for_the_user(self):
+        # Arrange
+        self._rfp(created_by=self.user, status=Grant.OPEN)
+        self._rfp(created_by=self.user, status=Grant.CLOSED)
+        self._rfp(created_by=self.user, status=Grant.PENDING)
+        self._rfp(created_by=self.user, is_removed=True)
+
+        # Act
+        summary = self._get_summary()
+        listed = self.client.get(
+            GRANT_FEED_URL, {"created_by": self.user.id, "page_size": 100}
+        )
+
+        # Assert
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.data["results"]), summary["rfps_count"])
 
     # Raised
 
@@ -435,6 +499,74 @@ class AuthorProfileSummaryTests(APITestCase):
         # Assert
         self.assertEqual(summary["peer_reviews_count"], 0)
 
+    # Comments
+
+    def test_comments_count_matches_the_comments_list(self):
+        # Arrange
+        proposal = self._proposal(created_by=self.other_user)
+        own_proposal = self._proposal(created_by=self.user)
+        rfp = self._rfp(created_by=self.other_user)
+        theirs = self._comment(proposal, self.other_user)
+        self._comment(proposal, self.user)
+        self._comment(proposal, self.user, parent=theirs)
+        self._comment(own_proposal, self.user, comment_type=AUTHOR_UPDATE)
+        uncredited = self._review(
+            rfp, self.user, comment_type=GENERIC_COMMENT, score=None
+        )
+        self._feed_entry(uncredited, rfp.unified_document, self.user)
+        review = self._review(proposal, self.user)
+        self._feed_entry(review, proposal.unified_document, self.user, [self.author])
+
+        # Act
+        summary = self._get_summary()
+        listed = self._author_activity_count(scope="comments")
+
+        # Assert
+        self.assertEqual(summary["comments_count"], 4)
+        self.assertEqual(listed, summary["comments_count"])
+        self.assertEqual(self._author_activity_count(scope="peer_reviews"), 1)
+
+    def test_comments_count_leaves_out_what_the_feed_hides(self):
+        # Arrange
+        proposal = self._proposal(created_by=self.other_user)
+        removed_proposal = self._proposal(created_by=self.other_user, is_removed=True)
+        paper = create_paper()
+        self._comment(proposal, self.user)
+        removed = self._comment(proposal, self.user)
+        RhCommentModel.all_objects.filter(id=removed.id).update(is_removed=True)
+        removed_parent = self._comment(proposal, self.other_user)
+        self._comment(proposal, self.user, parent=removed_parent)
+        RhCommentModel.all_objects.filter(id=removed_parent.id).update(is_removed=True)
+        hidden = self._comment(proposal, self.user)
+        HiddenFeedEntry.objects.create(
+            feed_entry=FeedEntry.objects.get(object_id=hidden.id),
+            hidden_by=self.other_user,
+        )
+        self._comment(removed_proposal, self.user)
+        on_paper = self._review(
+            paper, self.user, comment_type=GENERIC_COMMENT, score=None
+        )
+        self._feed_entry(on_paper, paper.unified_document, self.user, [self.author])
+
+        # Act
+        summary = self._get_summary()
+        listed = self._author_activity_count(scope="comments")
+
+        # Assert
+        self.assertEqual(summary["comments_count"], 1)
+        self.assertEqual(listed, 1)
+
+    def test_comments_count_hides_the_ai_expert_like_the_feed(self):
+        # Arrange
+        ai_expert = create_user(email=AI_EXPERT_EMAIL)
+        self._comment(self._proposal(created_by=self.other_user), ai_expert)
+
+        # Act
+        summary = self._get_summary(ai_expert.author_profile)
+
+        # Assert
+        self.assertEqual(summary["comments_count"], 0)
+
     # Gifts
 
     def test_gifts_cover_rsc_usd_and_funding_pool_contributions(self):
@@ -533,48 +665,97 @@ class AuthorProfileSummaryTests(APITestCase):
         self.assertEqual(summary["funded_count"], 2)
         self.assertEqual(summary["given"], {"usd": 500.0, "rsc": 1000.0})
 
-    # Hubs
-
-    def test_top_hubs_ranks_topic_hubs_across_works_and_proposals(self):
+    def test_usd_pool_gift_counts_once_and_not_again_for_its_allocations(self):
         # Arrange
-        biology = create_hub("Biology")
-        chemistry = create_hub("Chemistry")
-        physics = create_hub("Physics")
-        math = create_hub("Math")
-        art = create_hub("Art")
-        history = create_hub("History")
-        journal = create_hub("arXiv", namespace=Hub.Namespace.JOURNAL)
-        removed = create_hub("Removed")
-        removed.is_removed = True
-        removed.save()
-        always = (journal, removed)
-
-        self._work(hubs=(biology, chemistry, *always))
-        self._work(hubs=(biology, physics, *always))
-        self._proposal(
-            created_by=self.user, hubs=(biology, chemistry, physics, math, *always)
-        )
-        self._proposal(created_by=self.user, hubs=(art, history, *always))
-        self._work(author=self.other_user.author_profile, hubs=(math,))
+        pool = self._pool()
+        pool_gift = self._usd_pool_gift(self.user, pool, 100000)
+        first = self._fundraise(self._proposal(created_by=self.other_user))
+        second = self._fundraise(self._proposal(created_by=self.other_user))
+        self._allocation(pool_gift, first, 60000)
+        self._allocation(pool_gift, second, 40000)
+        self._usd_pool_gift(self.user, pool, 5000, is_refunded=True)
 
         # Act
         summary = self._get_summary()
 
         # Assert
-        self.assertEqual(
-            summary["top_hubs"],
-            [
-                {"id": hub.id, "name": hub.name, "slug": hub.slug}
-                for hub in (biology, chemistry, physics, art, history)
-            ],
+        self.assertEqual(summary["given"], {"usd": 1000.0, "rsc": 2000.0})
+        self.assertEqual(summary["gifts_count"], 1)
+        self.assertEqual(summary["funded_count"], 1)
+
+    def test_gifts_to_removed_documents_are_left_out(self):
+        # Arrange
+        removed = self._fundraise(
+            self._proposal(created_by=self.other_user, is_removed=True)
         )
+        self._rsc_gift(self.user, removed, 100)
+        self._usd_gift(self.user, removed, 1000)
+        removed_pool = self._pool()
+        ResearchhubUnifiedDocument.all_objects.filter(
+            id=removed_pool.grant.unified_document_id
+        ).update(is_removed=True)
+        self._pool_gift(self.user, removed_pool, 40)
+
+        # Act
+        summary = self._get_summary()
+
+        # Assert
+        self.assertEqual(summary["gifts_count"], 0)
+        self.assertEqual(summary["funded_count"], 0)
+        self.assertEqual(summary["given"], {"usd": 0.0, "rsc": 0.0})
+
+    # Roles
+
+    def test_funder_role_needs_the_minimum_given(self):
+        # Arrange
+        fundraise = self._fundraise(self._proposal(created_by=self.other_user))
+        self._usd_gift(self.user, fundraise, FUNDER_MIN_GIVEN_USD * 100 - 1)
+        just_below = self._get_summary()["roles"]["is_funder"]
+        invalidate_author_profile_caches(None, self.author.id)
+        self._usd_gift(self.user, fundraise, 1)
+
+        # Act
+        at_minimum = self._get_summary()["roles"]["is_funder"]
+
+        # Assert
+        self.assertFalse(just_below)
+        self.assertTrue(at_minimum)
+
+    def test_funder_role_comes_with_a_listed_rfp(self):
+        # Arrange
+        self._rfp(created_by=self.user, status=Grant.PENDING)
+        pending_only = self._get_summary()["roles"]["is_funder"]
+        invalidate_author_profile_caches(None, self.author.id)
+        self._rfp(created_by=self.user, status=Grant.CLOSED)
+
+        # Act
+        with_rfp = self._get_summary()["roles"]["is_funder"]
+
+        # Assert
+        self.assertFalse(pending_only)
+        self.assertTrue(with_rfp)
+
+    def test_editor_role_is_hub_editorship(self):
+        # Arrange
+        before = self._get_summary()["roles"]["is_editor"]
+        invalidate_author_profile_caches(None, self.author.id)
+        Permission.objects.create(
+            access_type=ASSOCIATE_EDITOR, source=create_hub("Biology"), user=self.user
+        )
+
+        # Act
+        after = self._get_summary()["roles"]["is_editor"]
+
+        # Assert
+        self.assertFalse(before)
+        self.assertTrue(after)
 
     # Users the feed hides, and authors without a user
 
-    def test_inactive_user_gets_zero_user_fields_and_loses_own_proposals(self):
+    def test_inactive_user_gets_zero_figures(self):
         # Arrange
         self._proposal(created_by=self.user)
-        self._proposal(created_by=self.other_user, credited=[self.author])
+        self._rfp(created_by=self.user)
         proposal = self._proposal(created_by=self.other_user)
         self._review(proposal, self.user)
         self._rsc_gift(self.user, self._fundraise(proposal), 100)
@@ -583,31 +764,20 @@ class AuthorProfileSummaryTests(APITestCase):
 
         # Act
         summary = self._get_summary()
+        funding_given = self._get_funding_given()
 
         # Assert
-        self.assertEqual(summary["proposals_count"], 1)
+        self.assertEqual(summary["proposals_count"], 0)
+        self.assertEqual(summary["rfps_count"], 0)
         self.assertEqual(summary["peer_reviews_count"], 0)
         self.assertEqual(summary["gifts_count"], 0)
         self.assertEqual(summary["funded_count"], 0)
         self.assertEqual(summary["given"], {"usd": 0.0, "rsc": 0.0})
+        self.assertEqual(funding_given["count"], 0)
 
-    def test_proposals_published_by_an_inactive_user_are_left_out(self):
-        # Arrange
-        self._proposal(created_by=self.other_user, credited=[self.author])
-        self.other_user.is_active = False
-        self.other_user.save(update_fields=["is_active"])
-
-        # Act
-        summary = self._get_summary()
-
-        # Assert
-        self.assertEqual(summary["proposals_count"], 0)
-
-    def test_author_without_user_reports_credited_work_and_zero_user_fields(self):
+    def test_author_without_user_gets_zero_figures(self):
         # Arrange
         author = Author.objects.create(first_name="Ada", last_name="Lovelace")
-        hub = create_hub("Computing")
-        self._work(author=author, hubs=(hub,))
         proposal = self._proposal(created_by=self.other_user, credited=[author])
         self._fundraise(proposal, rsc_holding=10)
 
@@ -618,15 +788,17 @@ class AuthorProfileSummaryTests(APITestCase):
         self.assertEqual(
             summary,
             {
-                "works_count": 1,
-                "proposals_count": 1,
+                "proposals_count": 0,
+                "raised": {"usd": 0.0, "rsc": 0.0},
+                "raised_proposals_count": 0,
+                "rfps_count": 0,
+                "rfp_budget": {"usd": 0.0, "rsc": 0.0},
                 "peer_reviews_count": 0,
+                "comments_count": 0,
                 "funded_count": 0,
                 "gifts_count": 0,
                 "given": {"usd": 0.0, "rsc": 0.0},
-                "raised": {"usd": 5.0, "rsc": 10.0},
-                "raised_proposals_count": 1,
-                "top_hubs": [{"id": hub.id, "name": hub.name, "slug": hub.slug}],
+                "roles": {"is_funder": False, "is_editor": False},
             },
         )
 
@@ -659,7 +831,7 @@ class AuthorProfileSummaryTests(APITestCase):
     def test_summary_is_cached_until_author_caches_are_invalidated(self):
         # Arrange
         first = self._get_summary()
-        self._work()
+        self._proposal(created_by=self.user)
 
         # Act
         cached = self._get_summary()
@@ -667,14 +839,14 @@ class AuthorProfileSummaryTests(APITestCase):
         refreshed = self._get_summary()
 
         # Assert
-        self.assertEqual(first["works_count"], 0)
-        self.assertEqual(cached["works_count"], 0)
-        self.assertEqual(refreshed["works_count"], 1)
+        self.assertEqual(first["proposals_count"], 0)
+        self.assertEqual(cached["proposals_count"], 0)
+        self.assertEqual(refreshed["proposals_count"], 1)
 
     def test_own_profile_gets_fresh_figures_and_refreshes_the_cache(self):
         # Arrange
         self._get_summary()
-        self._work()
+        self._proposal(created_by=self.user)
         cached = self._get_summary()
 
         # Act
@@ -684,27 +856,22 @@ class AuthorProfileSummaryTests(APITestCase):
         after = self._get_summary()
 
         # Assert
-        self.assertEqual(cached["works_count"], 0)
-        self.assertEqual(own["works_count"], 1)
-        self.assertEqual(after["works_count"], 1)
+        self.assertEqual(cached["proposals_count"], 0)
+        self.assertEqual(own["proposals_count"], 1)
+        self.assertEqual(after["proposals_count"], 1)
 
     # Query shape
 
     def test_queries_start_from_the_authors_rows(self):
         # Arrange
-        merged_author = Author.objects.create(
-            first_name="Merged", last_name="Author", merged_with_author=self.author
-        )
-        hub = create_hub("Biology")
-        self._work(hubs=(hub,))
-        self._work(author=merged_author, hubs=(hub,))
-        proposal = self._proposal(created_by=self.user, hubs=(hub,))
-        self._proposal(created_by=self.other_user, credited=[self.author])
+        proposal = self._proposal(created_by=self.user)
+        self._rfp(created_by=self.user)
         fundraise = self._fundraise(proposal, rsc_holding=10)
         self._rsc_gift(self.user, fundraise, 5)
         self._usd_gift(self.user, fundraise, 100)
         self._pool_gift(self.user, self._pool(), 5)
         self._review(self._proposal(created_by=self.other_user), self.user)
+        self._comment(self._proposal(created_by=self.other_user), self.user)
 
         # Act
         statements = self._summary_sql()
@@ -722,16 +889,16 @@ class AuthorProfileSummaryTests(APITestCase):
         pool = self._pool()
 
         def add_activity():
-            proposal = self._proposal(
-                created_by=self.user, hubs=(create_hub(f"Hub {Hub.objects.count()}"),)
-            )
+            proposal = self._proposal(created_by=self.user)
             fundraise = self._fundraise(proposal, rsc_holding=10)
             self._usd_gift(self.other_user, fundraise, 100)
-            self._work()
+            self._rfp(created_by=self.user)
             self._review(self._proposal(created_by=self.other_user), self.user)
+            self._comment(self._proposal(created_by=self.other_user), self.user)
             self._rsc_gift(self.user, fundraise, 5)
             self._usd_gift(self.user, fundraise, 100)
             self._pool_gift(self.user, pool, 5)
+            self._usd_pool_gift(self.user, self._pool(), 100)
 
         add_activity()
         # Warm the exchange rate and content type caches so both runs match.
@@ -748,4 +915,133 @@ class AuthorProfileSummaryTests(APITestCase):
 
         # Assert
         self.assertEqual(summary["proposals_count"], 5)
+        self.assertEqual(summary["rfps_count"], 5)
+        self.assertEqual(summary["comments_count"], 5)
+        self.assertEqual(len(many.captured_queries), len(few.captured_queries))
+
+    # Funding given
+
+    def test_funding_given_lists_one_row_per_work_largest_first(self):
+        # Arrange
+        small = self._proposal(created_by=self.other_user)
+        small_fundraise = self._fundraise(small)
+        self._rsc_gift(self.user, small_fundraise, 20)
+        large = self._proposal(created_by=self.other_user)
+        large_fundraise = self._fundraise(large)
+        self._rsc_gift(self.user, large_fundraise, 100)
+        self._usd_gift(self.user, large_fundraise, 3000)
+        self._usd_gift(self.user, large_fundraise, 5000, is_refunded=True)
+        pool = self._pool()
+        self._pool_gift(self.user, pool, 40)
+        pool_gift = self._usd_pool_gift(self.user, pool, 1000)
+        self._allocation(pool_gift, small_fundraise, 1000)
+        self._rsc_gift(self.other_user, small_fundraise, 999)
+
+        # Act
+        funding_given = self._get_funding_given()
+        summary = self._get_summary()
+
+        # Assert
+        rows = funding_given["results"]
+        self.assertEqual(funding_given["count"], 3)
+        self.assertEqual(
+            [row["unified_document"]["id"] for row in rows],
+            [
+                large.unified_document_id,
+                pool.grant.unified_document_id,
+                small.unified_document_id,
+            ],
+        )
+        self.assertEqual(
+            [row["unified_document"]["document_type"] for row in rows],
+            [PREREGISTRATION, GRANT, PREREGISTRATION],
+        )
+        # 100 RSC at $0.50 plus $30.
+        self.assertEqual(rows[0]["amount"], {"usd": 80.0, "rsc": 160.0})
+        self.assertEqual(rows[0]["contributions_count"], 2)
+        self.assertEqual(rows[0]["post_id"], large.id)
+        self.assertEqual(rows[0]["unified_document"]["slug"], large.slug)
+        # 40 RSC at $0.50 plus the $10 USD pool gift, counted once.
+        self.assertEqual(rows[1]["amount"], {"usd": 30.0, "rsc": 60.0})
+        self.assertEqual(rows[1]["contributions_count"], 2)
+        self.assertEqual(rows[2]["amount"], {"usd": 10.0, "rsc": 20.0})
+        self.assertIsNotNone(rows[2]["latest_date"])
+        self.assertEqual(
+            round(sum(row["amount"]["usd"] for row in rows), 2),
+            summary["given"]["usd"],
+        )
+        self.assertEqual(
+            sum(row["contributions_count"] for row in rows), summary["gifts_count"]
+        )
+        self.assertEqual(len(rows), summary["funded_count"])
+
+    def test_funding_given_is_paginated(self):
+        # Arrange
+        for amount in (30, 20, 10):
+            fundraise = self._fundraise(self._proposal(created_by=self.other_user))
+            self._rsc_gift(self.user, fundraise, amount)
+
+        # Act
+        first_page = self._get_funding_given(page_size=2)
+        second_page = self._get_funding_given(page_size=2, page=2)
+
+        # Assert
+        self.assertEqual(first_page["count"], 3)
+        self.assertEqual(len(first_page["results"]), 2)
+        self.assertIsNotNone(first_page["next"])
+        self.assertEqual(len(second_page["results"]), 1)
+        self.assertEqual(second_page["results"][0]["amount"]["usd"], 5.0)
+
+    def test_funding_given_is_cached_and_fresh_for_the_author(self):
+        # Arrange
+        self._get_funding_given()
+        fundraise = self._fundraise(self._proposal(created_by=self.other_user))
+        self._rsc_gift(self.user, fundraise, 10)
+
+        # Act
+        cached = self._get_funding_given()
+        self.client.force_authenticate(self.user)
+        own = self._get_funding_given()
+        self.client.force_authenticate(None)
+        invalidate_author_profile_caches(None, self.author.id)
+        refreshed = self._get_funding_given()
+
+        # Assert
+        self.assertEqual(cached["count"], 0)
+        self.assertEqual(own["count"], 1)
+        self.assertEqual(refreshed["count"], 1)
+
+    def test_funding_given_for_unknown_author_returns_404(self):
+        # Act
+        response = self.client.get("/api/author/999999999/funding_given/")
+
+        # Assert
+        self.assertEqual(response.status_code, 404)
+
+    def test_funding_given_query_count_does_not_grow_with_gifts(self):
+        # Arrange
+        service = AuthorProfileSummaryService()
+
+        def add_gifts():
+            fundraise = self._fundraise(self._proposal(created_by=self.other_user))
+            self._rsc_gift(self.user, fundraise, 5)
+            self._usd_gift(self.user, fundraise, 100)
+            pool = self._pool()
+            self._pool_gift(self.user, pool, 5)
+            self._usd_pool_gift(self.user, pool, 100)
+
+        add_gifts()
+        service.get_funding_given(self.author)
+        with CaptureQueriesContext(connection) as few:
+            service.get_funding_given(self.author)
+
+        for _ in range(4):
+            add_gifts()
+
+        # Act
+        with CaptureQueriesContext(connection) as many:
+            rows = service.get_funding_given(self.author)
+
+        # Assert
+        self.assertEqual(len(rows), 10)
         self.assertEqual(len(many.captured_queries), len(few.captured_queries))

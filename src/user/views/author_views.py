@@ -2,6 +2,7 @@ from django.core.cache import cache
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import (
     AllowAny,
     IsAuthenticated,
@@ -29,6 +30,12 @@ from user.views.follow_view_mixins import FollowViewActionMixin
 from utils.permissions import CreateOrUpdateIfAllowed
 
 PROFILE_SUMMARY_CACHE_TIMEOUT = 60 * 10
+
+
+class FundingGivenPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
 
 
 class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
@@ -197,3 +204,26 @@ class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
             cache.set(cache_key, summary, timeout=PROFILE_SUMMARY_CACHE_TIMEOUT)
 
         return Response(summary, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["get"], permission_classes=[AllowAny])
+    def funding_given(self, request, pk=None):
+        """The proposals and RFPs the author gave to, one row per work.
+
+        Rows are largest first and add up to the profile summary's ``given``.
+        Like ``profile_summary``, the list is the same for every viewer, is
+        cached per author, and is always fresh for the author themself.
+        """
+        author = self.get_object()
+
+        cache_key = f"author-{author.id}-funding-given"
+        is_own_profile = (
+            author.user_id is not None and author.user_id == request.user.id
+        )
+        rows = None if is_own_profile else cache.get(cache_key)
+        if rows is None:
+            rows = AuthorProfileSummaryService().get_funding_given(author)
+            cache.set(cache_key, rows, timeout=PROFILE_SUMMARY_CACHE_TIMEOUT)
+
+        paginator = FundingGivenPagination()
+        page = paginator.paginate_queryset(rows, request, view=self)
+        return paginator.get_paginated_response(page)
