@@ -1,6 +1,7 @@
 from django.core.cache import cache
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import (
@@ -53,6 +54,10 @@ class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
 
     def perform_destroy(self, instance):
         ProfileDeletionService().delete_author(instance)
+
+    @staticmethod
+    def _is_own_profile(request, author: Author) -> bool:
+        return author.user_id is not None and author.user_id == request.user.id
 
     def create(self, request, *args, **kwargs):
         """Override to use an editable serializer."""
@@ -187,23 +192,31 @@ class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
     def profile_summary(self, request, pk=None):
         """Public counts and funding totals for the author's profile header.
 
-        The payload is the same for every viewer and is cached per author.
+        The figures are the same for every viewer and are cached per author.
         The author's own user always gets fresh figures, which also refresh
         the cache, so someone who just gave or published sees it on their
         profile straight away.
+
+        When the author keeps what they gave private, other viewers get
+        ``given``, ``funded_count`` and ``gifts_count`` as null. The setting
+        is read on every request, so changing it takes effect at once.
         """
         author = self.get_object()
 
         cache_key = f"author-{author.id}-profile-summary"
-        is_own_profile = (
-            author.user_id is not None and author.user_id == request.user.id
-        )
+        is_own_profile = self._is_own_profile(request, author)
         summary = None if is_own_profile else cache.get(cache_key)
         if summary is None:
             summary = AuthorProfileSummaryService().get_summary(author)
             cache.set(cache_key, summary, timeout=PROFILE_SUMMARY_CACHE_TIMEOUT)
 
-        return Response(summary, status=status.HTTP_200_OK)
+        if not (author.is_funding_given_public or is_own_profile):
+            summary = AuthorProfileSummaryService.hide_funding_given(summary)
+
+        return Response(
+            {**summary, "is_funding_given_public": author.is_funding_given_public},
+            status=status.HTTP_200_OK,
+        )
 
     @action(detail=True, methods=["get"], permission_classes=[AllowAny])
     def funding_given(self, request, pk=None):
@@ -211,14 +224,16 @@ class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
 
         Rows are largest first and add up to the profile summary's ``given``.
         Like ``profile_summary``, the list is the same for every viewer, is
-        cached per author, and is always fresh for the author themself.
+        cached per author, and is always fresh for the author themself. Only
+        the author may read it when they keep what they gave private.
         """
         author = self.get_object()
 
+        is_own_profile = self._is_own_profile(request, author)
+        if not (author.is_funding_given_public or is_own_profile):
+            raise PermissionDenied("This person keeps what they gave private.")
+
         cache_key = f"author-{author.id}-funding-given"
-        is_own_profile = (
-            author.user_id is not None and author.user_id == request.user.id
-        )
         rows = None if is_own_profile else cache.get(cache_key)
         if rows is None:
             rows = AuthorProfileSummaryService().get_funding_given(author)

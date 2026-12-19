@@ -160,6 +160,21 @@ class AuthorProfileSummaryService:
         return rows
 
     @staticmethod
+    def hide_funding_given(summary: dict) -> dict:
+        """``summary`` as visitors see it when the author keeps their giving private.
+
+        Leaves out what they gave and to how many works. They stay a Funder
+        only for posting an RFP, which their public RFPs show anyway.
+        """
+        return {
+            **summary,
+            "given": None,
+            "funded_count": None,
+            "gifts_count": None,
+            "roles": {**summary["roles"], "is_funder": summary["rfps_count"] > 0},
+        }
+
+    @staticmethod
     def _listed_user(author: Author) -> User | None:
         """The author's user, unless the activity feed hides all they do.
 
@@ -197,15 +212,18 @@ class AuthorProfileSummaryService:
     def _rfps(user: User | None) -> dict:
         """Count and budget of the RFPs ``grant_feed?created_by=`` lists.
 
-        Those are the user's grant posts that are not removed or hidden from
-        feeds, whose grant has passed moderation (open, closed or completed).
+        Those are the user's public grant posts that are not removed or hidden
+        from feeds, whose grant has passed moderation (open, closed or
+        completed). Private RFPs are left out, as the feed leaves them out for
+        visitors.
         """
         zero = {"count": 0, "budget": {"usd": 0.0, "rsc": 0.0}}
         if user is None:
             return zero
 
         listed_document_ids = (
-            ResearchhubPost.objects.filter(
+            ResearchhubPost.objects.publicly_visible()
+            .filter(
                 created_by_id=user.id,
                 document_type=GRANT,
                 unified_document__is_removed=False,
@@ -344,7 +362,8 @@ class AuthorProfileSummaryService:
           later allocated from such a gift are the same money, so they are
           not counted again.
 
-        Gifts to removed documents are left out.
+        Gifts to removed documents, and to works visitors cannot see (private
+        or not yet through moderation), are left out.
         """
         if user is None:
             return {}
@@ -373,11 +392,16 @@ class AuthorProfileSummaryService:
             "funding_pool_id",
         )
 
+        public_document_ids = ResearchhubPost.objects.publicly_visible().values(
+            "unified_document_id"
+        )
         fundraise_ids = set(fundraise_rsc) | set(fundraise_usd)
         fundraise_documents = (
             dict(
                 Fundraise.objects.filter(
-                    id__in=fundraise_ids, unified_document__is_removed=False
+                    id__in=fundraise_ids,
+                    unified_document__is_removed=False,
+                    unified_document_id__in=public_document_ids,
                 ).values_list("id", "unified_document_id")
             )
             if fundraise_ids
@@ -387,7 +411,9 @@ class AuthorProfileSummaryService:
         pool_documents = (
             dict(
                 FundingPool.objects.filter(
-                    id__in=pool_ids, grant__unified_document__is_removed=False
+                    id__in=pool_ids,
+                    grant__unified_document__is_removed=False,
+                    grant__unified_document_id__in=public_document_ids,
                 ).values_list("id", "grant__unified_document_id")
             )
             if pool_ids

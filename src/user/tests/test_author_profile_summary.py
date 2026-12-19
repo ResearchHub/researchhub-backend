@@ -367,6 +367,20 @@ class AuthorProfileSummaryTests(APITestCase):
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(len(listed.data["results"]), summary["rfps_count"])
 
+    def test_private_rfps_are_left_out_like_the_grant_feed(self):
+        # Arrange
+        self._rfp(created_by=self.user, amount=50000, is_public=False)
+
+        # Act
+        summary = self._get_summary()
+        listed = self.client.get(GRANT_FEED_URL, {"created_by": self.user.id})
+
+        # Assert
+        self.assertEqual(summary["rfps_count"], 0)
+        self.assertEqual(summary["rfp_budget"], {"usd": 0.0, "rsc": 0.0})
+        self.assertFalse(summary["roles"]["is_funder"])
+        self.assertEqual(len(listed.data["results"]), 0)
+
     # Raised
 
     def test_raised_sums_amount_raised_over_the_authors_proposal_fundraises(self):
@@ -704,6 +718,30 @@ class AuthorProfileSummaryTests(APITestCase):
         self.assertEqual(summary["funded_count"], 0)
         self.assertEqual(summary["given"], {"usd": 0.0, "rsc": 0.0})
 
+    def test_gifts_to_works_visitors_cannot_see_are_left_out(self):
+        # Arrange
+        private = self._fundraise(
+            self._proposal(created_by=self.other_user, is_public=False)
+        )
+        self._rsc_gift(self.user, private, 100)
+        self._usd_gift(self.user, private, 1000)
+        private_pool = self._pool()
+        ResearchhubUnifiedDocument.all_objects.filter(
+            id=private_pool.grant.unified_document_id
+        ).update(is_public=False)
+        self._pool_gift(self.user, private_pool, 40)
+        self._usd_pool_gift(self.user, private_pool, 5000)
+
+        # Act
+        summary = self._get_summary()
+        rows = self._get_funding_given()
+
+        # Assert
+        self.assertEqual(summary["gifts_count"], 0)
+        self.assertEqual(summary["funded_count"], 0)
+        self.assertEqual(summary["given"], {"usd": 0.0, "rsc": 0.0})
+        self.assertEqual(rows["count"], 0)
+
     # Roles
 
     def test_funder_role_needs_the_minimum_given(self):
@@ -752,6 +790,121 @@ class AuthorProfileSummaryTests(APITestCase):
 
     # Users the feed hides, and authors without a user
 
+    # Keeping what they gave private
+
+    def _hide_funding_given(self):
+        Author.objects.filter(id=self.author.id).update(is_funding_given_public=False)
+
+    def _give(self, cents=FUNDER_MIN_GIVEN_USD * 100):
+        fundraise = self._fundraise(self._proposal(created_by=self.other_user))
+        self._usd_gift(self.user, fundraise, cents)
+
+    def test_summary_says_whether_funding_given_is_public(self):
+        # Act
+        shown = self._get_summary()
+        self._hide_funding_given()
+        hidden = self._get_summary()
+
+        # Assert
+        self.assertTrue(shown["is_funding_given_public"])
+        self.assertFalse(hidden["is_funding_given_public"])
+
+    def test_visitors_do_not_see_what_a_private_giver_gave(self):
+        # Arrange
+        self._give()
+        self._proposal(created_by=self.user)
+        self._hide_funding_given()
+
+        # Act
+        anonymous = self._get_summary()
+        self.client.force_authenticate(self.other_user)
+        signed_in = self._get_summary()
+
+        # Assert
+        for summary in (anonymous, signed_in):
+            self.assertIsNone(summary["given"])
+            self.assertIsNone(summary["funded_count"])
+            self.assertIsNone(summary["gifts_count"])
+            self.assertFalse(summary["roles"]["is_funder"])
+            self.assertEqual(summary["proposals_count"], 1)
+
+    def test_private_giver_stays_a_funder_for_posting_an_rfp(self):
+        # Arrange
+        self._give()
+        self._rfp(created_by=self.user)
+        self._hide_funding_given()
+
+        # Act
+        summary = self._get_summary()
+
+        # Assert
+        self.assertTrue(summary["roles"]["is_funder"])
+        self.assertIsNone(summary["given"])
+
+    def test_private_giver_still_sees_what_they_gave(self):
+        # Arrange
+        self._give(cents=250000)
+        self._hide_funding_given()
+        self.client.force_authenticate(self.user)
+
+        # Act
+        summary = self._get_summary()
+        rows = self._get_funding_given()
+
+        # Assert
+        self.assertFalse(summary["is_funding_given_public"])
+        self.assertEqual(summary["given"]["usd"], 2500.0)
+        self.assertEqual(summary["funded_count"], 1)
+        self.assertTrue(summary["roles"]["is_funder"])
+        self.assertEqual(rows["count"], 1)
+
+    def test_funding_given_is_forbidden_to_others_when_private(self):
+        # Arrange
+        self._give()
+        self._hide_funding_given()
+        url = f"/api/author/{self.author.id}/funding_given/"
+
+        # Act
+        anonymous = self.client.get(url)
+        self.client.force_authenticate(self.other_user)
+        signed_in = self.client.get(url)
+
+        # Assert
+        self.assertEqual(anonymous.status_code, 403)
+        self.assertEqual(signed_in.status_code, 403)
+
+    def test_hiding_takes_effect_over_a_warm_cache(self):
+        # Arrange
+        self._give()
+        warm = self._get_summary()
+        self._get_funding_given()
+        self._hide_funding_given()
+
+        # Act
+        summary = self._get_summary()
+        listed = self.client.get(f"/api/author/{self.author.id}/funding_given/")
+
+        # Assert
+        self.assertEqual(warm["funded_count"], 1)
+        self.assertIsNone(summary["funded_count"])
+        self.assertEqual(listed.status_code, 403)
+
+    def test_only_the_author_can_change_whether_funding_given_is_public(self):
+        # Arrange
+        url = f"/api/author/{self.author.id}/"
+
+        # Act
+        self.client.force_authenticate(self.other_user)
+        by_other = self.client.patch(url, {"is_funding_given_public": False})
+        self.client.force_authenticate(self.user)
+        by_author = self.client.patch(url, {"is_funding_given_public": False})
+
+        # Assert
+        self.assertEqual(by_other.status_code, 403)
+        self.assertEqual(by_author.status_code, 200)
+        self.author.refresh_from_db()
+        self.assertFalse(self.author.is_funding_given_public)
+
     def test_inactive_user_gets_zero_figures(self):
         # Arrange
         self._proposal(created_by=self.user)
@@ -799,6 +952,7 @@ class AuthorProfileSummaryTests(APITestCase):
                 "gifts_count": 0,
                 "given": {"usd": 0.0, "rsc": 0.0},
                 "roles": {"is_funder": False, "is_editor": False},
+                "is_funding_given_public": True,
             },
         )
 
