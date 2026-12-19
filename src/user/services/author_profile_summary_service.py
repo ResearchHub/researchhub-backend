@@ -56,6 +56,9 @@ from user.related_models.user_model import AI_EXPERT_EMAIL
 
 # A Funder has given at least this much (USD), or has posted an RFP.
 FUNDER_MIN_GIVEN_USD = 1000
+# A Peer reviewer has had more than two of their reviews assessed by the
+# Foundation.
+PEER_REVIEWER_MIN_ASSESSED_REVIEWS = 3
 
 RSC_AMOUNT_FIELD = DecimalField(max_digits=19, decimal_places=10)
 ZERO_RSC = Value(Decimal(0), output_field=RSC_AMOUNT_FIELD)
@@ -97,7 +100,7 @@ class AuthorProfileSummaryService:
         proposal_document_ids = self._proposal_document_ids(user)
         raised = self._raised(proposal_document_ids)
         rfps = self._rfps(user)
-        peer_reviews_count = self._peer_reviews_count(user)
+        peer_reviews = self._peer_reviews_counts(user)
         comments_count = self._comments_count(author, user)
         gifts = self.gifts_by_work(user)
         given = self._given(gifts.values())
@@ -108,7 +111,8 @@ class AuthorProfileSummaryService:
             "raised_proposals_count": raised["raised_proposals_count"],
             "rfps_count": rfps["count"],
             "rfp_budget": rfps["budget"],
-            "peer_reviews_count": peer_reviews_count,
+            "peer_reviews_count": peer_reviews["count"],
+            "assessed_peer_reviews_count": peer_reviews["assessed"],
             "comments_count": comments_count,
             "funded_count": len(gifts),
             "gifts_count": sum(gift.count for gift in gifts.values()),
@@ -116,6 +120,8 @@ class AuthorProfileSummaryService:
             "roles": {
                 "is_funder": given["usd"] >= FUNDER_MIN_GIVEN_USD or rfps["count"] > 0,
                 "is_editor": user is not None and user.is_hub_editor(),
+                "is_peer_reviewer": peer_reviews["assessed"]
+                >= PEER_REVIEWER_MIN_ASSESSED_REVIEWS,
             },
         }
 
@@ -254,16 +260,19 @@ class AuthorProfileSummaryService:
         }
 
     @staticmethod
-    def _peer_reviews_count(user: User | None) -> int:
-        """Scored public reviews the user wrote on public proposals.
+    def _peer_reviews_counts(user: User | None) -> dict:
+        """Scored public reviews the user wrote on public proposals, and how
+        many of them the Foundation assessed.
 
         Matches the feed's peer review scope, which only lists reviews of
         proposals and hides every comment from the AI expert account. Keeps
         the reviews that carry a score, and leaves out reviews in private
-        threads, which the comments API hides from the public.
+        threads, which the comments API hides from the public. A review is
+        assessed as the proposal's own review count has it: its score row
+        marked ``is_assessed`` and not removed.
         """
         if user is None or user.email == AI_EXPERT_EMAIL:
-            return 0
+            return {"count": 0, "assessed": 0}
 
         comment_content_type = ContentType.objects.get_for_model(RhCommentModel)
         post_content_type = ContentType.objects.get_for_model(ResearchhubPost)
@@ -279,6 +288,7 @@ class AuthorProfileSummaryService:
         has_score = Review.objects.filter(
             content_type=comment_content_type, object_id=OuterRef("pk")
         )
+        has_assessed_score = has_score.filter(is_assessed=True, is_removed=False)
         # A correlated check rather than ``thread__permissions__isnull``, whose
         # join casts object_id and so reads every thread permission per review.
         is_private = Permission.objects.filter(
@@ -291,8 +301,11 @@ class AuthorProfileSummaryService:
             comment_type__in=REVIEW_COMMENT_TYPES,
             thread__content_type=post_content_type,
             thread__object_id__in=public_proposal_ids,
+        ).annotate(has_assessed_score=Exists(has_assessed_score))
+        return exclude_orphaned_comments(reviews).aggregate(
+            count=Count("id"),
+            assessed=Count("id", filter=Q(has_assessed_score=True)),
         )
-        return exclude_orphaned_comments(reviews).count()
 
     @staticmethod
     def _comments_count(author: Author, user: User | None) -> int:

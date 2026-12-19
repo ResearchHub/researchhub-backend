@@ -220,6 +220,7 @@ class AuthorProfileSummaryTests(APITestCase):
         score=8,
         thread=None,
         parent=None,
+        is_assessed=False,
     ):
         thread = thread or RhCommentThreadModel.objects.create(
             content_object=document,
@@ -242,6 +243,7 @@ class AuthorProfileSummaryTests(APITestCase):
                 content_type=ContentType.objects.get_for_model(RhCommentModel),
                 object_id=comment.id,
                 unified_document=document.unified_document,
+                is_assessed=is_assessed,
             )
         return comment
 
@@ -512,6 +514,42 @@ class AuthorProfileSummaryTests(APITestCase):
 
         # Assert
         self.assertEqual(summary["peer_reviews_count"], 0)
+
+    def test_assessed_peer_reviews_count_counts_reviews_the_foundation_assessed(self):
+        # Arrange
+        proposal = self._proposal(created_by=self.other_user)
+        self._review(proposal, self.user, is_assessed=True)
+        self._review(proposal, self.user, comment_type=PEER_REVIEW, is_assessed=True)
+        self._review(proposal, self.user)
+        removed_score = self._review(proposal, self.user, is_assessed=True)
+        Review.all_objects.filter(object_id=removed_score.id).update(is_removed=True)
+        private_proposal = self._proposal(created_by=self.other_user, is_public=False)
+        self._review(private_proposal, self.user, is_assessed=True)
+        self._review(proposal, self.other_user, is_assessed=True)
+
+        # Act
+        summary = self._get_summary()
+
+        # Assert
+        self.assertEqual(summary["peer_reviews_count"], 3)
+        self.assertEqual(summary["assessed_peer_reviews_count"], 2)
+
+    def test_peer_reviewer_role_needs_more_than_two_assessed_reviews(self):
+        # Arrange
+        proposal = self._proposal(created_by=self.other_user)
+        for _ in range(2):
+            self._review(proposal, self.user, is_assessed=True)
+        self._review(proposal, self.user)
+        before = self._get_summary()["roles"]["is_peer_reviewer"]
+        invalidate_author_profile_caches(None, self.author.id)
+        self._review(proposal, self.user, is_assessed=True)
+
+        # Act
+        after = self._get_summary()["roles"]["is_peer_reviewer"]
+
+        # Assert
+        self.assertFalse(before)
+        self.assertTrue(after)
 
     # Comments
 
@@ -947,11 +985,16 @@ class AuthorProfileSummaryTests(APITestCase):
                 "rfps_count": 0,
                 "rfp_budget": {"usd": 0.0, "rsc": 0.0},
                 "peer_reviews_count": 0,
+                "assessed_peer_reviews_count": 0,
                 "comments_count": 0,
                 "funded_count": 0,
                 "gifts_count": 0,
                 "given": {"usd": 0.0, "rsc": 0.0},
-                "roles": {"is_funder": False, "is_editor": False},
+                "roles": {
+                    "is_funder": False,
+                    "is_editor": False,
+                    "is_peer_reviewer": False,
+                },
                 "is_funding_given_public": True,
             },
         )
