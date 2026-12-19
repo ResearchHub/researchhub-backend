@@ -99,6 +99,7 @@ def compose_notebook_toolset(
     researcher_profile_toolset,
     grant_toolset,
     selected_rfp_toolset=None,
+    proposal_details_toolset=None,
     rfp_details_toolset=None,
     cover_image_toolset=None,
     openalex_toolset,
@@ -132,6 +133,8 @@ def compose_notebook_toolset(
     candidates.extend(grant_toolset.build_tools())
     if selected_rfp_toolset is not None:
         candidates.extend(selected_rfp_toolset.build_tools())
+    if proposal_details_toolset is not None:
+        candidates.extend(proposal_details_toolset.build_tools())
     if rfp_details_toolset is not None:
         candidates.extend(rfp_details_toolset.build_tools())
     if cover_image_toolset is not None:

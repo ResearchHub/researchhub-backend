@@ -26,6 +26,21 @@ null to clear it), and say which RFP the note now applies to. Selecting is the
 user's decision: confirm which one they mean rather than picking a search
 result for them, and never set an RFP as a side effect of research."""
 
+_PROPOSAL_DETAILS_CAPABILITY = """## The proposal's Details
+
+Besides the body you edit with edit_note, the proposal has Details the user
+fills in on the page, often while you write: its funding goal (always USD), its
+authors, and whether it is public or private. Call read_proposal_details before
+you write the budget or name the team, and again just before your final reply,
+since the user may have changed them meanwhile.
+
+Make the budget add up to the funding goal. When no goal is set and `missing`
+lists it, budget what the work needs and give the total in your reply as a goal
+the user can set. Never invent a named collaborator: name only the authors
+read_proposal_details lists and people the user named. You cannot change these
+Details; the user sets them on the page. In your final reply, mention one only
+if it is still empty."""
+
 _RFP_DETAILS_CAPABILITY = """## The RFP's Details
 
 This note is an RFP draft. Besides the body you edit with edit_note, it has a
@@ -50,7 +65,7 @@ publish the RFP; the user reviews the Details and publishes it themself."""
 
 _CAPABILITY_BY_DOCUMENT_TYPE = {
     GRANT: _RFP_DETAILS_CAPABILITY,
-    PREREGISTRATION: _SELECTED_RFP_CAPABILITY,
+    PREREGISTRATION: _SELECTED_RFP_CAPABILITY + "\n\n" + _PROPOSAL_DETAILS_CAPABILITY,
 }
 
 
