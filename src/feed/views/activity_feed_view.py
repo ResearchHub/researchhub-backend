@@ -98,6 +98,8 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
       - scope: "grants" returns all activity across every grant and
         every preregistration that applied to any grant.
         "peer_reviews" returns only peer review comments.
+        "comments" returns every other comment: discussion comments, replies,
+        author updates and answers.
         "financial" returns fundraise / funding-pool contribution activity
         (RSC and USD contributions), fully funded proposals, approved grant
         post feed entries, bounty payouts, and review tips.
@@ -447,6 +449,8 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
             queryset = self._filter_all_grants(queryset)
         elif scope == "peer_reviews":
             queryset = self._filter_peer_reviews(queryset)
+        elif scope == "comments":
+            queryset = self._filter_comments(queryset)
         elif scope == "financial":
             queryset = self._filter_financial_activities(queryset)
         elif not grant_id:
@@ -610,6 +614,15 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
 
         return queryset.filter(
             Q(content_type=comment_ct) & Q(_match_peer_review_on_entry())
+        )
+
+    @staticmethod
+    def _filter_comments(queryset):
+        """Return feed entries for comments that are not peer reviews."""
+        comment_ct = ContentType.objects.get_for_model(RhCommentModel)
+
+        return queryset.filter(
+            Q(content_type=comment_ct) & ~Q(_match_peer_review_on_entry())
         )
 
     @staticmethod

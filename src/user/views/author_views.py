@@ -1,7 +1,9 @@
 from django.core.cache import cache
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import OrderingFilter, SearchFilter
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import (
     AllowAny,
     IsAuthenticated,
@@ -22,10 +24,19 @@ from researchhub_document.views.researchhub_unified_document_views import (
 from user.models import Author
 from user.permissions import DeleteAuthorPermission, IsVerifiedUser, UpdateAuthor
 from user.serializers import AuthorEditableSerializer, AuthorSerializer
+from user.services.author_profile_summary_service import AuthorProfileSummaryService
 from user.services.profile_deletion_service import ProfileDeletionService
 from user.tasks import invalidate_author_profile_caches
 from user.views.follow_view_mixins import FollowViewActionMixin
 from utils.permissions import CreateOrUpdateIfAllowed
+
+PROFILE_SUMMARY_CACHE_TIMEOUT = 60 * 10
+
+
+class FundingGivenPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
 
 
 class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
@@ -43,6 +54,10 @@ class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
 
     def perform_destroy(self, instance):
         ProfileDeletionService().delete_author(instance)
+
+    @staticmethod
+    def _is_own_profile(request, author: Author) -> bool:
+        return author.user_id is not None and author.user_id == request.user.id
 
     def create(self, request, *args, **kwargs):
         """Override to use an editable serializer."""
@@ -172,3 +187,58 @@ class AuthorViewSet(viewsets.ModelViewSet, FollowViewActionMixin):
             context=context,
         )
         return Response(serializer.data, status=200)
+
+    @action(detail=True, methods=["get"], permission_classes=[AllowAny])
+    def profile_summary(self, request, pk=None):
+        """Public counts and funding totals for the author's profile header.
+
+        The figures are the same for every viewer and are cached per author.
+        The author's own user always gets fresh figures, which also refresh
+        the cache, so someone who just gave or published sees it on their
+        profile straight away.
+
+        When the author keeps what they gave private, other viewers get
+        ``given``, ``funded_count`` and ``gifts_count`` as null. The setting
+        is read on every request, so changing it takes effect at once.
+        """
+        author = self.get_object()
+
+        cache_key = f"author-{author.id}-profile-summary"
+        is_own_profile = self._is_own_profile(request, author)
+        summary = None if is_own_profile else cache.get(cache_key)
+        if summary is None:
+            summary = AuthorProfileSummaryService().get_summary(author)
+            cache.set(cache_key, summary, timeout=PROFILE_SUMMARY_CACHE_TIMEOUT)
+
+        if not (author.is_funding_given_public or is_own_profile):
+            summary = AuthorProfileSummaryService.hide_funding_given(summary)
+
+        return Response(
+            {**summary, "is_funding_given_public": author.is_funding_given_public},
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=True, methods=["get"], permission_classes=[AllowAny])
+    def funding_given(self, request, pk=None):
+        """The proposals and RFPs the author gave to, one row per work.
+
+        Rows are largest first and add up to the profile summary's ``given``.
+        Like ``profile_summary``, the list is the same for every viewer, is
+        cached per author, and is always fresh for the author themself. Only
+        the author may read it when they keep what they gave private.
+        """
+        author = self.get_object()
+
+        is_own_profile = self._is_own_profile(request, author)
+        if not (author.is_funding_given_public or is_own_profile):
+            raise PermissionDenied("This person keeps what they gave private.")
+
+        cache_key = f"author-{author.id}-funding-given"
+        rows = None if is_own_profile else cache.get(cache_key)
+        if rows is None:
+            rows = AuthorProfileSummaryService().get_funding_given(author)
+            cache.set(cache_key, rows, timeout=PROFILE_SUMMARY_CACHE_TIMEOUT)
+
+        paginator = FundingGivenPagination()
+        page = paginator.paginate_queryset(rows, request, view=self)
+        return paginator.get_paginated_response(page)
