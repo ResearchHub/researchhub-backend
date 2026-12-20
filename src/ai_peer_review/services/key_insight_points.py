@@ -5,16 +5,19 @@ A run gets the active points with their ids and answers keep, update or
 retire for each one, plus new points. Nothing is deleted:
 
 - Only an open point (``clear``, no reviewer answers) can be reworded.
-- The AI retires only open points. For a point a person acted on, a retire
-  sets ``fix_suggested_at`` and the editor decides.
-- A confirmed weakness the AI finds fixed is resolved without an editor,
-  with a ``fix_note`` quoting the fix. Its state stays ``confirmed``.
+- The AI retires open points. A weakness in review, waiting for review or
+  confirmed that the AI finds fixed is resolved without an editor, with a
+  ``fix_note`` quoting the fix: a point in review leaves its bounty and goes
+  back to ``clear``; a confirmed one stays ``confirmed``. Otherwise, for a
+  point a person acted on, a retire sets ``fix_suggested_at`` and the editor
+  decides.
 - At most ``MAX_ACTIVE_PER_TYPE`` active strengths and weaknesses; new points
   beyond that are dropped.
 - Only the first run fills the list. A later run adds a point only when the
   proposal update introduced it, or, for a weakness, when it is urgent
   (``filter_new_points``). Points added after an update are marked
-  ``new_in_update``. A resolved weakness leaves its spot empty.
+  ``new_in_update``, which the next update clears. A resolved weakness
+  leaves its spot empty.
 """
 
 import difflib
@@ -53,6 +56,13 @@ RETIRE = "retire"
 # Why a later run adds a point.
 INTRODUCED = "introduced"
 URGENT = "urgent"
+# Weaknesses the AI resolves by itself when an update fixes them, with a
+# quote: all but those reviewers did not confirm, which an editor decides.
+AUTO_RESOLVE_STATES = (
+    KeyInsightItemState.NEEDS_REVIEW,
+    KeyInsightItemState.IN_REVIEW,
+    KeyInsightItemState.CONFIRMED,
+)
 CHANGES_MAX = 20000
 
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
@@ -81,6 +91,9 @@ class RunStats:
     resolved: int = 0
     new: int = 0
     open: int = 0
+    # Bounties whose points in review this run resolved: their text is
+    # rewritten to list only the points still open.
+    resolved_bounty_ids: set[int] = field(default_factory=set)
 
 
 @dataclass
@@ -365,6 +378,12 @@ def apply_run_output(
     items = list(key_insight.items.prefetch_related("checks"))
     active = [item for item in items if item.is_active]
     changed: list[ProposalKeyInsightItem] = []
+    if new_in_update:
+        # "New in this update" marks only the latest update's points.
+        for item in items:
+            if item.new_in_update:
+                item.new_in_update = False
+                changed.append(item)
     new_labels = {
         (KeyInsightItemType.STRENGTH, _words(t.label)) for t in output.new_strengths
     } | {(KeyInsightItemType.WEAKNESS, _words(t.label)) for t in output.new_weaknesses}
@@ -394,16 +413,30 @@ def apply_run_output(
                 item.inactive_at = now
                 changed.append(item)
             elif (
-                item.state == KeyInsightItemState.CONFIRMED
+                item.state in AUTO_RESOLVE_STATES
                 and item.item_type == KeyInsightItemType.WEAKNESS
+                and reason == KeyInsightInactiveReason.RESOLVED
+                and fix_note
             ):
-                if reason == KeyInsightInactiveReason.RESOLVED and fix_note:
-                    stats.resolved += 1
-                    item.inactive_reason = reason
-                    item.inactive_at = now
-                    item.fix_note = fix_note
-                    item.fix_suggested_at = None
-                    changed.append(item)
+                # The update fixes a weakness that reviewers confirmed or
+                # have not decided yet: it resolves now, with the AI's quote,
+                # and frees its spot. A point in review leaves its bounty as
+                # when an editor accepts a fix; an editor can restore it.
+                stats.resolved += 1
+                item.inactive_reason = reason
+                item.inactive_at = now
+                item.fix_note = fix_note
+                item.fix_suggested_at = None
+                if item.state != KeyInsightItemState.CONFIRMED:
+                    item.state = KeyInsightItemState.CLEAR
+                    item.state_changed_by = None
+                    item.state_changed_at = now
+                    if item.bounty_id is not None:
+                        stats.resolved_bounty_ids.add(item.bounty_id)
+                changed.append(item)
+            elif item.state == KeyInsightItemState.CONFIRMED:
+                # Without a quote, a confirmed weakness stays as it is.
+                pass
             elif item.fix_suggested_at is None:
                 item.fix_suggested_at = now
                 item.fix_note = fix_note
@@ -425,6 +458,10 @@ def apply_run_output(
                 "description",
                 "section",
                 "reviewer_question",
+                "state",
+                "state_changed_by",
+                "state_changed_at",
+                "new_in_update",
                 "inactive_reason",
                 "inactive_at",
                 "fix_suggested_at",

@@ -35,6 +35,9 @@ from ai_peer_review.services.proposal_review_scoring import parse_json_response
 from ai_peer_review.services.proposal_review_service import (
     get_proposal_markdown,
 )
+from ai_peer_review.services.review_bounty_points import (
+    list_open_points_in_bounty_text,
+)
 from research_ai.services.tracing_service import trace_operation
 from researchhub_comment.constants.rh_comment_thread_types import COMMUNITY_REVIEW
 from researchhub_comment.models import RhCommentModel
@@ -267,6 +270,8 @@ class ProposalKeyInsightsService:
                     new_count=stats.new,
                     open_count=stats.open,
                 )
+                for bounty_id in stats.resolved_bounty_ids:
+                    list_open_points_in_bounty_text(bounty_id)
                 if editor_flow_enabled(review):
                     transaction.on_commit(lambda: _queue_auto_review_bounty(review.id))
 

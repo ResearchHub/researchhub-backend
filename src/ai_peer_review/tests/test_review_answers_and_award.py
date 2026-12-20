@@ -1,3 +1,4 @@
+import json
 import time
 from decimal import Decimal
 from unittest import TestCase as PlainTestCase
@@ -33,6 +34,7 @@ from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
 from reputation.models import Bounty, BountyFee
 from reputation.serializers import DynamicBountySerializer
+from researchhub_comment.constants.rh_comment_content_types import TIPTAP
 from researchhub_comment.models import RhCommentModel
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import (
@@ -606,6 +608,75 @@ class ResolvedInReviewTests(AnswersTestBase):
         self.assertEqual(
             data["resolved_key_insight_points"], [{"id": self.one.id, "label": "One"}]
         )
+
+    def _bounty_text(self, bounty):
+        comment = RhCommentModel.objects.get(pk=bounty.item_object_id)
+        return comment, json.dumps(comment.comment_content_json)
+
+    @ON
+    def test_the_bounty_text_asks_only_about_open_points(self):
+        # Arrange
+        bounty = self._open_bounty()
+
+        # Act
+        self._resolve(self.one)
+
+        # Assert
+        comment, text = self._bounty_text(bounty)
+        self.assertIn("Please check.", text)
+        self.assertIn("Reviewers are asked to check these points:", text)
+        self.assertIn("Two", text)
+        self.assertNotIn("One", text)
+        self.assertFalse(comment.is_edited)
+
+    @ON
+    def test_the_bounty_text_drops_the_list_once_every_point_is_resolved(self):
+        # Arrange
+        bounty = self._open_bounty()
+
+        # Act
+        self._resolve(self.one)
+        self._resolve(self.two)
+
+        # Assert
+        _comment, text = self._bounty_text(bounty)
+        self.assertIn("Please check.", text)
+        self.assertNotIn("Reviewers are asked", text)
+
+    @ON
+    def test_a_tiptap_bounty_text_asks_only_about_open_points(self):
+        # Arrange
+        self.client.force_authenticate(self.foundation)
+        response = self.client.post(
+            self._comments_url("create_comment_with_bounty"),
+            {
+                "comment_content_type": TIPTAP,
+                "comment_content_json": {
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Please check."}],
+                        }
+                    ],
+                },
+                "amount": 100,
+                "bounty_type": Bounty.Type.REVIEW,
+                "key_insight_item_ids": [self.one.id, self.two.id],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        bounty = Bounty.objects.get(unified_document=self.post.unified_document)
+
+        # Act
+        self._resolve(self.one)
+
+        # Assert
+        _comment, text = self._bounty_text(bounty)
+        self.assertIn("Please check.", text)
+        self.assertIn("Two", text)
+        self.assertNotIn("One", text)
 
     @ON
     def test_the_resolved_point_cannot_be_decided_or_go_on_a_new_bounty(self):
