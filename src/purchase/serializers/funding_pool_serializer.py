@@ -7,6 +7,7 @@ from purchase.related_models.constants import (
     MINIMUM_FUNDRAISE_CONTRIBUTION_AMOUNT_USD_CENTS,
 )
 from purchase.related_models.constants.currency import RSC, USD
+from purchase.related_models.constants.fundraise import USD_FUNDRAISE_FEE_PERCENT
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.services.funding_pool_contributors_service import (
     FundingPoolContributorsService,
@@ -25,6 +26,7 @@ FUNDING_POOL_AMOUNT_FIELDS = (
     "amount_holding",
     "amount_distributed",
     "amount_raised",
+    "amount_refunded",
     "status",
     "accepts_daf",
     "daf_amount_raised",
@@ -32,7 +34,7 @@ FUNDING_POOL_AMOUNT_FIELDS = (
     "daf_amount_distributed",
 )
 
-FUNDING_POOL_DETAIL_FIELDS = (*FUNDING_POOL_AMOUNT_FIELDS, "contributors")
+FUNDING_POOL_DETAIL_FIELDS = (*FUNDING_POOL_AMOUNT_FIELDS, "contributors", "donate_gg")
 
 # The user fields of each listed contributor.
 FUNDING_POOL_CONTRIBUTOR_FIELDS = {
@@ -101,11 +103,18 @@ class FundingPoolDistributeDafSerializer(serializers.Serializer):
     application_id = serializers.IntegerField()
 
 
+# Donate.gg reports what it pays an RFP after its own fee. Like DAF gifts, RFP
+# pages show what goes to the research, so our USD fee comes off.
+DONATE_GG_NET_SHARE = Decimal(100 - USD_FUNDRAISE_FEE_PERCENT) / 100
+
+
 class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
+    donate_gg = serializers.SerializerMethodField()
     created_by = serializers.SerializerMethodField()
     amount_holding = serializers.SerializerMethodField()
     amount_distributed = serializers.SerializerMethodField()
     amount_raised = serializers.SerializerMethodField()
+    amount_refunded = serializers.SerializerMethodField()
     accepts_daf = serializers.SerializerMethodField()
     daf_amount_raised = serializers.SerializerMethodField()
     daf_amount_holding = serializers.SerializerMethodField()
@@ -114,7 +123,7 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
 
     class Meta:
         model = FundingPool
-        fields = "__all__"
+        exclude = ("donate_gg_raised_usd", "donate_gg_live", "donate_gg_checked_at")
 
     def __init__(self, *args, **kwargs):
         # `contributors` runs queries per pool, so a caller has to name it in
@@ -124,6 +133,41 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
         super().__init__(*args, **kwargs)
         if requested is None or requested == "__all__":
             self.fields.pop("contributors", None)
+            self.fields.pop("donate_gg", None)
+
+    def get_donate_gg(self, pool):
+        if pool.donate_gg_live is None:
+            return None
+        to_rsc = _usd_to_rsc_or_none()
+        request = self.context.get("request")
+        is_moderator = bool(request and getattr(request.user, "moderator", False))
+        coins, named_usd = [], Decimal(0)
+        for coin in pool.donate_gg_coins.all():
+            unnamed = not (coin.name or coin.symbol)
+            if unnamed or not coin.raised_usd or (coin.hidden and not is_moderator):
+                continue
+            usd = coin.raised_usd * DONATE_GG_NET_SHARE
+            if not coin.hidden:
+                named_usd += usd
+            coins.append(
+                {
+                    "id": coin.id,
+                    "name": coin.name,
+                    "symbol": coin.symbol,
+                    "hidden": coin.hidden,
+                    "amount": _amount(usd, to_rsc),
+                }
+            )
+        coins.sort(key=lambda c: -c["amount"]["usd"])
+        total = pool.donate_gg_raised_usd * DONATE_GG_NET_SHARE
+        # The total is its coins' sum; this only guards against a mismatch.
+        other = max(Decimal(0), total - named_usd)
+        return {
+            "live": pool.donate_gg_live,
+            **_amount(total, to_rsc),
+            "coins": coins,
+            "other": _amount(other, to_rsc),
+        }
 
     def get_created_by(self, pool):
         context = self.context
@@ -152,6 +196,9 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
 
     def get_amount_distributed(self, pool):
         return self._amount_currency_dict(pool.amount_distributed)
+
+    def get_amount_refunded(self, pool):
+        return self._amount_currency_dict(pool.amount_refunded)
 
     def get_amount_raised(self, pool):
         """RSC raised plus DAF dollars, as one total in both currencies."""
@@ -231,3 +278,20 @@ def serialize_funding_pool_contributors(
         top.append(user_result)
 
     return {"total": summary["total"], "top": top}
+
+
+def _usd_to_rsc_or_none():
+    """A USD to RSC converter, or one that gives None without an exchange rate."""
+
+    def convert(usd):
+        try:
+            return RscExchangeRate.usd_to_rsc(usd) if usd else 0
+        except AttributeError:
+            return None
+
+    return convert
+
+
+def _amount(usd, to_rsc):
+    usd = float(usd)
+    return {"usd": usd, "rsc": to_rsc(usd)}

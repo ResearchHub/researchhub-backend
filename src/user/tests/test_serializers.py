@@ -72,6 +72,27 @@ class UserSerializersTests(TestCase):
         # Assert
         self.assertFalse(serializer.data["is_verified"])
 
+    def test_dynamic_serializer_ships_only_included_fields_in_order(self):
+        # Act
+        data = DynamicUserSerializer(
+            self.user, _include_fields=("last_name", "id", "first_name")
+        ).data
+
+        # Assert
+        self.assertEqual(list(data), ["id", "first_name", "last_name"])
+        self.assertEqual(data["first_name"], self.user.public_first_name)
+
+    def test_dynamic_serializer_excludes_from_included_fields(self):
+        # Act
+        data = DynamicUserSerializer(
+            self.user,
+            _include_fields=("id", "first_name"),
+            _exclude_fields=("first_name",),
+        ).data
+
+        # Assert
+        self.assertEqual(list(data), ["id"])
+
 
 def _image_upload(image_format, name="blob", content_type="image/png"):
     buffer = io.BytesIO()

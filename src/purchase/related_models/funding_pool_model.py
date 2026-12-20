@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.contrib.contenttypes.fields import GenericRelation
 from django.db import models
-from django.db.models import OuterRef, Q, Subquery, Sum
+from django.db.models import F, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce
 
 from utils.models import DefaultModel
@@ -21,7 +21,7 @@ class FundingPoolQuerySet(models.QuerySet):
                 funding_pool_id=OuterRef("pk"), is_refunded=False
             )
             .values("funding_pool_id")
-            .annotate(total=Sum("amount_cents"))
+            .annotate(total=Sum(F("amount_cents") - F("refunded_cents")))
             .values("total")
         )
         distributed = (
@@ -77,12 +77,25 @@ class FundingPool(DefaultModel):
         max_digits=19,
         db_comment="RSC distributed from the pool into proposal fundraises",
     )
+    amount_refunded = models.DecimalField(
+        default=0,
+        decimal_places=10,
+        max_digits=19,
+        db_comment="RSC returned from the pool to its contributors",
+    )
     status = models.CharField(
         choices=STATUS_CHOICES,
         default=OPEN,
         max_length=32,
         db_comment="Whether the pool accepts contributions and distributions",
     )
+    # Partner-reported lifetime donations, independent of allocatable balances.
+    donate_gg_raised_usd = models.DecimalField(
+        max_digits=19, decimal_places=6, default=0, editable=False
+    )
+    donate_gg_live = models.BooleanField(null=True, editable=False)
+    donate_gg_checked_at = models.DateTimeField(null=True, editable=False)
+
     purchases = GenericRelation(
         "purchase.Purchase",
         object_id_field="object_id",
@@ -135,7 +148,9 @@ class FundingPool(DefaultModel):
             in_pool | allocated_from_pool,
             is_refunded=False,
         ).aggregate(
-            raised=Coalesce(Sum("amount_cents", filter=in_pool), 0),
+            raised=Coalesce(
+                Sum(F("amount_cents") - F("refunded_cents"), filter=in_pool), 0
+            ),
             distributed=Coalesce(Sum("amount_cents", filter=allocated_from_pool), 0),
         )
         self._daf_totals_cache = (totals["raised"], totals["distributed"])
@@ -148,7 +163,8 @@ class FundingPool(DefaultModel):
         super().refresh_from_db(*args, **kwargs)
 
     def daf_raised_cents(self) -> int:
-        """Dollars (cents) given to this pool from donor-advised funds."""
+        """Dollars (cents) given to this pool from donor-advised funds, net of
+        dollars refunded to donors."""
         return self._daf_totals()[0]
 
     def daf_distributed_cents(self) -> int:

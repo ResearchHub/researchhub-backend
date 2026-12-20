@@ -24,8 +24,10 @@ from note.models import Note, NoteContent, parse_note_json
 from note.serializers import (
     DynamicNoteSerializer,
     NoteContentSerializer,
+    NoteHistoryEntrySerializer,
     NoteSerializer,
 )
+from note.services.note_history_service import note_history
 from researchhub.pagination import MediumPageLimitPagination
 from researchhub.settings import TESTING
 from researchhub_access_group.constants import (
@@ -52,6 +54,9 @@ from user.models import Organization
 from utils.prosemirror import BLOCK_EDITOR, parse_document
 
 logger = logging.getLogger(__name__)
+
+# Actions that only read a note: moderators and hub editors may open any note.
+READ_ACTIONS = frozenset({"retrieve", "versions"})
 
 # Draft values a published note no longer owns; its post does. `title` stays out
 # so a published note can still be renamed.
@@ -81,7 +86,7 @@ class NoteViewSet(ModelViewSet):
             | Q(organization__permissions__user=user)
             | Q(unified_document__permissions__user=user)
         )
-        if self.action == "retrieve" and user.is_moderator_or_editor():
+        if self.action in READ_ACTIONS and user.is_moderator_or_editor():
             notes = notes | self.queryset
         # distinct() is required: the permission joins duplicate rows.
         return (
@@ -105,9 +110,23 @@ class NoteViewSet(ModelViewSet):
         )
 
     def check_object_permissions(self, request, obj):
-        if self.action == "retrieve" and request.user.is_moderator_or_editor():
+        if self.action in READ_ACTIONS and request.user.is_moderator_or_editor():
             return
         super().check_object_permissions(request, obj)
+
+    @action(detail=True, methods=["get"])
+    def versions(self, request, pk=None):
+        """The note's version history, newest first, without content.
+
+        Bursts of editor autosaves fold into one entry (see
+        ``note_history``); each entry's ``id`` is a version readable at
+        ``note_content/<id>/``.
+        """
+        note = self.get_object()
+        entries = NoteHistoryEntrySerializer(note_history(note), many=True)
+        return Response(
+            {"latest_version": note.latest_version_id, "results": entries.data}
+        )
 
     @action(detail=False, methods=["get"], permission_classes=[IsAuthenticated])
     def accessible(self, request):

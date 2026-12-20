@@ -13,6 +13,7 @@ def x_user(user_id: str, username: str, followers: int, bio: str = "") -> dict:
         "description": bio,
         "public_metrics": {"followers_count": followers},
         "verified_type": "blue",
+        "profile_image_url": f"https://pbs.twimg.com/profile_images/{user_id}/a_normal.jpg",
     }
 
 
@@ -38,9 +39,9 @@ class FakeX(XClient):
     A watchlist query (``from:``) returns the posts of the authors it names,
     an intent query the ``intent`` posts; only posts newer than ``since_id``
     and older than ``until_id``, newest first, on one page unless
-    ``page_size`` splits them. ``lookup``
-    holds the posts read by id. ``refuse`` makes every request fail with that
-    error.
+    ``page_size`` splits them. ``lookup`` holds the posts read by id; a user
+    lookup finds ``users`` by handle. ``refuse`` makes every request fail
+    with that error.
     """
 
     def __init__(
@@ -71,6 +72,17 @@ class FakeX(XClient):
                 self.lookup[i] for i in params["ids"].split(",") if i in self.lookup
             ]
             return self._page(data)
+        if path == "users/by":
+            known = {u["username"].lower(): u for u in self.users.values()}
+            handles = params["usernames"].split(",")
+            reply = {"data": [known[h.lower()] for h in handles if h.lower() in known]}
+            missing = [h for h in handles if h.lower() not in known]
+            if missing:
+                reply["errors"] = [
+                    {"value": h, "parameter": "usernames", "title": "Not Found Error"}
+                    for h in missing
+                ]
+            return reply
         query = params["query"]
         if "from:" in query:
             if "is:reply" in query and "-is:reply" not in query:
@@ -114,7 +126,14 @@ class FakeX(XClient):
         }
 
     def searches(self) -> list[dict]:
-        return [params for path, params in self.calls if path != "tweets"]
+        return [
+            params for path, params in self.calls if path not in ("tweets", "users/by")
+        ]
+
+    def user_lookups(self) -> list[str]:
+        return [
+            params["usernames"] for path, params in self.calls if path == "users/by"
+        ]
 
     def lookups(self) -> list[str]:
         return [params["ids"] for path, params in self.calls if path == "tweets"]

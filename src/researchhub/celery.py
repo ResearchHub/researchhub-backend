@@ -35,6 +35,11 @@ QUEUE_REPUTATION = "reputation"
 # Scheduled tasks
 
 app.conf.beat_schedule = {
+    "purchase-sync-donate-gg-rfps": {
+        "task": "purchase.tasks.sync_donate_gg_rfps",
+        "schedule": crontab(minute=17),
+        "options": {"queue": QUEUE_EXTERNAL_REPORTING, "expires": 50 * 60},
+    },
     # Feed
     "feed-refresh-hot-scores": {
         "task": "feed.tasks.refresh_feed_hot_scores",
@@ -224,6 +229,11 @@ app.conf.beat_schedule = {
         },
     },
     # Research AI
+    "research-ai-refresh-researcher-profiles": {
+        "task": "research_ai.tasks.refresh_due_researcher_profiles",
+        "schedule": crontab(minute=35),
+        "options": {"queue": QUEUE_AGENTS, "expires": 55 * 60},
+    },
     "research-ai-reclaim-lost-agent-runs": {
         "task": "research_ai.tasks.reclaim_lost_agent_runs",
         "schedule": crontab(minute="*"),

@@ -59,8 +59,13 @@ from research_ai.services.notebook_chat.grant_tools import (
     SET_SELECTED_RFP,
 )
 from research_ai.services.notebook_chat.people_search_tools import FIND_PEOPLE
+from research_ai.services.notebook_chat.proposal_details_tools import (
+    READ_PROPOSAL_DETAILS,
+)
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     GET_RESEARCHER_PROFILE,
+    PROPOSE_OPENALEX_REMOVAL,
+    SUGGEST_OPENALEX_RECORDS,
 )
 from research_ai.services.notebook_chat.rfp_details_tools import (
     READ_RFP_DETAILS,
@@ -73,6 +78,11 @@ from research_ai.services.researcher_profile.openalex_tools import (
     GET_WORK_ABSTRACT,
     GET_WORK_FULLTEXT,
     SEARCH_WORK_FULLTEXT,
+)
+from research_ai.services.user_profile_tools import (
+    GET_GOOGLE_SCHOLAR_PROFILE,
+    GET_ORCID_RECORD,
+    GET_USER_PROFILE,
 )
 
 WEB_SEARCH = "web_search"
@@ -93,6 +103,7 @@ _LABELS = {
     GET_GRANT_DETAILS: "Read grant details",
     READ_SELECTED_RFP: "Read the selected RFP",
     SET_SELECTED_RFP: "Selected an RFP",
+    READ_PROPOSAL_DETAILS: "Read the proposal details",
     READ_RFP_DETAILS: "Read the RFP details",
     UPDATE_RFP_DETAILS: "Updated the RFP details",
     CoverImageToolset.SET_COVER_LOGO: "Set the cover logo",
@@ -111,6 +122,11 @@ _LABELS = {
     GET_WORK_ABSTRACT: "Read a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searched a paper",
     GET_RESEARCHER_PROFILE: "Read your researcher profile",
+    SUGGEST_OPENALEX_RECORDS: "Suggested OpenAlex records",
+    PROPOSE_OPENALEX_REMOVAL: "Proposed removing OpenAlex records",
+    GET_USER_PROFILE: "Read your profile",
+    GET_ORCID_RECORD: "Read your ORCID record",
+    GET_GOOGLE_SCHOLAR_PROFILE: "Read your Google Scholar profile",
     READ_ATTACHMENT: "Read an attached file",
     SEARCH_ATTACHMENT: "Searched attached files",
     VIEW_ATTACHMENT_PAGES: "Looked at pages of an attached file",
@@ -129,6 +145,7 @@ _ACTIVE_LABELS = {
     GET_GRANT_DETAILS: "Reading grant details",
     READ_SELECTED_RFP: "Reading the selected RFP",
     SET_SELECTED_RFP: "Selecting an RFP",
+    READ_PROPOSAL_DETAILS: "Reading the proposal details",
     READ_RFP_DETAILS: "Reading the RFP details",
     UPDATE_RFP_DETAILS: "Updating the RFP details",
     CoverImageToolset.SET_COVER_LOGO: "Setting the cover logo",
@@ -147,6 +164,11 @@ _ACTIVE_LABELS = {
     GET_WORK_ABSTRACT: "Reading a paper abstract",
     SEARCH_WORK_FULLTEXT: "Searching a paper",
     GET_RESEARCHER_PROFILE: "Reading your researcher profile",
+    SUGGEST_OPENALEX_RECORDS: "Looking up OpenAlex records",
+    PROPOSE_OPENALEX_REMOVAL: "Checking your OpenAlex records",
+    GET_USER_PROFILE: "Reading your profile",
+    GET_ORCID_RECORD: "Reading your ORCID record",
+    GET_GOOGLE_SCHOLAR_PROFILE: "Reading your Google Scholar profile",
     READ_ATTACHMENT: "Reading an attached file",
     SEARCH_ATTACHMENT: "Searching attached files",
     VIEW_ATTACHMENT_PAGES: "Looking at pages of an attached file",
@@ -332,6 +354,16 @@ def _public_tool_call(event: ToolCallEvent, execution_active: bool) -> dict:
         if isinstance(note_id, int):
             public["note_id"] = note_id
             public["note_title"] = str(result.get("title") or "")
+    if succeeded and event.tool == SUGGEST_OPENALEX_RECORDS:
+        # The app shows these with a button; only that click links them.
+        records = (event.result or {}).get("records")
+        if isinstance(records, list) and records:
+            public["openalex_records"] = records
+    if succeeded and event.tool == PROPOSE_OPENALEX_REMOVAL:
+        # Shown with a remove button; only that click removes them.
+        records = (event.result or {}).get("records")
+        if isinstance(records, list) and records:
+            public["openalex_removals"] = records
     if succeeded and event.tool in (SET_LIST, SET_FILTERS):
         # Tells a client its copy of the recruiting list is stale.
         version = (event.result or {}).get("version")

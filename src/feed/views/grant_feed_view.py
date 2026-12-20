@@ -58,7 +58,13 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
     filter_backends = [DjangoFilterBackend, FundOrderingFilter]
     is_grant_view = True
     DEFAULT_CACHE_TIMEOUT = FEED_CACHE_TIMEOUT
-    ordering_fields = ["newest", "upvotes", "most_applicants", "amount_raised"]
+    ordering_fields = [
+        "newest",
+        "upvotes",
+        "most_applicants",
+        "amount_raised",
+        "featured",
+    ]
     ordering = "newest"  # Default ordering
     # A card shows a row of up to three funders' faces, so each pool ships its
     # top three contributors along with the count of everyone who gave.
@@ -112,8 +118,9 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
         page = self.paginate_queryset(queryset)
 
         feed_entries = [
+            # The grant feed's entries carry no metrics, so none are counted.
             self.build_unsaved_feed_entry(
-                post, self._post_content_type, post.created_by
+                post, self._post_content_type, post.created_by, metrics={}
             )
             for post in page
         ]
@@ -136,6 +143,9 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
 
         prefetch_related = [
             "unified_document__hubs",
+            # Ordered, so the serializer's grants.first() reads this prefetch
+            # (and everything prefetched under it) instead of a fresh grant.
+            Prefetch("unified_document__grants", queryset=Grant.objects.order_by("id")),
             Prefetch(
                 "unified_document__grants__funding_pool",
                 queryset=FundingPool.objects.with_daf_totals(),
@@ -151,6 +161,8 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
                 "unified_document__grants__applications__preregistration_post__unified_document__fundraises",
                 queryset=Fundraise.objects.select_related("escrow").prefetch_related(
                     "nonprofit_links__nonprofit",
+                    # Read when ranking each grant's applications.
+                    "usd_contributions",
                 ),
             ),
         ]
@@ -279,7 +291,7 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
         page_items = view.paginate_queryset(queryset)
         feed_entries = [
             view.build_unsaved_feed_entry(
-                post, view._post_content_type, post.created_by
+                post, view._post_content_type, post.created_by, metrics={}
             )
             for post in page_items
         ]

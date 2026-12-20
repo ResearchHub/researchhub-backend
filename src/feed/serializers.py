@@ -32,7 +32,7 @@ from user.models import Author, User
 from user.services.funding_activity_service import FundingActivityService
 
 from .hot_score_utils import calculate_adjusted_score
-from .models import FeedEntry
+from .models import FeaturedItem, FeedEntry
 
 logger = logging.getLogger(__name__)
 
@@ -1745,3 +1745,61 @@ def _get_first_namespace_hub(obj: Any, hub_namespace: Hub.Namespace) -> Hub | No
         if hub:
             return hub
     return None
+
+
+class FeaturedItemSerializer(serializers.ModelSerializer):
+    """A featured RFP or proposal, with what the moderator page shows for it."""
+
+    type = serializers.CharField(source="item_type", read_only=True)
+    post_id = serializers.SerializerMethodField()
+    slug = serializers.SerializerMethodField()
+    title = serializers.SerializerMethodField()
+    image_url = serializers.SerializerMethodField()
+    organization = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FeaturedItem
+        fields = [
+            "id",
+            "type",
+            "position",
+            "unified_document_id",
+            "post_id",
+            "slug",
+            "title",
+            "image_url",
+            "organization",
+        ]
+        read_only_fields = fields
+
+    @staticmethod
+    def _post(item: FeaturedItem) -> ResearchhubPost | None:
+        posts = item.unified_document.posts.all()
+        return posts[0] if posts else None
+
+    def get_post_id(self, item: FeaturedItem) -> int | None:
+        post = self._post(item)
+        return post.id if post else None
+
+    def get_slug(self, item: FeaturedItem) -> str | None:
+        post = self._post(item)
+        return post.slug if post else None
+
+    def get_title(self, item: FeaturedItem) -> str | None:
+        post = self._post(item)
+        return post.title if post else None
+
+    def get_image_url(self, item: FeaturedItem) -> str | None:
+        post = self._post(item)
+        return post.get_image_url() if post else None
+
+    def get_organization(self, item: FeaturedItem) -> str | None:
+        """The RFP's organization, or the proposal author's name."""
+        if item.item_type == FeaturedItem.RFP:
+            grants = item.unified_document.grants.all()
+            return grants[0].organization if grants else None
+        post = self._post(item)
+        if post is None or post.created_by is None:
+            return None
+        user = post.created_by
+        return f"{user.public_first_name} {user.public_last_name}".strip() or None

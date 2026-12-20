@@ -567,6 +567,55 @@ class GrantFeedViewTests(APITestCase):
         # and funders the page holds.
         self.assertEqual(with_contributors, without_contributors + 1)
 
+    def _apply_with_funded_proposals(self, grant, count):
+        for i in range(count):
+            applicant = create_random_authenticated_user(
+                f"grant_feed_applicant_{grant.id}_{i}"
+            )
+            proposal = create_post(
+                created_by=applicant,
+                document_type=PREREGISTRATION,
+                title=f"Proposal {grant.id}-{i}",
+            )
+            Fundraise.objects.create(
+                created_by=applicant,
+                unified_document=proposal.unified_document,
+                status=Fundraise.COMPLETED,
+                goal_amount=100,
+            )
+            GrantApplication.objects.create(
+                grant=grant, preregistration_post=proposal, applicant=applicant
+            )
+
+    def test_list_queries_do_not_grow_with_grants_on_the_page(self):
+        # Arrange
+        RscExchangeRate.objects.create(
+            price_source=COIN_GECKO, rate=0.5, real_rate=0.5, target_currency=USD
+        )
+        self._apply_with_funded_proposals(self.closed_grant, 2)
+
+        def count_queries():
+            cache.clear()
+            with CaptureQueriesContext(connection) as ctx:
+                response = self.client.get(
+                    "/api/grant_feed/", {"status": "CLOSED", "page_size": 100}
+                )
+            self.assertEqual(response.status_code, 200)
+            return len(response.data["results"]), len(ctx.captured_queries)
+
+        count_queries()  # warm per-process caches (content types)
+        few_cards, few_card_queries = count_queries()
+        for i in range(4):
+            _, grant = self._create_grant_post(f"Closed {i}", "1000.00", Grant.CLOSED)
+            self._apply_with_funded_proposals(grant, 2)
+
+        # Act
+        many_cards, many_card_queries = count_queries()
+
+        # Assert
+        self.assertEqual(many_cards, few_cards + 4)
+        self.assertEqual(many_card_queries, few_card_queries)
+
     def test_cache_warm_pages_ship_pool_contributors(self):
         # Arrange
         pool = self._create_pool(self.open_grant)

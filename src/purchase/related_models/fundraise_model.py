@@ -176,6 +176,16 @@ class Fundraise(DefaultModel):
         rsc_contributions = list(rsc_contributions)
         usd_contributions = list(usd_contributions)
 
+        # One rate read per summary, not one per contribution and contributor:
+        # each read is a cache round trip, and a feed page sums many of these.
+        usd_per_rsc = None
+
+        def rsc_to_usd(amount):
+            nonlocal usd_per_rsc
+            if usd_per_rsc is None:
+                usd_per_rsc = RscExchangeRate.get_latest()
+            return amount * usd_per_rsc
+
         user_data = {}
         for contribution in rsc_contributions + usd_contributions:
             user_id = contribution.user_id
@@ -193,7 +203,7 @@ class Fundraise(DefaultModel):
             if contribution.rsc_usd_rate is not None:
                 usd_value = amount * contribution.rsc_usd_rate
             else:
-                usd_value = RscExchangeRate.rsc_to_usd(amount)
+                usd_value = rsc_to_usd(amount)
             user_data[contribution.user_id]["total_rsc"] += amount
             user_data[contribution.user_id]["total_rsc_usd_snapshot"] += usd_value
             user_data[contribution.user_id]["contributions"].append(
@@ -232,7 +242,7 @@ class Fundraise(DefaultModel):
 
         result = sorted(
             result,
-            key=lambda x: x.total_usd + RscExchangeRate.rsc_to_usd(x.total_rsc),
+            key=lambda x: x.total_usd + rsc_to_usd(x.total_rsc),
             reverse=True,
         )
 

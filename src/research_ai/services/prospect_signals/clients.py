@@ -5,6 +5,13 @@ from collections.abc import Iterator
 import requests
 
 X_API = "https://api.x.com/2"
+# The fields every user is read with, by post and by handle alike.
+X_USER_FIELDS = {
+    "user.fields": (
+        "name,username,description,public_metrics,verified,verified_type,"
+        "profile_image_url"
+    ),
+}
 # The fields every post is read with, by search and by id alike.
 X_POST_FIELDS = {
     "tweet.fields": (
@@ -13,7 +20,7 @@ X_POST_FIELDS = {
     # The quoted or replied-to post comes back too: without it "the biology
     # version of this" means nothing.
     "expansions": "author_id,referenced_tweets.id,referenced_tweets.id.author_id",
-    "user.fields": "name,username,description,public_metrics,verified,verified_type",
+    **X_USER_FIELDS,
 }
 X_MAX_IDS_PER_LOOKUP = 100
 X_TIMEOUT_SECONDS = 30
@@ -98,6 +105,16 @@ class XClient:
         for start in range(0, len(ids), X_MAX_IDS_PER_LOOKUP):
             chunk = ids[start : start + X_MAX_IDS_PER_LOOKUP]
             yield self.get("tweets", {"ids": ",".join(chunk), **X_POST_FIELDS})
+
+    def lookup_users(self, handles: list[str]) -> Iterator[dict]:
+        """Yield X's replies for these handles, a hundred at a time: the
+        users X knows in ``data``, the rest in ``errors``."""
+        for start in range(0, len(handles), X_MAX_IDS_PER_LOOKUP):
+            chunk = handles[start : start + X_MAX_IDS_PER_LOOKUP]
+            yield self.get(
+                "users/by",
+                {"usernames": ",".join(chunk), **X_USER_FIELDS},
+            )
 
 
 class GrokClient:

@@ -48,6 +48,7 @@ from research_ai.views.notebook_chat_views import (
     NotebookChatListCreateView,
     NotebookChatMessageView,
 )
+from research_ai.views.openalex_decision_views import OpenAlexDecisionView
 from research_ai.views.proposal_draft_views import (
     ProposalDraftCancelView,
     ProposalDraftCreateView,
@@ -56,6 +57,8 @@ from research_ai.views.proposal_draft_views import (
 from research_ai.views.prospect_views import (
     ProspectLeadDetailView,
     ProspectLeadListView,
+    ProspectPeopleView,
+    ProspectPersonView,
     ProspectRunsView,
     ProspectWatchlistAccountView,
     ProspectWatchlistView,
@@ -188,6 +191,10 @@ urlpatterns = [
         "notebook/notes/<int:note_id>/chats/<int:conversation_id>/cancel/",
         NotebookChatCancelView.as_view(),
     ),
+    path(
+        "executions/<int:execution_id>/openalex-decision/",
+        OpenAlexDecisionView.as_view(),
+    ),
     path("assistant/chats/", AssistantChatListCreateView.as_view()),
     path(
         "assistant/chats/<int:conversation_id>/",
@@ -201,6 +208,8 @@ urlpatterns = [
         "assistant/chats/<int:conversation_id>/cancel/",
         AssistantChatCancelView.as_view(),
     ),
+    path("prospects/people/", ProspectPeopleView.as_view()),
+    path("prospects/people/<str:username>/", ProspectPersonView.as_view()),
     path("prospects/leads/", ProspectLeadListView.as_view()),
     path("prospects/leads/<int:lead_id>/", ProspectLeadDetailView.as_view()),
     path("prospects/watchlist/", ProspectWatchlistView.as_view()),
