@@ -244,6 +244,23 @@ class AutoReviewBountyTests(APITestCase):
         self.assertEqual(Bounty.objects.count(), 1)
 
     @ON
+    def test_nothing_when_the_proposal_ever_had_any_bounty(self, _rate):
+        # Arrange: a cancelled bounty of another type
+        first = open_auto_review_bounty(self.review.id)
+        first.status = Bounty.CANCELLED
+        first.bounty_type = Bounty.Type.ANSWER
+        first.save(update_fields=["status", "bounty_type"])
+        ProposalKeyInsightItem.objects.update(bounty=None)
+        self._item("Found later")
+
+        # Act
+        again = open_auto_review_bounty(self.review.id)
+
+        # Assert
+        self.assertIsNone(again)
+        self.assertEqual(Bounty.objects.count(), 1)
+
+    @ON
     def test_nothing_without_an_active_weakness(self, _rate):
         # Arrange
         ProposalKeyInsightItem.objects.update(state=KeyInsightItemState.REMOVED)
