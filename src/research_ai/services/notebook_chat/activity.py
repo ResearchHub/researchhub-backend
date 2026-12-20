@@ -59,6 +59,9 @@ from research_ai.services.notebook_chat.grant_tools import (
     SET_SELECTED_RFP,
 )
 from research_ai.services.notebook_chat.people_search_tools import FIND_PEOPLE
+from research_ai.services.notebook_chat.proposal_details_tools import (
+    READ_PROPOSAL_DETAILS,
+)
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     GET_RESEARCHER_PROFILE,
     PROPOSE_OPENALEX_REMOVAL,
@@ -100,6 +103,7 @@ _LABELS = {
     GET_GRANT_DETAILS: "Read grant details",
     READ_SELECTED_RFP: "Read the selected RFP",
     SET_SELECTED_RFP: "Selected an RFP",
+    READ_PROPOSAL_DETAILS: "Read the proposal details",
     READ_RFP_DETAILS: "Read the RFP details",
     UPDATE_RFP_DETAILS: "Updated the RFP details",
     CoverImageToolset.SET_COVER_LOGO: "Set the cover logo",
@@ -141,6 +145,7 @@ _ACTIVE_LABELS = {
     GET_GRANT_DETAILS: "Reading grant details",
     READ_SELECTED_RFP: "Reading the selected RFP",
     SET_SELECTED_RFP: "Selecting an RFP",
+    READ_PROPOSAL_DETAILS: "Reading the proposal details",
     READ_RFP_DETAILS: "Reading the RFP details",
     UPDATE_RFP_DETAILS: "Updating the RFP details",
     CoverImageToolset.SET_COVER_LOGO: "Setting the cover logo",

@@ -256,6 +256,39 @@ class AssistantChatServiceTests(TestCase):
         self.assertEqual(updated[0]["label"], "Updated the RFP details")
         self.assertEqual(updated[0]["status"], "succeeded")
 
+    def test_run_turn_can_read_the_details_of_a_proposal_it_created(self):
+        # Arrange: the note only exists once the turn's first tool call ran.
+        execution, _delay = self._submit("Draft a proposal raising $25,000.")
+
+        def read_the_details():
+            note = Note.objects.get(title="Nasal IgA proposal")
+            return tool_turn("t2", "read_proposal_details", {"note_id": note.id})
+
+        # Act
+        self._run(
+            execution,
+            [
+                tool_turn(
+                    "t1",
+                    "create_note",
+                    {"title": "Nasal IgA proposal", "document_type": PREREGISTRATION},
+                ),
+                read_the_details,
+                text_turn("I created the proposal; its funding goal is not set yet."),
+            ],
+        )
+
+        # Assert
+        self.assertEqual(execution.status, AgentExecution.Status.SUCCEEDED)
+        self.assertIn("read_proposal_details", execution.system_prompt)
+        read = [
+            event
+            for event in self._activity(0)
+            if event.get("tool") == "read_proposal_details"
+        ]
+        self.assertEqual(read[0]["label"], "Read the proposal details")
+        self.assertEqual(read[0]["status"], "succeeded")
+
     def test_later_turns_see_the_created_notes_and_nothing_else(self):
         # Arrange: one note created by this chat, one the user owns otherwise.
         execution, _delay = self._submit()
