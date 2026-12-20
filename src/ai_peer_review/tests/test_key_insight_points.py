@@ -324,7 +324,7 @@ class ApplyRunOutputTests(TestCase):
         note = 'Methods now say "64 residents, 80% power".'
 
         # Act
-        stats = apply_run_output(
+        apply_run_output(
             self.ki,
             RunOutput(
                 retires={item.id: KeyInsightInactiveReason.RESOLVED},
@@ -340,7 +340,6 @@ class ApplyRunOutputTests(TestCase):
         self.assertEqual(item.inactive_reason, KeyInsightInactiveReason.RESOLVED)
         self.assertEqual(item.fix_note, note)
         self.assertIsNone(item.fix_suggested_at)
-        self.assertEqual(stats.resolved, 1)
 
     def test_fixed_point_waiting_for_review_is_resolved(self):
         # Arrange
@@ -368,7 +367,7 @@ class ApplyRunOutputTests(TestCase):
         budget.why = "introduced"
 
         # Act
-        stats = apply_run_output(
+        apply_run_output(
             self.ki,
             RunOutput(
                 retires={i.id: KeyInsightInactiveReason.RESOLVED for i in fixed},
@@ -382,7 +381,12 @@ class ApplyRunOutputTests(TestCase):
         # Assert
         added = self.ki.items.get(label="Budget over the cap")
         self.assertTrue(added.new_in_update)
-        self.assertEqual((stats.resolved, stats.new, stats.open), (2, 1, 4))
+        active = [
+            i
+            for i in self.ki.items.all()
+            if i.is_active and i.item_type == KeyInsightItemType.WEAKNESS
+        ]
+        self.assertEqual(len(active), 4)
 
     def test_an_update_clears_the_previous_new_marks(self):
         # Arrange

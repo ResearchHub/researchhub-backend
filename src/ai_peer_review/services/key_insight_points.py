@@ -86,11 +86,8 @@ class PointText:
 
 @dataclass
 class RunStats:
-    """How the weaknesses changed in one run."""
+    """What one run changed that the caller acts on."""
 
-    resolved: int = 0
-    new: int = 0
-    open: int = 0
     # Bounties whose points in review this run resolved: their text is
     # rewritten to list only the points still open.
     resolved_bounty_ids: set[int] = field(default_factory=set)
@@ -404,11 +401,6 @@ def apply_run_output(
                 reason = KeyInsightInactiveReason.OUTDATED
             fix_note = output.fix_notes.get(item.id, "")
             if is_open(item):
-                if (
-                    item.item_type == KeyInsightItemType.WEAKNESS
-                    and reason == KeyInsightInactiveReason.RESOLVED
-                ):
-                    stats.resolved += 1
                 item.inactive_reason = reason
                 item.inactive_at = now
                 changed.append(item)
@@ -422,7 +414,6 @@ def apply_run_output(
                 # have not decided yet: it resolves now, with the AI's quote,
                 # and frees its spot. A point in review leaves its bounty as
                 # when an editor accepts a fix; an editor can restore it.
-                stats.resolved += 1
                 item.inactive_reason = reason
                 item.inactive_at = now
                 item.fix_note = fix_note
@@ -492,8 +483,6 @@ def apply_run_output(
                 order=order,
                 new_in_update=new_in_update,
             )
-            if item_type == KeyInsightItemType.WEAKNESS:
-                stats.new += 1
             _set_text(new_item, text)
             new_items.append(new_item)
             taken.add(_words(text.label))
@@ -501,12 +490,4 @@ def apply_run_output(
             room -= 1
     if new_items:
         ProposalKeyInsightItem.objects.bulk_create(new_items)
-    stats.open = (
-        sum(
-            1
-            for item in active
-            if item.item_type == KeyInsightItemType.WEAKNESS and item.is_active
-        )
-        + stats.new
-    )
     return stats

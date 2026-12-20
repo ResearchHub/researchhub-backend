@@ -8,7 +8,6 @@ from django.utils import timezone
 from ai_peer_review.models import (
     ProposalKeyInsight,
     ProposalKeyInsightItem,
-    ProposalKeyInsightRun,
     ProposalReview,
     RecheckStatus,
     Status,
@@ -195,8 +194,7 @@ class ProposalKeyInsightsService:
             human = self._get_rhf_endorsed_human_reviews(review.unified_document)
             active, retired = self._points_for_prompt(key_insight)
             first_run = not active and not retired
-            previous_run = key_insight.runs.only("proposal_text").first()
-            previous_text = previous_run.proposal_text if previous_run else None
+            previous_text = key_insight.last_proposal_text
             is_update = previous_text is not None and previous_text != proposal_text
             system = get_proposal_key_insights_system_prompt()
             user = build_proposal_key_insights_user_prompt(
@@ -243,6 +241,7 @@ class ProposalKeyInsightsService:
                 key_insight.last_run_at = now
                 key_insight.rechecked_at = now
                 key_insight.recheck_status = RecheckStatus.DONE
+                key_insight.last_proposal_text = proposal_text
                 key_insight.save(
                     update_fields=[
                         "tldr",
@@ -256,19 +255,12 @@ class ProposalKeyInsightsService:
                         "last_run_at",
                         "rechecked_at",
                         "recheck_status",
+                        "last_proposal_text",
                         "updated_date",
                     ]
                 )
                 stats = apply_run_output(
                     key_insight, output, now, new_in_update=is_update
-                )
-                ProposalKeyInsightRun.objects.create(
-                    key_insight=key_insight,
-                    proposal_text=proposal_text,
-                    is_update=is_update,
-                    resolved_count=stats.resolved,
-                    new_count=stats.new,
-                    open_count=stats.open,
                 )
                 for bounty_id in stats.resolved_bounty_ids:
                     list_open_points_in_bounty_text(bounty_id)

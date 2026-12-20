@@ -9,7 +9,6 @@ from ai_peer_review.models import (
     KeyInsightItemType,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
-    ProposalKeyInsightRun,
     ProposalReview,
     RecheckStatus,
     Status,
@@ -289,10 +288,7 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         ]
         self.assertEqual([i.label for i in active], ["Smaller sample"])
         self.assertTrue(active[0].new_in_update)
-        run = ki.runs.first()
-        self.assertTrue(run.is_update)
-        self.assertEqual(run.proposal_text, "# Proposal\nSample of 20.")
-        self.assertEqual((run.resolved_count, run.new_count, run.open_count), (1, 1, 1))
+        self.assertEqual(ki.last_proposal_text, "# Proposal\nSample of 20.")
 
     def test_the_prompt_shows_what_the_update_changed(
         self, mock_bedrock, mock_markdown
@@ -340,8 +336,6 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         added = ki.items.get(label="Ethics approval missing")
         self.assertFalse(added.new_in_update)
         self.assertFalse(ki.items.filter(label="Claims an update").exists())
-        self.assertFalse(ki.runs.first().is_update)
-        self.assertEqual(ProposalKeyInsightRun.objects.count(), 2)
 
     def test_prompt_lists_current_and_retired_points(
         self, mock_bedrock, _mock_proposal_markdown
