@@ -288,7 +288,6 @@ class RunProposalKeyInsightsServiceTests(TestCase):
             i for i in ki.items.all() if i.is_active and i.item_type == "weakness"
         ]
         self.assertEqual([i.label for i in active], ["Smaller sample"])
-        self.assertTrue(active[0].new_in_update)
         self.assertEqual(ki.last_proposal_text, "# Proposal\nSample of 20.")
 
     def test_the_prompt_shows_what_the_update_changed(
@@ -364,7 +363,7 @@ class RunProposalKeyInsightsServiceTests(TestCase):
             ki.items.get(label="Budget over cap").state, KeyInsightItemState.CLEAR
         )
 
-    def test_without_an_update_only_an_urgent_weakness_is_added(
+    def test_without_an_update_only_a_major_weakness_is_added(
         self, mock_bedrock, mock_markdown
     ):
         # Arrange
@@ -381,7 +380,7 @@ class RunProposalKeyInsightsServiceTests(TestCase):
                     {
                         "label": "Ethics approval missing",
                         "description": "D",
-                        "why": "urgent",
+                        "why": "major",
                     },
                 ],
             }
@@ -390,8 +389,7 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         ki = self._first_run_then(mock_bedrock, mock_markdown, answer)
 
         # Assert
-        added = ki.items.get(label="Ethics approval missing")
-        self.assertFalse(added.new_in_update)
+        self.assertTrue(ki.items.filter(label="Ethics approval missing").exists())
         self.assertFalse(ki.items.filter(label="Claims an update").exists())
 
     def test_prompt_lists_current_and_retired_points(

@@ -434,13 +434,6 @@ class ProposalKeyInsightItem(DefaultModel):
         default="",
         db_comment="The AI's note after an award; a decided point's text stays.",
     )
-    new_in_update = models.BooleanField(
-        default=False,
-        db_comment=(
-            "Added by a run after a proposal update, because the update "
-            "introduced it or it is urgent."
-        ),
-    )
 
     class Meta:
         db_table = "ai_peer_review_proposal_key_insight_item"

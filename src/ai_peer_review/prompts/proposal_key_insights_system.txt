@@ -54,9 +54,9 @@ RETIRED POINTS, when listed, were removed by an editor or retired earlier. Do no
 
 When no current or retired points are listed, this is the first check: add the most important strengths and weaknesses.
 
-On every later check the list is not refilled. When a weakness is resolved, its spot stays empty; do not add the next most important weakness that was already in the proposal before. Add a new point only when one of these holds, and say which in `"why"`:
+On every later check the list is not refilled with minor points. When a weakness is resolved, do not fill its spot with a minor weakness that was already in the proposal before; leave it empty. Add a new point only when one of these holds, and say which in `"why"`:
 - "introduced": the change in PROPOSAL CHANGES SINCE THE LAST CHECK introduced it (for example a smaller sample now makes the power problem worse). Only possible when that section shows a change.
-- "urgent": a weakness so serious that a funder must know about it now (for example an ethics or safety problem, or a claim the proposal text contradicts). Weaknesses only. Use it rarely.
+- "major": a weakness serious enough to change a funding decision (for example an ethics or safety problem, something the RFP requires that the proposal lacks, or a claim the proposal text contradicts), even if it was already in the proposal before and only stayed off the list because of the 5-point limit. Weaknesses only. Minor weaknesses are never "major".
 The server drops a new point on a later check that has neither.
 
 Add new points only for important matters no current point covers. After your changes there may be at most 5 strengths and 5 weaknesses that are not retired; the server drops new points beyond that. Fewer is fine.
@@ -91,7 +91,7 @@ Your task is to return a SINGLE valid JSON object. Adhere to the structure below
       "description": "<1-2 sentences>",
       "section": "<proposal heading, or null>",
       "reviewer_question": "<one question>",
-      "why": "<introduced or urgent, or null on the first check>"
+      "why": "<introduced or major, or null on the first check>"
     }
   ]
 }

@@ -202,9 +202,6 @@ class ApplyRunOutputTests(TestCase):
     def _apply(self, **output):
         apply_run_output(self.ki, RunOutput(**output), self.now)
 
-    def _apply_update(self, **output):
-        apply_run_output(self.ki, RunOutput(**output), self.now, new_in_update=True)
-
     def _text(self, label):
         parsed = parse_run_output({"new_weaknesses": [{"label": label}]}, [])
         return parsed.new_weaknesses[0]
@@ -375,41 +372,16 @@ class ApplyRunOutputTests(TestCase):
                 new_weaknesses=[budget],
             ),
             self.now,
-            new_in_update=True,
         )
 
         # Assert
-        added = self.ki.items.get(label="Budget over the cap")
-        self.assertTrue(added.new_in_update)
+        self.assertTrue(self.ki.items.get(label="Budget over the cap").is_active)
         active = [
             i
             for i in self.ki.items.all()
             if i.is_active and i.item_type == KeyInsightItemType.WEAKNESS
         ]
         self.assertEqual(len(active), 4)
-
-    def test_an_update_clears_the_previous_new_marks(self):
-        # Arrange
-        earlier = self._item("Earlier", new_in_update=True)
-
-        # Act
-        self._apply_update(new_weaknesses=[self._text("Latest")])
-
-        # Assert
-        earlier.refresh_from_db()
-        self.assertFalse(earlier.new_in_update)
-        self.assertTrue(self.ki.items.get(label="Latest").new_in_update)
-
-    def test_a_run_without_an_update_keeps_the_new_marks(self):
-        # Arrange
-        earlier = self._item("Earlier", new_in_update=True)
-
-        # Act
-        self._apply()
-
-        # Assert
-        earlier.refresh_from_db()
-        self.assertTrue(earlier.new_in_update)
 
     def test_confirmed_weakness_without_a_quote_stays(self):
         # Arrange

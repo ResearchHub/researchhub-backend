@@ -151,7 +151,7 @@ class ProposalKeyInsightsService:
         ``summary_first`` / ``summary_second`` (and ``tldr`` for older clients).
         Points are never deleted (``key_insight_points``). Each run saves the
         proposal text it read; a later run sends the model what changed and
-        adds a point only when the update introduced it or it is urgent. With
+        adds a point only when the update introduced it or it is major. With
         ``force=False``,
         skips the LLM when a completed key insight already exists.
         """
@@ -260,9 +260,7 @@ class ProposalKeyInsightsService:
                         "updated_date",
                     ]
                 )
-                stats = apply_run_output(
-                    key_insight, output, now, new_in_update=is_update
-                )
+                stats = apply_run_output(key_insight, output, now)
                 relist = set(stats.resolved_bounty_ids)
                 # The first run's weaknesses wait for the automatic bounty.
                 if not first_run and editor_flow_enabled(review):

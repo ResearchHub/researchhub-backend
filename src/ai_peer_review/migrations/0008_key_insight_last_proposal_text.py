@@ -11,14 +11,6 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.AddField(
-            model_name="proposalkeyinsightitem",
-            name="new_in_update",
-            field=models.BooleanField(
-                db_comment="Added by a run after a proposal update, because the update introduced it or it is urgent.",
-                default=False,
-            ),
-        ),
-        migrations.AddField(
             model_name="proposalkeyinsight",
             name="last_proposal_text",
             field=models.TextField(

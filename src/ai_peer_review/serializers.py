@@ -96,7 +96,6 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
             "bounty_id",
             "checks",
             "ai_note",
-            "new_in_update",
             "decided_at",
             "created_date",
             "updated_date",

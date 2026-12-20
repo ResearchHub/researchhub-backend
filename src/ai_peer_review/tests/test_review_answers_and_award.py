@@ -732,7 +732,6 @@ class NewPointsToReviewTests(AnswersTestBase):
             item_type=KeyInsightItemType.WEAKNESS,
             label=label,
             reviewer_question="Is the budget within the cap?",
-            new_in_update=True,
         )
 
     @ON

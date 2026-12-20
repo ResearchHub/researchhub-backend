@@ -14,10 +14,9 @@ retire for each one, plus new points. Nothing is deleted:
 - At most ``MAX_ACTIVE_PER_TYPE`` active strengths and weaknesses; new points
   beyond that are dropped.
 - Only the first run fills the list. A later run adds a point only when the
-  proposal update introduced it, or, for a weakness, when it is urgent
-  (``filter_new_points``). Points added after an update are marked
-  ``new_in_update``, which the next update clears. A resolved weakness
-  leaves its spot empty.
+  proposal update introduced it, or, for a weakness, when it is major, even
+  if it was there before (``filter_new_points``). A minor weakness that was
+  there before never fills a resolved weakness's spot.
 """
 
 import difflib
@@ -55,7 +54,7 @@ RETIRE = "retire"
 
 # Why a later run adds a point.
 INTRODUCED = "introduced"
-URGENT = "urgent"
+MAJOR = "major"
 # Weaknesses the AI resolves by itself when an update fixes them, with a
 # quote: all but those reviewers did not confirm, which an editor decides.
 AUTO_RESOLVE_STATES = (
@@ -80,7 +79,7 @@ class PointText:
     description: str
     section: str | None
     reviewer_question: str | None
-    # A later run's reason for a new point: "introduced" or "urgent".
+    # A later run's reason for a new point: "introduced" or "major".
     why: str | None = None
 
 
@@ -176,7 +175,7 @@ def _point_text(row: object, headings: Sequence[str]) -> PointText | None:
         description=_text(row, "description", 2000),
         section=match_section(row.get("section"), headings),
         reviewer_question=_text(row, "reviewer_question", QUESTION_MAX) or None,
-        why=row.get("why") if row.get("why") in (INTRODUCED, URGENT) else None,
+        why=row.get("why") if row.get("why") in (INTRODUCED, MAJOR) else None,
     )
 
 
@@ -273,8 +272,8 @@ def filter_new_points(output: RunOutput, *, first_run: bool, is_update: bool) ->
     """
     Keep the new points a run may add. The first run adds any. A later run
     adds a point only when the proposal update introduced it, and a weakness
-    also when it is urgent, so a resolved weakness is not replaced by the
-    next one that was there from the start.
+    also when it is major, so a resolved weakness is not replaced by a minor
+    one that was there from the start.
     """
     if first_run:
         return
@@ -284,7 +283,7 @@ def filter_new_points(output: RunOutput, *, first_run: bool, is_update: bool) ->
     output.new_weaknesses = [
         t
         for t in output.new_weaknesses
-        if t.why == URGENT or (is_update and t.why == INTRODUCED)
+        if t.why == MAJOR or (is_update and t.why == INTRODUCED)
     ]
 
 
@@ -365,24 +364,15 @@ def apply_run_output(
     key_insight: ProposalKeyInsight,
     output: RunOutput,
     now: datetime,
-    *,
-    new_in_update: bool = False,
 ) -> RunStats:
     """
     Update, retire and add points from one run. Call inside the run's
-    transaction, after the key insights row is saved. ``new_in_update`` marks
-    the points added, because the run followed a proposal update.
+    transaction, after the key insights row is saved.
     """
     stats = RunStats()
     items = list(key_insight.items.prefetch_related("checks"))
     active = [item for item in items if item.is_active]
     changed: list[ProposalKeyInsightItem] = []
-    if new_in_update:
-        # "New in this update" marks only the latest update's points.
-        for item in items:
-            if item.new_in_update:
-                item.new_in_update = False
-                changed.append(item)
     new_labels = {
         (KeyInsightItemType.STRENGTH, _words(t.label)) for t in output.new_strengths
     } | {(KeyInsightItemType.WEAKNESS, _words(t.label)) for t in output.new_weaknesses}
@@ -454,7 +444,6 @@ def apply_run_output(
                 "state",
                 "state_changed_by",
                 "state_changed_at",
-                "new_in_update",
                 "inactive_reason",
                 "inactive_at",
                 "fix_suggested_at",
@@ -483,7 +472,6 @@ def apply_run_output(
                 key_insight=key_insight,
                 item_type=item_type,
                 order=order,
-                new_in_update=new_in_update,
             )
             _set_text(new_item, text)
             new_items.append(new_item)
