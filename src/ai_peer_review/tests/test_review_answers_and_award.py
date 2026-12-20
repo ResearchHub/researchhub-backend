@@ -617,6 +617,9 @@ class ResolvedInReviewTests(AnswersTestBase):
     def test_the_bounty_text_asks_only_about_open_points(self):
         # Arrange
         bounty = self._open_bounty()
+        self._opened_at = RhCommentModel.objects.get(
+            pk=bounty.item_object_id
+        ).updated_date
 
         # Act
         self._resolve(self.one)
@@ -627,7 +630,9 @@ class ResolvedInReviewTests(AnswersTestBase):
         self.assertIn("Reviewers are asked to check these points:", text)
         self.assertIn("Two", text)
         self.assertNotIn("One", text)
-        self.assertFalse(comment.is_edited)
+        self.assertEqual(comment.updated_date, self._opened_at)
+        stored = json.loads(comment.comment_content_src.read())
+        self.assertEqual(stored, comment.comment_content_json)
 
     @ON
     def test_the_bounty_text_drops_the_list_once_every_point_is_resolved(self):

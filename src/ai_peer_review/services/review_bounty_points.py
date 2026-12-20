@@ -16,6 +16,7 @@ Key insight points on a review bounty, behind the editor flow setting.
 import json
 from dataclasses import dataclass, field
 
+from django.core.files.base import ContentFile
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -291,12 +292,20 @@ def list_open_points_in_bounty_text(bounty_id: int) -> bool:
     new_content = data["comment_content_json"]
     if new_content == content:
         return False
-    # update() leaves updated_date alone: the bounty is not shown as edited.
+    # The stored text file is written without saving the comment, and both
+    # fields go in with update(), which leaves updated_date alone: the bounty
+    # is not shown as edited. (update_comment_content() saves the comment.)
+    thread = comment.thread
+    comment.comment_content_src.save(
+        f"RH-THREAD-{thread.id}-COMMENT-{comment.id}-user-{comment.created_by_id}.txt",
+        ContentFile(json.dumps(new_content).encode("utf8")),
+        save=False,
+    )
     RhCommentModel.objects.filter(pk=comment.pk).update(
-        comment_content_json=new_content
+        comment_content_json=new_content,
+        comment_content_src=comment.comment_content_src.name,
     )
     comment.comment_content_json = new_content
-    comment.update_comment_content()
     return True
 
 
