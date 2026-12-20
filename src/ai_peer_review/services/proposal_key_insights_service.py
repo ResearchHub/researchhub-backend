@@ -36,6 +36,7 @@ from ai_peer_review.services.proposal_review_service import (
 )
 from ai_peer_review.services.review_bounty_points import (
     list_open_points_in_bounty_text,
+    send_new_points_to_review,
 )
 from research_ai.services.tracing_service import trace_operation
 from researchhub_comment.constants.rh_comment_thread_types import COMMUNITY_REVIEW
@@ -262,7 +263,13 @@ class ProposalKeyInsightsService:
                 stats = apply_run_output(
                     key_insight, output, now, new_in_update=is_update
                 )
-                for bounty_id in stats.resolved_bounty_ids:
+                relist = set(stats.resolved_bounty_ids)
+                # The first run's weaknesses wait for the automatic bounty.
+                if not first_run and editor_flow_enabled(review):
+                    joined = send_new_points_to_review(review, stats.new_weakness_ids)
+                    if joined is not None:
+                        relist.add(joined)
+                for bounty_id in relist:
                     list_open_points_in_bounty_text(bounty_id)
                 if editor_flow_enabled(review):
                     transaction.on_commit(lambda: _queue_auto_review_bounty(review.id))

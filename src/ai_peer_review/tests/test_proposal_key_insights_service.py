@@ -2,10 +2,11 @@ import json
 from unittest.mock import patch
 
 from django.contrib.contenttypes.models import ContentType
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.renderers import JSONRenderer
 
 from ai_peer_review.models import (
+    KeyInsightItemState,
     KeyInsightItemType,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
@@ -306,6 +307,62 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         user_prompt = mock_bedrock.return_value.invoke.call_args.args[1]
         self.assertIn("PROPOSAL CHANGES SINCE THE LAST CHECK:", user_prompt)
         self.assertIn("-Sample of 40.\n+Sample of 20.", user_prompt)
+
+    @override_settings(AI_REVIEW_EDITOR_FLOW="on")
+    def test_a_weakness_an_update_adds_goes_to_review(
+        self, mock_bedrock, mock_markdown
+    ):
+        # Arrange
+        def answer(weak_x):
+            return {
+                "summary_first": "S.",
+                "current": [{"id": weak_x.id, "action": "keep"}],
+                "new_weaknesses": [
+                    {
+                        "label": "Budget over cap",
+                        "description": "D",
+                        "why": "introduced",
+                    }
+                ],
+            }
+
+        # Act
+        ki = self._first_run_then(
+            mock_bedrock, mock_markdown, answer, "# Proposal\nBudget $20,000."
+        )
+
+        # Assert: no bounty is open, so it waits for the next one
+        self.assertEqual(
+            ki.items.get(label="Budget over cap").state,
+            KeyInsightItemState.NEEDS_REVIEW,
+        )
+        self.assertEqual(ki.items.get(label="Weak X").state, KeyInsightItemState.CLEAR)
+
+    def test_with_the_flow_off_a_new_weakness_stays_clear(
+        self, mock_bedrock, mock_markdown
+    ):
+        # Arrange
+        def answer(weak_x):
+            return {
+                "summary_first": "S.",
+                "new_weaknesses": [
+                    {
+                        "label": "Budget over cap",
+                        "description": "D",
+                        "why": "introduced",
+                    }
+                ],
+            }
+
+        # Act
+        ki = self._first_run_then(
+            mock_bedrock, mock_markdown, answer, "# Proposal\nBudget $20,000."
+        )
+
+        # Assert
+        self.assertEqual(
+            ki.items.get(label="Budget over cap").state, KeyInsightItemState.CLEAR
+        )
 
     def test_without_an_update_only_an_urgent_weakness_is_added(
         self, mock_bedrock, mock_markdown

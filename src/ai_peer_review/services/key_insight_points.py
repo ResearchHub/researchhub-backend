@@ -91,6 +91,8 @@ class RunStats:
     # Bounties whose points in review this run resolved: their text is
     # rewritten to list only the points still open.
     resolved_bounty_ids: set[int] = field(default_factory=set)
+    # Weaknesses this run added: after the first run they go to review.
+    new_weakness_ids: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -490,4 +492,9 @@ def apply_run_output(
             room -= 1
     if new_items:
         ProposalKeyInsightItem.objects.bulk_create(new_items)
+        stats.new_weakness_ids = [
+            item.id
+            for item in new_items
+            if item.item_type == KeyInsightItemType.WEAKNESS
+        ]
     return stats

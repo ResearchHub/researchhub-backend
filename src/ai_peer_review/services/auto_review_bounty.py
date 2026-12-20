@@ -5,8 +5,9 @@ setting.
 When key insights finish and the proposal has never had a bounty of any kind
 (open, closed, expired or awarded), the Foundation account opens one: $150 in
 RSC for 30 days, asking reviewers to check every active weakness. It happens
-at most once per proposal: once any bounty exists, later runs never open one,
-and weaknesses found after it opened stay off it.
+at most once per proposal: once any bounty exists, later runs never open one.
+Weaknesses a later run finds join the open bounty
+(``review_bounty_points.send_new_points_to_review``).
 
 It opens unpaid: the Foundation pays at the first award
 (``reputation.services.pay_on_award_service``).

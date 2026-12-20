@@ -5,7 +5,9 @@ Key insight points on a review bounty, behind the editor flow setting.
   from the key insights. After the first key insights the Foundation opens
   one by itself with every weakness (``auto_review_bounty``). The points go
   ``in_review`` and link to it, and the bounty's text lists them with their
-  questions. Points are fixed once the bounty exists.
+  questions.
+- A weakness a later run adds goes to review too: onto the open bounty, whose
+  text then lists it, or ``needs_review`` when no bounty is open.
 - One open review bounty per proposal.
 - When the bounty expires or is cancelled, its points go back to
   ``needs_review`` and can go on the next bounty.
@@ -336,6 +338,43 @@ def prepare_new_bounty_points(
     if open_review_bounty(points.review.unified_document_id) is not None:
         raise _error("A review bounty is already open on this proposal.")
     return points
+
+
+def send_new_points_to_review(
+    review: ProposalReview, item_ids: list[int]
+) -> int | None:
+    """
+    Put weaknesses a later run added in review: on the proposal's open review
+    bounty, so reviewers who come next answer them, or ``needs_review`` for
+    the next bounty when none is open. The id of the bounty they joined, whose
+    text must then list them; None otherwise.
+    """
+    items = list(
+        ProposalKeyInsightItem.objects.select_for_update()
+        .filter(
+            pk__in=item_ids,
+            key_insight__proposal_review=review,
+            state=KeyInsightItemState.CLEAR,
+            inactive_reason="",
+        )
+        .order_by("order", "id")
+    )
+    if not items:
+        return None
+    bounty = open_review_bounty(review.unified_document_id)
+    if bounty is not None:
+        _link(BountyPoints(review=review, items=items), bounty, None)
+        return bounty.id
+    now = timezone.now()
+    for item in items:
+        item.state = KeyInsightItemState.NEEDS_REVIEW
+        item.state_changed_by = None
+        item.state_changed_at = now
+        item.updated_date = now
+    ProposalKeyInsightItem.objects.bulk_update(
+        items, ["state", "state_changed_by", "state_changed_at", "updated_date"]
+    )
+    return None
 
 
 def link_new_bounty_points(points: BountyPoints | None, bounty: Bounty, user) -> None:

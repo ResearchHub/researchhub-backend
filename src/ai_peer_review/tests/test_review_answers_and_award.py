@@ -29,6 +29,10 @@ from ai_peer_review.services.key_insight_points import (
     current_points_prompt_text,
     parse_run_output,
 )
+from ai_peer_review.services.review_bounty_points import (
+    list_open_points_in_bounty_text,
+    send_new_points_to_review,
+)
 from purchase.models import Grant, GrantApplication, Purchase
 from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
@@ -717,6 +721,56 @@ class ResolvedInReviewTests(AnswersTestBase):
         # Assert
         self.assertEqual(decide.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(reopen.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class NewPointsToReviewTests(AnswersTestBase):
+    """A weakness a later key insights run adds goes to review."""
+
+    def _new_point(self, label):
+        return ProposalKeyInsightItem.objects.create(
+            key_insight=self.key_insight,
+            item_type=KeyInsightItemType.WEAKNESS,
+            label=label,
+            reviewer_question="Is the budget within the cap?",
+            new_in_update=True,
+        )
+
+    @ON
+    def test_it_joins_the_open_bounty_and_its_text(self):
+        # Arrange
+        bounty = self._open_bounty()
+        comment = RhCommentModel.objects.get(pk=bounty.item_object_id)
+        opened_at = comment.updated_date
+        point = self._new_point("Budget over cap")
+
+        # Act
+        joined = send_new_points_to_review(self.review, [point.id])
+        list_open_points_in_bounty_text(joined)
+
+        # Assert
+        point.refresh_from_db()
+        self.assertEqual(joined, bounty.id)
+        self.assertEqual(point.state, KeyInsightItemState.IN_REVIEW)
+        self.assertEqual(point.bounty_id, bounty.id)
+        comment.refresh_from_db()
+        text = json.dumps(comment.comment_content_json)
+        for label in ("One", "Two", "Budget over cap", "Is the budget within the cap?"):
+            self.assertIn(label, text)
+        self.assertEqual(comment.updated_date, opened_at)
+
+    @ON
+    def test_without_an_open_bounty_it_waits_for_the_next_one(self):
+        # Arrange
+        point = self._new_point("Budget over cap")
+
+        # Act
+        joined = send_new_points_to_review(self.review, [point.id])
+
+        # Assert
+        point.refresh_from_db()
+        self.assertIsNone(joined)
+        self.assertEqual(point.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertIsNone(point.bounty_id)
 
 
 @patch("ai_peer_review.services.key_insight_check_summary_service.BedrockLLMService")
