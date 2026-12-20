@@ -308,6 +308,44 @@ class ProposalKeyInsight(DefaultModel):
         return f"ProposalKeyInsight review={self.proposal_review_id} ({self.status})"
 
 
+class ProposalKeyInsightRun(DefaultModel):
+    """
+    One completed key-insights run: the proposal text it read, and how the
+    weaknesses changed ("2 resolved, 1 new, 3 open").
+    """
+
+    key_insight = models.ForeignKey(
+        ProposalKeyInsight,
+        on_delete=models.CASCADE,
+        related_name="runs",
+    )
+    proposal_text = models.TextField(
+        blank=True,
+        default="",
+        db_comment="The proposal text this run read, to see what an update changed.",
+    )
+    is_update = models.BooleanField(
+        default=False,
+        db_comment="The proposal text changed since the run before.",
+    )
+    resolved_count = models.PositiveSmallIntegerField(
+        default=0, db_comment="Weaknesses this run resolved."
+    )
+    new_count = models.PositiveSmallIntegerField(
+        default=0, db_comment="Weaknesses this run added."
+    )
+    open_count = models.PositiveSmallIntegerField(
+        default=0, db_comment="Active weaknesses after this run."
+    )
+
+    class Meta:
+        db_table = "ai_peer_review_proposal_key_insight_run"
+        ordering = ["-created_date", "-id"]
+
+    def __str__(self):
+        return f"ProposalKeyInsightRun key_insight={self.key_insight_id}"
+
+
 class KeyInsightItemState(models.TextChoices):
     """
     Editor and review state of a key insight.
@@ -428,6 +466,13 @@ class ProposalKeyInsightItem(DefaultModel):
         blank=True,
         default="",
         db_comment="The AI's note after an award; a decided point's text stays.",
+    )
+    new_in_update = models.BooleanField(
+        default=False,
+        db_comment=(
+            "Added by a run after a proposal update, because the update "
+            "introduced it or it is urgent."
+        ),
     )
 
     class Meta:

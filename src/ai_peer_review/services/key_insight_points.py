@@ -11,8 +11,13 @@ retire for each one, plus new points. Nothing is deleted:
   with a ``fix_note`` quoting the fix. Its state stays ``confirmed``.
 - At most ``MAX_ACTIVE_PER_TYPE`` active strengths and weaknesses; new points
   beyond that are dropped.
+- Only the first run fills the list. A later run adds a point only when the
+  proposal update introduced it, or, for a weakness, when it is urgent
+  (``filter_new_points``). Points added after an update are marked
+  ``new_in_update``. A resolved weakness leaves its spot empty.
 """
 
+import difflib
 import html
 import logging
 import re
@@ -45,6 +50,11 @@ KEEP = "keep"
 UPDATE = "update"
 RETIRE = "retire"
 
+# Why a later run adds a point.
+INTRODUCED = "introduced"
+URGENT = "urgent"
+CHANGES_MAX = 20000
+
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 _BOLD_LINE_RE = re.compile(r"^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*:?\s*$")
 _HTML_HEADING_RE = re.compile(
@@ -60,6 +70,17 @@ class PointText:
     description: str
     section: str | None
     reviewer_question: str | None
+    # A later run's reason for a new point: "introduced" or "urgent".
+    why: str | None = None
+
+
+@dataclass
+class RunStats:
+    """How the weaknesses changed in one run."""
+
+    resolved: int = 0
+    new: int = 0
+    open: int = 0
 
 
 @dataclass
@@ -143,6 +164,7 @@ def _point_text(row: object, headings: Sequence[str]) -> PointText | None:
         description=_text(row, "description", 2000),
         section=match_section(row.get("section"), headings),
         reviewer_question=_text(row, "reviewer_question", QUESTION_MAX) or None,
+        why=row.get("why") if row.get("why") in (INTRODUCED, URGENT) else None,
     )
 
 
@@ -232,6 +254,52 @@ def parse_run_output(data: dict[str, Any], headings: Sequence[str]) -> RunOutput
     return out
 
 
+# New points after the first run
+
+
+def filter_new_points(output: RunOutput, *, first_run: bool, is_update: bool) -> None:
+    """
+    Keep the new points a run may add. The first run adds any. A later run
+    adds a point only when the proposal update introduced it, and a weakness
+    also when it is urgent, so a resolved weakness is not replaced by the
+    next one that was there from the start.
+    """
+    if first_run:
+        return
+    output.new_strengths = [
+        t for t in output.new_strengths if is_update and t.why == INTRODUCED
+    ]
+    output.new_weaknesses = [
+        t
+        for t in output.new_weaknesses
+        if t.why == URGENT or (is_update and t.why == INTRODUCED)
+    ]
+
+
+def proposal_changes_text(previous: str | None, current: str) -> str:
+    """
+    For the prompt: what changed in the proposal since the last run, as a
+    diff. Empty when there was no earlier run with saved text.
+    """
+    if previous is None:
+        return ""
+    if previous == current:
+        return "The proposal text has not changed since the last check."
+    diff = "\n".join(
+        difflib.unified_diff(
+            previous.splitlines(),
+            current.splitlines(),
+            "before",
+            "after",
+            n=1,
+            lineterm="",
+        )
+    )
+    if len(diff) > CHANGES_MAX:
+        diff = diff[:CHANGES_MAX] + "\n[TRUNCATED FOR LENGTH]"
+    return diff
+
+
 # The points sent to the model
 
 
@@ -285,11 +353,15 @@ def apply_run_output(
     key_insight: ProposalKeyInsight,
     output: RunOutput,
     now: datetime,
-) -> None:
+    *,
+    new_in_update: bool = False,
+) -> RunStats:
     """
     Update, retire and add points from one run. Call inside the run's
-    transaction, after the key insights row is saved.
+    transaction, after the key insights row is saved. ``new_in_update`` marks
+    the points added, because the run followed a proposal update.
     """
+    stats = RunStats()
     items = list(key_insight.items.prefetch_related("checks"))
     active = [item for item in items if item.is_active]
     changed: list[ProposalKeyInsightItem] = []
@@ -313,6 +385,11 @@ def apply_run_output(
                 reason = KeyInsightInactiveReason.OUTDATED
             fix_note = output.fix_notes.get(item.id, "")
             if is_open(item):
+                if (
+                    item.item_type == KeyInsightItemType.WEAKNESS
+                    and reason == KeyInsightInactiveReason.RESOLVED
+                ):
+                    stats.resolved += 1
                 item.inactive_reason = reason
                 item.inactive_at = now
                 changed.append(item)
@@ -321,6 +398,7 @@ def apply_run_output(
                 and item.item_type == KeyInsightItemType.WEAKNESS
             ):
                 if reason == KeyInsightInactiveReason.RESOLVED and fix_note:
+                    stats.resolved += 1
                     item.inactive_reason = reason
                     item.inactive_at = now
                     item.fix_note = fix_note
@@ -372,8 +450,13 @@ def apply_run_output(
             if _words(text.label) in taken:
                 continue
             new_item = ProposalKeyInsightItem(
-                key_insight=key_insight, item_type=item_type, order=order
+                key_insight=key_insight,
+                item_type=item_type,
+                order=order,
+                new_in_update=new_in_update,
             )
+            if item_type == KeyInsightItemType.WEAKNESS:
+                stats.new += 1
             _set_text(new_item, text)
             new_items.append(new_item)
             taken.add(_words(text.label))
@@ -381,3 +464,12 @@ def apply_run_output(
             room -= 1
     if new_items:
         ProposalKeyInsightItem.objects.bulk_create(new_items)
+    stats.open = (
+        sum(
+            1
+            for item in active
+            if item.item_type == KeyInsightItemType.WEAKNESS and item.is_active
+        )
+        + stats.new
+    )
+    return stats

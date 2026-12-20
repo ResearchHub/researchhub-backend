@@ -96,6 +96,7 @@ class ProposalKeyInsightItemSerializer(serializers.ModelSerializer):
             "bounty_id",
             "checks",
             "ai_note",
+            "new_in_update",
             "decided_at",
             "created_date",
             "updated_date",
@@ -195,6 +196,7 @@ class ProposalKeyInsightSerializer(serializers.ModelSerializer):
             data["weakness_counts"] = _weakness_counts(instance.items.all())
             if _view(self.context) != KeyInsightView.FULL:
                 data["weakness_counts"].pop("fix_suggested")
+            data["updates"] = _updates(instance)
         full = _view(self.context) == KeyInsightView.FULL
         data["facts"] = _visible_facts(instance.facts, full)
         return data
@@ -215,6 +217,26 @@ def _weakness_counts(items) -> dict[str, int]:
             1 for i in weaknesses if i.is_active and i.fix_suggested_at is not None
         ),
     }
+
+
+UPDATES_MAX = 20
+
+
+def _updates(key_insight) -> list[dict]:
+    """
+    One line per proposal update, newest first: "2 resolved, 1 new, 3 open"
+    for the weaknesses.
+    """
+    runs = key_insight.runs.filter(is_update=True).defer("proposal_text")
+    return [
+        {
+            "at": run.created_date.isoformat(),
+            "resolved": run.resolved_count,
+            "new": run.new_count,
+            "open": run.open_count,
+        }
+        for run in runs[:UPDATES_MAX]
+    ]
 
 
 def _visible_facts(facts, full: bool) -> list[dict]:

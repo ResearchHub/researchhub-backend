@@ -32,6 +32,7 @@ def build_proposal_key_insights_user_prompt(
     human_reviews_text: str = "",
     current_points_text: str = "",
     retired_points_text: str = "",
+    proposal_changes_text: str = "",
 ) -> str:
     """
     User message for the key-insights pass: proposal, RFP, AI review
@@ -64,7 +65,13 @@ def build_proposal_key_insights_user_prompt(
     retired = ""
     if retired_points_text and retired_points_text.strip():
         retired = f"\n\nRETIRED POINTS:\n{retired_points_text.strip()[:6000]}\n"
-    return f"PROPOSAL TEXT:\n{text}{rfp}{ai}{human}{current}{retired}"
+    changes = ""
+    if proposal_changes_text and proposal_changes_text.strip():
+        changes = (
+            "\n\nPROPOSAL CHANGES SINCE THE LAST CHECK:\n"
+            f"{proposal_changes_text.strip()}\n"
+        )
+    return f"PROPOSAL TEXT:\n{text}{rfp}{ai}{human}{current}{retired}{changes}"
 
 
 def get_openai_web_context_system_prompt() -> str:

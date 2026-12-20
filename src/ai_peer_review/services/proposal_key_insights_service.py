@@ -8,6 +8,7 @@ from django.utils import timezone
 from ai_peer_review.models import (
     ProposalKeyInsight,
     ProposalKeyInsightItem,
+    ProposalKeyInsightRun,
     ProposalReview,
     RecheckStatus,
     Status,
@@ -19,10 +20,11 @@ from ai_peer_review.prompts.proposal_review_prompts import (
 from ai_peer_review.services.bedrock_llm_service import BedrockLLMService
 from ai_peer_review.services.editor_flow import editor_flow_enabled, merge_facts
 from ai_peer_review.services.key_insight_points import (
-    DECIDED_STATES,
     apply_run_output,
     current_points_prompt_text,
+    filter_new_points,
     parse_run_output,
+    proposal_changes_text,
     proposal_headings,
     retired_points_prompt_text,
 )
@@ -144,7 +146,10 @@ class ProposalKeyInsightsService:
         The prompt also lists the points already on the page. The model answers
         keep, update or retire for each, plus new points; the summary goes to
         ``summary_first`` / ``summary_second`` (and ``tldr`` for older clients).
-        Points are never deleted (``key_insight_points``). With ``force=False``,
+        Points are never deleted (``key_insight_points``). Each run saves the
+        proposal text it read; a later run sends the model what changed and
+        adds a point only when the update introduced it or it is urgent. With
+        ``force=False``,
         skips the LLM when a completed key insight already exists.
         """
         # Tagged with the review so Braintrust can add this cost to the review's.
@@ -186,6 +191,10 @@ class ProposalKeyInsightsService:
             ai_summary = self._get_ai_peer_review_comment_plain_text(review)
             human = self._get_rhf_endorsed_human_reviews(review.unified_document)
             active, retired = self._points_for_prompt(key_insight)
+            first_run = not active and not retired
+            previous_run = key_insight.runs.only("proposal_text").first()
+            previous_text = previous_run.proposal_text if previous_run else None
+            is_update = previous_text is not None and previous_text != proposal_text
             system = get_proposal_key_insights_system_prompt()
             user = build_proposal_key_insights_user_prompt(
                 proposal_text,
@@ -194,6 +203,11 @@ class ProposalKeyInsightsService:
                 human_reviews_text=human,
                 current_points_text=current_points_prompt_text(active),
                 retired_points_text=retired_points_prompt_text(retired),
+                proposal_changes_text=(
+                    ""
+                    if first_run
+                    else proposal_changes_text(previous_text, proposal_text)
+                ),
             )
             raw = llm.invoke(
                 system,
@@ -205,11 +219,7 @@ class ProposalKeyInsightsService:
             if not isinstance(data, dict):
                 raise ValueError("Key insights response JSON must be an object")
             output = parse_run_output(data, proposal_headings(proposal_text))
-            if editor_flow_enabled(review) and any(
-                item.state in DECIDED_STATES for item in active
-            ):
-                output.new_strengths = []
-                output.new_weaknesses = []
+            filter_new_points(output, first_run=first_run, is_update=is_update)
             elapsed = time.monotonic() - t0
 
             with transaction.atomic():
@@ -246,7 +256,17 @@ class ProposalKeyInsightsService:
                         "updated_date",
                     ]
                 )
-                apply_run_output(key_insight, output, now)
+                stats = apply_run_output(
+                    key_insight, output, now, new_in_update=is_update
+                )
+                ProposalKeyInsightRun.objects.create(
+                    key_insight=key_insight,
+                    proposal_text=proposal_text,
+                    is_update=is_update,
+                    resolved_count=stats.resolved,
+                    new_count=stats.new,
+                    open_count=stats.open,
+                )
                 if editor_flow_enabled(review):
                     transaction.on_commit(lambda: _queue_auto_review_bounty(review.id))
 

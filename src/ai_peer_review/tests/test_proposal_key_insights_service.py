@@ -9,6 +9,7 @@ from ai_peer_review.models import (
     KeyInsightItemType,
     ProposalKeyInsight,
     ProposalKeyInsightItem,
+    ProposalKeyInsightRun,
     ProposalReview,
     RecheckStatus,
     Status,
@@ -236,15 +237,111 @@ class RunProposalKeyInsightsServiceTests(TestCase):
         # Act
         ProposalKeyInsightsService().run(self.review.id, force=True)
 
-        # Assert
+        # Assert: a resolved weakness leaves its spot empty; "Weak Y" has no
+        # reason to be new, so it is dropped.
         ki.refresh_from_db()
         self.assertEqual(ki.tldr, "Replaced one. Two.")
-        self.assertEqual(ki.items.count(), 4)
-        self.assertEqual(
-            [i.label for i in ki.items.all() if i.is_active], ["Strong A", "Weak Y"]
-        )
+        self.assertEqual(ki.items.count(), 3)
+        self.assertEqual([i.label for i in ki.items.all() if i.is_active], ["Strong A"])
         weak_x.refresh_from_db()
         self.assertEqual(weak_x.inactive_reason, "resolved")
+
+    def _first_run_then(self, mock_bedrock, mock_markdown, answer, new_text=None):
+        mock_markdown.return_value = "# Proposal\nSample of 40."
+        self._mock_llm(mock_bedrock, _CANNED_JSON)
+        ki = ProposalKeyInsightsService().run(self.review.id, force=True)
+        weak_x = ki.items.get(label="Weak X")
+        if new_text is not None:
+            mock_markdown.return_value = new_text
+        self._mock_llm(mock_bedrock, json.dumps(answer(weak_x)))
+        ProposalKeyInsightsService().run(self.review.id, force=True)
+        ki.refresh_from_db()
+        return ki
+
+    def test_an_update_adds_only_the_weakness_it_introduced(
+        self, mock_bedrock, mock_markdown
+    ):
+        # Arrange
+        def answer(weak_x):
+            return {
+                "summary_first": "S.",
+                "current": [
+                    {"id": weak_x.id, "action": "retire", "reason": "resolved"}
+                ],
+                "new_weaknesses": [
+                    {
+                        "label": "Smaller sample",
+                        "description": "D",
+                        "why": "introduced",
+                    },
+                    {"label": "Was there before", "description": "D"},
+                ],
+            }
+
+        # Act
+        ki = self._first_run_then(
+            mock_bedrock, mock_markdown, answer, "# Proposal\nSample of 20."
+        )
+
+        # Assert
+        active = [
+            i for i in ki.items.all() if i.is_active and i.item_type == "weakness"
+        ]
+        self.assertEqual([i.label for i in active], ["Smaller sample"])
+        self.assertTrue(active[0].new_in_update)
+        run = ki.runs.first()
+        self.assertTrue(run.is_update)
+        self.assertEqual(run.proposal_text, "# Proposal\nSample of 20.")
+        self.assertEqual((run.resolved_count, run.new_count, run.open_count), (1, 1, 1))
+
+    def test_the_prompt_shows_what_the_update_changed(
+        self, mock_bedrock, mock_markdown
+    ):
+        # Arrange
+        def answer(weak_x):
+            return {"summary_first": "S.", "current": []}
+
+        # Act
+        self._first_run_then(
+            mock_bedrock, mock_markdown, answer, "# Proposal\nSample of 20."
+        )
+
+        # Assert
+        user_prompt = mock_bedrock.return_value.invoke.call_args.args[1]
+        self.assertIn("PROPOSAL CHANGES SINCE THE LAST CHECK:", user_prompt)
+        self.assertIn("-Sample of 40.\n+Sample of 20.", user_prompt)
+
+    def test_without_an_update_only_an_urgent_weakness_is_added(
+        self, mock_bedrock, mock_markdown
+    ):
+        # Arrange
+        def answer(weak_x):
+            return {
+                "summary_first": "S.",
+                "current": [{"id": weak_x.id, "action": "keep"}],
+                "new_weaknesses": [
+                    {
+                        "label": "Claims an update",
+                        "description": "D",
+                        "why": "introduced",
+                    },
+                    {
+                        "label": "Ethics approval missing",
+                        "description": "D",
+                        "why": "urgent",
+                    },
+                ],
+            }
+
+        # Act
+        ki = self._first_run_then(mock_bedrock, mock_markdown, answer)
+
+        # Assert
+        added = ki.items.get(label="Ethics approval missing")
+        self.assertFalse(added.new_in_update)
+        self.assertFalse(ki.items.filter(label="Claims an update").exists())
+        self.assertFalse(ki.runs.first().is_update)
+        self.assertEqual(ProposalKeyInsightRun.objects.count(), 2)
 
     def test_prompt_lists_current_and_retired_points(
         self, mock_bedrock, _mock_proposal_markdown
