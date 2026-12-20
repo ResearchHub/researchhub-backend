@@ -510,7 +510,9 @@ class FundingPoolService:
             for gift in gifts:
                 if remaining_cents <= 0:
                     break
-                available_cents = gift.amount_cents - gift.allocated_cents
+                available_cents = (
+                    gift.amount_cents - gift.refunded_cents - gift.allocated_cents
+                )
                 if available_cents <= 0:
                     continue
                 part_cents = min(available_cents, remaining_cents)
