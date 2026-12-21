@@ -2,7 +2,7 @@ import decimal
 import logging
 
 from django.contrib.contenttypes.models import ContentType
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import (
     Case,
     DecimalField,
@@ -48,6 +48,7 @@ from reputation.serializers import (
     DynamicBountySerializer,
     EscrowSerializer,
 )
+from reputation.services.bounty_creation_service import lock_item_for_new_bounty
 from reputation.services.pay_on_award_service import (
     is_unpaid,
     pay_unpaid_bounty,
@@ -128,27 +129,6 @@ BOUNTY_DOCUMENT_USER_FIELDS = (
     "profile_image",
     "author_profile",
 )
-
-
-def _lock_bounty_creation_on_item(item_content_type, item_object_id):
-    """
-    Hold a per-item lock until the transaction ends, so that simultaneous
-    requests cannot all find no open bounty on the item and each create one.
-    """
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT pg_advisory_xact_lock(hashtext(%s))",
-            [f"reputation.bounty:{item_content_type}:{int(item_object_id)}"],
-        )
-
-
-def _open_bounty_exists_on_item(item_content_type, item_object_id):
-    content_type = ContentType.objects.get(model=item_content_type)
-    return Bounty.objects.filter(
-        status__in=(Bounty.OPEN, Bounty.ASSESSMENT),
-        item_content_type=content_type,
-        item_object_id=item_object_id,
-    ).exists()
 
 
 def _create_bounty_checks(user, amount, item_content_type, bypass_user_balance=False):
@@ -406,8 +386,7 @@ class BountyViewSet(viewsets.ModelViewSet):
         amount = str(data.get("amount", "0"))
 
         with transaction.atomic():
-            _lock_bounty_creation_on_item(item_content_type, item_object_id)
-            if _open_bounty_exists_on_item(item_content_type, item_object_id):
+            if not lock_item_for_new_bounty(item_content_type, item_object_id):
                 return Response(
                     {"detail": "Contributions to existing bounties are not allowed"},
                     status=status.HTTP_400_BAD_REQUEST,
