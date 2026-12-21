@@ -2,7 +2,7 @@ import decimal
 import logging
 
 from django.contrib.contenttypes.models import ContentType
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import (
     Case,
     DecimalField,
@@ -128,6 +128,18 @@ BOUNTY_DOCUMENT_USER_FIELDS = (
     "profile_image",
     "author_profile",
 )
+
+
+def _lock_bounty_creation_on_item(item_content_type, item_object_id):
+    """
+    Hold a per-item lock until the transaction ends, so that simultaneous
+    requests cannot all find no open bounty on the item and each create one.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            [f"reputation.bounty:{item_content_type}:{int(item_object_id)}"],
+        )
 
 
 def _open_bounty_exists_on_item(item_content_type, item_object_id):
@@ -393,13 +405,14 @@ class BountyViewSet(viewsets.ModelViewSet):
         item_object_id = data.get("item_object_id", 0)
         amount = str(data.get("amount", "0"))
 
-        if _open_bounty_exists_on_item(item_content_type, item_object_id):
-            return Response(
-                {"detail": "Contributions to existing bounties are not allowed"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         with transaction.atomic():
+            _lock_bounty_creation_on_item(item_content_type, item_object_id)
+            if _open_bounty_exists_on_item(item_content_type, item_object_id):
+                return Response(
+                    {"detail": "Contributions to existing bounties are not allowed"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             user = User.objects.select_for_update().get(id=user.id)
 
             response = _create_bounty_checks(user, amount, item_content_type)
