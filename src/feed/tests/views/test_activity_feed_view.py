@@ -18,6 +18,7 @@ from feed.models import FeedEntry
 from feed.serializers import (
     ACTIVITY_PARENT_COMMENT_FIELDS,
     RelatedWorkSerializer,
+    serialize_feed_item,
 )
 from organizations.models import NonprofitFundraiseLink, NonprofitOrg
 from paper.models import Paper
@@ -1297,6 +1298,57 @@ def _make_comment_feed_entry(user, unified_document, target, comment_type):
         user=user,
     )
     return comment, entry
+
+
+class ActivityFeedReviewThreadTests(ActivityFeedBaseTests):
+    """Replies anywhere under a peer review say so, as cards send them to Reviews."""
+
+    def _comment_entry(self, thread, comment_type, parent=None):
+        comment = RhCommentModel.objects.create(
+            comment_content_json={"ops": [{"insert": comment_type}]},
+            comment_type=comment_type,
+            created_by=self.user,
+            thread=thread,
+            parent=parent,
+        )
+        entry = _make_feed_entry(
+            RhCommentModel, comment.id, self.prereg_doc, user=self.user
+        )
+        ct = ContentType.objects.get_for_model(RhCommentModel)
+        entry.content = serialize_feed_item(comment, ct)
+        entry.save(update_fields=["content"])
+        return comment
+
+    def _thread(self, thread_type):
+        return RhCommentThreadModel.objects.create(
+            thread_type=thread_type,
+            content_type=ContentType.objects.get_for_model(ResearchhubPost),
+            object_id=self.prereg_post.id,
+            created_by=self.user,
+        )
+
+    def test_marks_deep_replies_under_a_review(self):
+        # Arrange
+        review_thread = self._thread(PEER_REVIEW)
+        review = self._comment_entry(review_thread, PEER_REVIEW)
+        reply = self._comment_entry(review_thread, GENERIC_COMMENT, parent=review)
+        deep = self._comment_entry(review_thread, GENERIC_COMMENT, parent=reply)
+        other = self._comment_entry(self._thread(GENERIC_COMMENT), GENERIC_COMMENT)
+
+        # Act
+        resp = self.client.get(ACTIVITY_LIST_URL, {"scope": "all"})
+
+        # Assert
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        by_id = {
+            r["content_object"].get("id"): r["content_object"]
+            for r in resp.data["results"]
+            if r["content_type"] == "RHCOMMENTMODEL"
+        }
+        self.assertTrue(by_id[reply.id].get("in_review_thread"))
+        self.assertTrue(by_id[deep.id].get("in_review_thread"))
+        self.assertNotIn("in_review_thread", by_id[review.id])
+        self.assertNotIn("in_review_thread", by_id[other.id])
 
 
 class ActivityFeedContentExclusionTests(AWSMockTestCase):

@@ -98,6 +98,13 @@ class UsdFundraiseContribution(DefaultModel):
     amount_cents = models.IntegerField(help_text="Contribution amount in cents")
     fee_cents = models.IntegerField(default=0, help_text="9% fee in cents")
     is_refunded = models.BooleanField(default=False)
+    refunded_cents = models.IntegerField(
+        default=0,
+        db_comment=(
+            "Unallocated cents of a pool gift returned to the donor when the "
+            "pool was refunded (pool gifts only)"
+        ),
+    )
     status = models.CharField(
         choices=Status.choices,
         default=Status.SUBMITTED,

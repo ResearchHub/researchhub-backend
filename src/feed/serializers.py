@@ -14,6 +14,7 @@ from purchase.serializers import DynamicPurchaseSerializer
 from purchase.serializers.funding_pool_serializer import DynamicFundingPoolSerializer
 from purchase.serializers.fundraise_serializer import DynamicFundraiseSerializer
 from purchase.serializers.grant_serializer import DynamicGrantSerializer
+from researchhub_comment.constants.rh_comment_thread_types import REVIEW_COMMENT_TYPES
 from researchhub_comment.related_models.rh_comment_model import RhCommentModel
 from researchhub_document.related_models.constants import document_type
 from researchhub_document.related_models.constants.document_type import (
@@ -1448,7 +1449,37 @@ class ActivityFeedEntrySerializer(FeedEntrySerializer):
         return _serialize_feed_entry_nonprofit(obj)
 
     def get_content_object(self, obj):
-        return _slim_activity_content(super().get_content_object(obj))
+        content = _slim_activity_content(super().get_content_object(obj))
+        if _is_reply_in_review_thread(content, self._review_thread_ids()):
+            content["in_review_thread"] = True
+        return content
+
+    def _review_thread_ids(self):
+        """The threads on this page that a peer review starts, read once per page.
+
+        A reply quotes only its own parent, so a reply three levels under a review
+        can't tell it is in one; clients send it to the work's Reviews tab by this.
+        """
+        if getattr(self, "_review_threads", None) is None:
+            page = self.parent.instance if self.parent is not None else [self.instance]
+            thread_ids = {
+                entry.content.get("thread_id")
+                for entry in page or []
+                if isinstance(getattr(entry, "content", None), dict)
+                and entry.content.get("thread_id")
+            }
+            self._review_threads = (
+                set(
+                    RhCommentModel.objects.filter(
+                        thread_id__in=thread_ids,
+                        parent__isnull=True,
+                        comment_type__in=REVIEW_COMMENT_TYPES,
+                    ).values_list("thread_id", flat=True)
+                )
+                if thread_ids
+                else set()
+            )
+        return self._review_threads
 
 
 # The parent comment, as activity cards quote it: who wrote it, its text and the
@@ -1475,6 +1506,15 @@ def _quoted_parent(parent):
     well as the post, fundraise and reviews that every parent repeats.
     """
     return {key: parent[key] for key in ACTIVITY_PARENT_COMMENT_FIELDS if key in parent}
+
+
+def _is_reply_in_review_thread(content, review_thread_ids):
+    """Whether a comment entry is a reply somewhere under a peer review."""
+    return (
+        isinstance(content, dict)
+        and content.get("thread_id") in review_thread_ids
+        and content.get("comment_type") not in REVIEW_COMMENT_TYPES
+    )
 
 
 def _slim_activity_content(content):
