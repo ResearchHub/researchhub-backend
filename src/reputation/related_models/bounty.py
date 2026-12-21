@@ -1,18 +1,14 @@
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_DOWN, Decimal
 
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.db import models, transaction
-from django.db.models import Sum
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from reputation.related_models.escrow import Escrow
+from reputation.services.bounty_refund_service import split_refund
 from utils.models import DefaultModel
-
-# Matches the decimal_places of Escrow.amount_holding
-REFUND_PRECISION = Decimal("1e-10")
 
 
 def get_default_expiration_date():
@@ -130,28 +126,6 @@ class Bounty(DefaultModel):
     def set_assessment_status(self, should_save=True):
         self.set_status(self.ASSESSMENT, should_save=should_save)
 
-    def get_bounty_proportions(self):
-        children = self.children
-        has_children = children.exists()
-        values = [(self.created_by.id, self.amount)]
-        total_sum = self.amount
-        if has_children:
-            values.extend(children.values_list("created_by", "amount"))
-            children_amount = children.aggregate(children_sum=Sum("amount")).get(
-                "children_sum", 0
-            )
-            total_sum += children_amount
-
-        # One person can have created several of the bounties.
-        amounts = {}
-        for created_by_id, amount in values:
-            amounts[created_by_id] = amounts.get(created_by_id, 0) + amount
-
-        return {
-            created_by_id: {"bounty_amount": amount, "proportion": amount / total_sum}
-            for created_by_id, amount in amounts.items()
-        }
-
     def approve(self, recipient=None, payout_amount=None, solution_id=None):
         """
         Approve a bounty payout to a recipient
@@ -183,37 +157,27 @@ class Bounty(DefaultModel):
         from reputation.services.pay_on_award_service import is_unpaid
         from user.models import User
 
-        unpaid = is_unpaid(self)
-        proportions = self.get_bounty_proportions()
+        # Nobody paid in an unpaid bounty's own amount, so its share has no owner.
+        # Anything its creator added in child bounties was paid.
+        funder_id = None if is_unpaid(self) else self.created_by_id
+        contributions = [
+            (funder_id, self.amount),
+            *self.children.values_list("created_by", "amount"),
+        ]
         escrow_status = None
         if status == self.EXPIRED:
             escrow_status = Escrow.EXPIRED
 
         with transaction.atomic():
             self.escrow = Escrow.objects.select_for_update().get(pk=self.escrow_id)
-            escrow_remaining_amount = self.escrow.amount_holding
-            for user_id, proportion_data in proportions.items():
-                percentage = proportion_data.get("proportion")
-                bounty_amount = proportion_data.get("bounty_amount")
-                # Round each share down to the escrow's precision so the shares
-                # never add up to more than the escrow holds, and never refund
-                # anyone more than they put in.
-                refund_amount = min(
-                    (escrow_remaining_amount * percentage).quantize(
-                        REFUND_PRECISION, rounding=ROUND_DOWN
-                    ),
-                    bounty_amount,
-                    self.escrow.amount_holding,
-                )
-                if unpaid and user_id == self.created_by_id:
-                    # Nobody paid this bounty's own amount in, so nobody gets it
-                    # back. Anything its creator added in child bounties was paid.
-                    unpaid_amount = min(self.amount, refund_amount)
-                    refund_amount -= unpaid_amount
-                    self.escrow.amount_holding -= unpaid_amount
+            refunds = split_refund(self.escrow.amount_holding, contributions)
+            for user_id, refund_amount in refunds.items():
+                if user_id is None:
+                    self.escrow.amount_holding -= refund_amount
                     self.escrow.save(update_fields=["amount_holding", "updated_date"])
                     if escrow_status == Escrow.EXPIRED:
                         self.escrow.set_expired_status(should_save=True)
+                    continue
                 user = User.objects.get(id=user_id)
                 refunded = self.escrow.refund(user, refund_amount, status=escrow_status)
                 if not refunded:
