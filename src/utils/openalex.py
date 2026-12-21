@@ -1,6 +1,7 @@
 import math
 import re
 from dataclasses import dataclass, field
+from itertools import islice
 from unicodedata import normalize
 
 from dateutil import parser
@@ -69,6 +70,37 @@ def author_institution_names(entity: dict) -> list[str]:
         if inst.get("display_name"):
             names.append(inst["display_name"])
     return names
+
+
+def _institution_names(record: dict) -> list[str]:
+    """Distinct institution display names for an author, most recent first."""
+    names: list[str] = []
+    for institution in author_institution_names(record):
+        name = institution.strip()
+        if name and name not in names:
+            names.append(name)
+        if len(names) >= 5:
+            break
+    return names
+
+
+def author_view(record: dict) -> dict:
+    """Compact projection of an OpenAlex author entity."""
+    topics = [
+        (topic.get("display_name") or "").strip()
+        for topic in (record.get("topics") or [])
+    ]
+    alternatives = record.get("display_name_alternatives") or []
+    return {
+        "openalex_author_id": record.get("id"),
+        "display_name": record.get("display_name"),
+        "display_name_alternatives": list(islice(alternatives, 5)),
+        "orcid": record.get("orcid"),
+        "institutions": _institution_names(record),
+        "top_topics": [t for t in topics if t][:8],
+        "works_count": record.get("works_count"),
+        "cited_by_count": record.get("cited_by_count"),
+    }
 
 
 def work_author_names(entity: dict) -> list[str]:
@@ -212,12 +244,15 @@ class Work:
 
     @staticmethod
     def _author_position(entity: dict, author_id: str | None) -> str | None:
-        target = normalize_openalex_id(author_id).lower()
-        if not target:
+        # ``author_id`` may be an OpenAlex OR filter value: ``A1|A2``.
+        targets = {
+            normalize_openalex_id(part).lower() for part in (author_id or "").split("|")
+        } - {""}
+        if not targets:
             return None
         for authorship in entity.get("authorships") or []:
             author = (authorship or {}).get("author") or {}
-            if normalize_openalex_id(author.get("id")).lower() == target:
+            if normalize_openalex_id(author.get("id")).lower() in targets:
                 return authorship.get("author_position") or None
         return None
 

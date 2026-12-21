@@ -59,6 +59,7 @@ from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
 )
+from user.models import ResearcherProfile
 
 # edit_note input: block operations in the compact dialect (a bare string
 # block is a paragraph).
@@ -122,6 +123,17 @@ class NotebookChatServiceTests(TestCase):
             )
         return execution, delay
 
+    def test_document_turn_uses_selected_profile(self):
+        # Arrange
+        ResearcherProfile.objects.create(
+            user=self.user, openalex_author_ids=["A123"], authors=[]
+        )
+        # Act
+        execution, _ = self._submit()
+        # Assert
+        self.assertEqual(execution.configuration["openalex_author_ids"], ["A123"])
+        self.assertIn("A123", execution.system_prompt)
+
     def test_submit_message_prepares_turn_and_schedules_task(self):
         # Act
         execution, delay = self._submit()
@@ -137,6 +149,7 @@ class NotebookChatServiceTests(TestCase):
         self.assertIn("get_user_profile", execution.system_prompt)
         self.assertNotIn("read_selected_rfp", execution.system_prompt)
         self.assertNotIn("update_rfp_details", execution.system_prompt)
+        self.assertNotIn("read_proposal_details", execution.system_prompt)
         self.assertNotIn("## Writing a proposal", execution.system_prompt)
         self.assertEqual(execution.configuration["note_id"], self.note.id)
         self.assertEqual(execution.trigger_message.content, "Please add a summary.")
@@ -152,6 +165,7 @@ class NotebookChatServiceTests(TestCase):
 
         # Assert
         self.assertIn("read_selected_rfp", execution.system_prompt)
+        self.assertIn("read_proposal_details", execution.system_prompt)
         self.assertNotIn("update_rfp_details", execution.system_prompt)
         # Proposal writing rules: replicable methods, no caveats in the note.
         self.assertIn("## Writing a proposal", execution.system_prompt)
@@ -169,6 +183,7 @@ class NotebookChatServiceTests(TestCase):
         self.assertIn("read_rfp_details", execution.system_prompt)
         self.assertIn("update_rfp_details", execution.system_prompt)
         self.assertNotIn("read_selected_rfp", execution.system_prompt)
+        self.assertNotIn("read_proposal_details", execution.system_prompt)
 
     def test_submit_message_stamps_the_default_model(self):
         # Act
@@ -694,6 +709,25 @@ class NotebookChatServiceTests(TestCase):
                 tool_names = complete.call_args.kwargs["rendered_tools"]
                 self.assertEqual("read_rfp_details" in tool_names, offered)
                 self.assertEqual("update_rfp_details" in tool_names, offered)
+
+    def test_run_turn_offers_the_proposal_details_tool_only_for_a_proposal_note(self):
+        for document_type, offered in ((PREREGISTRATION, True), (GRANT, False)):
+            with self.subTest(document_type=document_type):
+                # Arrange
+                self.note.document_type = document_type
+                self.note.save(update_fields=["document_type"])
+                execution, _delay = self._submit()
+                provider = FakeProvider([text_turn("Done.")])
+
+                # Act: FakeProvider renders a toolset as its tool names.
+                with patch.object(
+                    provider, "complete", wraps=provider.complete
+                ) as complete:
+                    _make_service(provider=provider).run_turn(execution.id)
+
+                # Assert
+                tool_names = complete.call_args.kwargs["rendered_tools"]
+                self.assertEqual("read_proposal_details" in tool_names, offered)
 
     def test_run_turn_lists_closed_access_works_by_default(self):
         # Arrange

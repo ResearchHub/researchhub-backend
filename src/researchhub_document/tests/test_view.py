@@ -536,6 +536,38 @@ class ViewTests(APITestCase):
         )
         self.assertEqual(doc_response.data["grant"]["status"], "PENDING")
 
+    def test_trusted_author_grant_still_needs_moderator_approval(self):
+        """An RFP from a trusted (high risk score) author still starts PENDING."""
+        # Arrange
+        author = create_random_default_user("trusted_rfp_author")
+        RiskScore.objects.update_or_create(
+            user=author, defaults={"score": TRUSTED_THRESHOLD}
+        )
+        self.client.force_authenticate(author)
+
+        # Act
+        response = self.client.post(
+            "/api/researchhubpost/",
+            {
+                "document_type": "GRANT",
+                "full_src": "body",
+                "is_public": True,
+                "renderable_text": "sufficiently long body. " * 5,
+                "title": "sufficiently long title. sufficiently long title.",
+                "grant_amount": 50000,
+                "grant_currency": "USD",
+                "grant_organization": "Test Foundation",
+                "grant_description": "Test grant for research",
+            },
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["grant"]["status"], Grant.PENDING)
+        self.assertEqual(
+            Grant.objects.get(id=response.data["grant"]["id"]).status, Grant.PENDING
+        )
+
     def test_grant_publish_uses_draft_funding_mechanism_when_request_omits_it(self):
         """Draft note grant_settings.funding_mechanism is used when publishing."""
         # Arrange

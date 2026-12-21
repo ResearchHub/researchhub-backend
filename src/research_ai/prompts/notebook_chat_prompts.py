@@ -26,6 +26,21 @@ null to clear it), and say which RFP the note now applies to. Selecting is the
 user's decision: confirm which one they mean rather than picking a search
 result for them, and never set an RFP as a side effect of research."""
 
+_PROPOSAL_DETAILS_CAPABILITY = """## The proposal's Details
+
+Besides the body you edit with edit_note, the proposal has Details the user
+fills in on the page, often while you write: its funding goal (always USD), its
+authors, and whether it is public or private. Call read_proposal_details before
+you write the budget or name the team, and again just before your final reply,
+since the user may have changed them meanwhile.
+
+Make the budget add up to the funding goal. When no goal is set and `missing`
+lists it, budget what the work needs and give the total in your reply as a goal
+the user can set. Never invent a named collaborator: name only the authors
+read_proposal_details lists and people the user named. You cannot change these
+Details; the user sets them on the page. In your final reply, mention one only
+if it is still empty."""
+
 _RFP_DETAILS_CAPABILITY = """## The RFP's Details
 
 This note is an RFP draft. Besides the body you edit with edit_note, it has a
@@ -42,15 +57,24 @@ yourself from the note body: say that you did, and when the body changes,
 update the description to match. In your reply, name every Details field you
 changed and its new value.
 
+The user can fill in the Details on the page while you work, so they can change
+between your tool calls. Read them again right before you call
+update_rfp_details and right before your final reply. Never overwrite a field
+the user filled in on the page: change a value you did not write yourself only
+when the user asks for that change in the chat. If the page's value differs
+from one the user gave earlier in the chat, keep the page's value and point out
+the difference.
+
 Publishing requires an amount and a description, and an RFP normally names at
-least one contact, so tell the user which of those are still empty. Contacts
-are ResearchHub users identified by user id: the only id you know without
-being told is the current user's, which read_rfp_details returns. You cannot
-publish the RFP; the user reviews the Details and publishes it themself."""
+least one contact, so when you finish, tell the user which of those are still
+empty. Contacts are ResearchHub users identified by user id: the only id you
+know without being told is the current user's, which read_rfp_details returns.
+You cannot publish the RFP; the user reviews the Details and publishes it
+themself."""
 
 _CAPABILITY_BY_DOCUMENT_TYPE = {
     GRANT: _RFP_DETAILS_CAPABILITY,
-    PREREGISTRATION: _SELECTED_RFP_CAPABILITY,
+    PREREGISTRATION: _SELECTED_RFP_CAPABILITY + "\n\n" + _PROPOSAL_DETAILS_CAPABILITY,
 }
 
 

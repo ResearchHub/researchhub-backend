@@ -64,11 +64,13 @@ from research_ai.models import (
     AgentConversation,
     AgentConversationMessage,
     AgentExecution,
+    OpenAlexCardDecision,
 )
 from research_ai.models.agent import AgentExecutionMessage
 from research_ai.prompts.assistant_chat_prompts import (
     build_assistant_chat_system_prompt,
     build_created_notes_notice,
+    build_profile_notice,
 )
 from research_ai.prompts.notebook_chat_prompts import build_notebook_chat_system_prompt
 from research_ai.services.agent import (
@@ -139,6 +141,9 @@ from research_ai.services.notebook_chat.grant_tools import (
 from research_ai.services.notebook_chat.people_search_tools import (
     PeopleSearchToolset,
 )
+from research_ai.services.notebook_chat.proposal_details_tools import (
+    ProposalDetailsToolset,
+)
 from research_ai.services.notebook_chat.researcher_profile_tools import (
     ResearcherProfileToolset,
 )
@@ -170,6 +175,7 @@ from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
 )
+from user.models import ResearcherProfile
 from utils.openalex import OpenAlex
 
 logger = logging.getLogger(__name__)
@@ -463,6 +469,17 @@ class NotebookChatService:
             message["attachments"] = attachments.get(message["id"], [])
         active = {AgentExecution.Status.PENDING, AgentExecution.Status.RUNNING}
         executions = data["executions"]
+        # Cards can be confirmed long after their tool activity has settled.
+        # Include decisions even on polls that omit the cached activity.
+        if conversation.workflow in (WORKFLOW, ASSISTANT_WORKFLOW) and executions:
+            by_id = {execution["id"]: execution for execution in executions}
+            decisions = OpenAlexCardDecision.objects.filter(
+                execution_id__in=by_id.keys()
+            ).values_list("execution_id", "intent", "outcomes")
+            for execution_id, intent, outcomes in decisions:
+                by_id[execution_id].setdefault("openalex_decisions", {})[intent] = (
+                    outcomes
+                )
         scoped_ids = (
             None
             if activity_scope == ACTIVITY_ALL
@@ -728,6 +745,14 @@ class NotebookChatService:
                 if thinking is not None:
                     configuration["thinking"] = thinking
 
+                # Pin the choice for the prompt and both tools at submission.
+                if locked_conversation.workflow in (WORKFLOW, ASSISTANT_WORKFLOW):
+                    selected = ResearcherProfile.selected_author_ids(
+                        locked_conversation.user_id
+                    )
+                    if selected:
+                        configuration["openalex_author_ids"] = selected
+
                 prepared = self.chat.prepare_turn(
                     locked_conversation,
                     text,
@@ -735,7 +760,11 @@ class NotebookChatService:
                     provider=provider_name,
                     model=model,
                     configuration=configuration,
-                    system_prompt=self._system_prompt_for(locked_conversation, note),
+                    system_prompt=self._system_prompt_for(
+                        locked_conversation,
+                        note,
+                        configuration.get("openalex_author_ids"),
+                    ),
                 )
                 attached = self.files.attach(prepared.human_message, file_ids)
                 # Held until a worker claims the turn and takes over renewal.
@@ -1003,6 +1032,7 @@ class NotebookChatService:
                 conversation,
                 note,
                 note_toolset,
+                selected_author_ids=stored_configuration.get("openalex_author_ids"),
                 oa_client=oa_client,
                 web_fetch_toolset=web_fetch_toolset,
                 attachment_toolset=attachment_toolset,
@@ -1169,6 +1199,7 @@ class NotebookChatService:
         note: Note | None,
         note_toolset: NoteToolset,
         *,
+        selected_author_ids: list[str] | None,
         oa_client: OpenAlex,
         web_fetch_toolset: WebFetchToolset,
         attachment_toolset: AttachmentToolset,
@@ -1177,14 +1208,24 @@ class NotebookChatService:
         """The notebook and assistant chats' toolset for one turn."""
         return compose_notebook_toolset(
             note_toolset=note_toolset,
-            user_profile_toolset=UserProfileToolset(user=conversation.user),
+            user_profile_toolset=UserProfileToolset(
+                user=conversation.user, selected_author_ids=selected_author_ids
+            ),
             researcher_profile_toolset=self._researcher_profile_toolset_factory(
-                user=conversation.user
+                user=conversation.user, selected_author_ids=selected_author_ids
             ),
             grant_toolset=self._grant_toolset_factory(user=conversation.user),
             selected_rfp_toolset=(
                 SelectedRFPToolset(note=note, user=conversation.user)
                 if note is not None and note.document_type == PREREGISTRATION
+                else None
+            ),
+            # A note-less chat can create proposal notes, so it can read them too.
+            proposal_details_toolset=(
+                ProposalDetailsToolset(
+                    user=conversation.user, get_note=note_toolset.get_readable_note
+                )
+                if note is None or note.document_type == PREREGISTRATION
                 else None
             ),
             # A note-less chat can create RFP notes, so it always gets the form.
@@ -1227,12 +1268,15 @@ class NotebookChatService:
         return default_chat_workflow(name)
 
     def _system_prompt_for(
-        self, conversation: AgentConversation, note: Note | None
+        self,
+        conversation: AgentConversation,
+        note: Note | None,
+        selected_author_ids: list[str] | None,
     ) -> str:
         chat_workflow = self._chat_workflow(conversation.workflow)
         if chat_workflow is not None:
             return chat_workflow.system_prompt()
-        return self._system_prompt(note)
+        return self._system_prompt(note) + build_profile_notice(selected_author_ids)
 
     @staticmethod
     def _system_prompt(note: Note | None) -> str:

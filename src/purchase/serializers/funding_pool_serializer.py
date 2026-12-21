@@ -26,6 +26,7 @@ FUNDING_POOL_AMOUNT_FIELDS = (
     "amount_holding",
     "amount_distributed",
     "amount_raised",
+    "amount_refunded",
     "status",
     "accepts_daf",
     "daf_amount_raised",
@@ -113,6 +114,7 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
     amount_holding = serializers.SerializerMethodField()
     amount_distributed = serializers.SerializerMethodField()
     amount_raised = serializers.SerializerMethodField()
+    amount_refunded = serializers.SerializerMethodField()
     accepts_daf = serializers.SerializerMethodField()
     daf_amount_raised = serializers.SerializerMethodField()
     daf_amount_holding = serializers.SerializerMethodField()
@@ -194,6 +196,9 @@ class DynamicFundingPoolSerializer(DynamicModelFieldSerializer):
 
     def get_amount_distributed(self, pool):
         return self._amount_currency_dict(pool.amount_distributed)
+
+    def get_amount_refunded(self, pool):
+        return self._amount_currency_dict(pool.amount_refunded)
 
     def get_amount_raised(self, pool):
         """RSC raised plus DAF dollars, as one total in both currencies."""

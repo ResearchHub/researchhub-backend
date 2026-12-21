@@ -13,6 +13,7 @@ from research_ai.models import (
 )
 from research_ai.prompts.assistant_chat_prompts import (
     build_assistant_chat_system_prompt,
+    build_profile_notice,
 )
 from research_ai.prompts.notebook_chat_prompts import build_notebook_chat_system_prompt
 from research_ai.prompts.recruiting_chat_prompts import (
@@ -226,13 +227,13 @@ class RecruitingChatServiceTests(TestCase):
             (
                 notebook,
                 notebook_chat,
-                build_notebook_chat_system_prompt(note),
+                build_notebook_chat_system_prompt(note) + build_profile_notice(None),
                 (note, notebook_chat, "Summarise this."),
             ),
             (
                 assistant,
                 assistant_chat,
-                build_assistant_chat_system_prompt(),
+                build_assistant_chat_system_prompt() + build_profile_notice(None),
                 (assistant_chat, "Find grants."),
             ),
         ):
