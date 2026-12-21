@@ -2164,6 +2164,59 @@ class BountyAssessmentPhaseTests(APITestCase):
             bounty.escrow.amount_holding, decimal.Decimal("0.0000000001")
         )
 
+    def test_repeat_funder_is_refunded_everything_they_put_in(self):
+        """A funder of several bounties in one escrow gets all of them back."""
+        # Arrange
+        bounty = self._create_assessment_bounty(amount=100)
+        self._add_funder(bounty, self.foundation, 50)
+        self._add_funder(bounty, self.user_2, 25)
+        self._add_funder(bounty, self.user_2, 25)
+        self._end_assessment(bounty)
+        initial_foundation_balance = self.foundation.get_balance()
+        initial_user_2_balance = self.user_2.get_balance()
+
+        # Act
+        check_open_bounties()
+
+        # Assert
+        bounty.refresh_from_db()
+        self.assertEqual(bounty.status, Bounty.EXPIRED)
+        self.assertEqual(bounty.escrow.amount_holding, 0)
+        self.assertEqual(
+            self.foundation.get_balance() - initial_foundation_balance, 150
+        )
+        self.assertEqual(self.user_2.get_balance() - initial_user_2_balance, 50)
+
+    def test_repeat_funder_is_refunded_their_share_after_a_partial_award(self):
+        # Arrange
+        bounty = self._create_assessment_bounty(amount=100)
+        self._add_funder(bounty, self.foundation, 50)
+        self._add_funder(bounty, self.user_2, 50)
+        award_res = self.client.post(
+            f"/api/bounty/{bounty.id}/approve_bounty/",
+            [
+                {
+                    "amount": "80",
+                    "object_id": self.child_comment.id,
+                    "content_type": self.child_comment._meta.model_name,
+                }
+            ],
+        )
+        self.assertEqual(award_res.status_code, 200)
+        self._end_assessment(bounty)
+        initial_foundation_balance = self.foundation.get_balance()
+        initial_user_2_balance = self.user_2.get_balance()
+
+        # Act
+        check_open_bounties()
+
+        # Assert
+        bounty.refresh_from_db()
+        self.assertEqual(bounty.status, Bounty.EXPIRED)
+        self.assertEqual(bounty.escrow.amount_holding, 0)
+        self.assertEqual(self.foundation.get_balance() - initial_foundation_balance, 90)
+        self.assertEqual(self.user_2.get_balance() - initial_user_2_balance, 30)
+
     def test_failed_refund_rolls_back_refunds_to_other_funders(self):
         """If one funder's refund fails, no funder is refunded, so retries are safe."""
         # Arrange

@@ -142,20 +142,15 @@ class Bounty(DefaultModel):
             )
             total_sum += children_amount
 
-        proportions = {}
-        for value in values:
-            bounty_created_by_id = value[0]
-            bounty_amount = value[1]
-            proportion = bounty_amount / total_sum
-            proportions[bounty_created_by_id] = {"bounty_amount": bounty_amount}
-            if "proportion" in proportions[bounty_created_by_id]:
-                # Adding the respective proportions
-                # if there are multiple bounties created by the same person
-                proportions[bounty_created_by_id]["proportion"] += proportion
-            else:
-                proportions[bounty_created_by_id]["proportion"] = proportion
+        # One person can have created several of the bounties.
+        amounts = {}
+        for created_by_id, amount in values:
+            amounts[created_by_id] = amounts.get(created_by_id, 0) + amount
 
-        return proportions
+        return {
+            created_by_id: {"bounty_amount": amount, "proportion": amount / total_sum}
+            for created_by_id, amount in amounts.items()
+        }
 
     def approve(self, recipient=None, payout_amount=None, solution_id=None):
         """
@@ -211,12 +206,14 @@ class Bounty(DefaultModel):
                     self.escrow.amount_holding,
                 )
                 if unpaid and user_id == self.created_by_id:
-                    # Nobody paid this share in, so nobody gets it back.
-                    self.escrow.amount_holding -= refund_amount
+                    # Nobody paid this bounty's own amount in, so nobody gets it
+                    # back. Anything its creator added in child bounties was paid.
+                    unpaid_amount = min(self.amount, refund_amount)
+                    refund_amount -= unpaid_amount
+                    self.escrow.amount_holding -= unpaid_amount
                     self.escrow.save(update_fields=["amount_holding", "updated_date"])
                     if escrow_status == Escrow.EXPIRED:
                         self.escrow.set_expired_status(should_save=True)
-                    continue
                 user = User.objects.get(id=user_id)
                 refunded = self.escrow.refund(user, refund_amount, status=escrow_status)
                 if not refunded:
