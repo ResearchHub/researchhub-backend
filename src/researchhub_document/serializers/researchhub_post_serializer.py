@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import Count
@@ -165,12 +166,27 @@ class ResearchhubPostSerializer(
     def get_authors(self, post):
         # Posts created before the ELN release have no credited authors.
         authors = post.ordered_authors or [post.created_by.author_profile]
-        serializer = AuthorSerializer(
-            authors,
-            context=self.context,
-            many=True,
-        )
-        return serializer.data
+        return [
+            self._serialize_once(
+                "author",
+                author.id,
+                lambda author=author: (
+                    AuthorSerializer(author, context=self.context).data
+                ),
+            )
+            for author in authors
+        ]
+
+    def _serialize_once(self, kind: str, pk: int, serialize: Callable[[], dict]):
+        """Serialize a person once per response.
+
+        Each one takes several queries, and a listing repeats the same few
+        people on every post.
+        """
+        people = self.__dict__.setdefault("_serialized_people", {})
+        if (kind, pk) not in people:
+            people[kind, pk] = serialize()
+        return people[kind, pk]
 
     def get_post_src(self, instance):
         try:
@@ -179,7 +195,11 @@ class ResearchhubPostSerializer(
             return None
 
     def get_created_by(self, instance):
-        return UserSerializer(instance.created_by, read_only=True).data
+        return self._serialize_once(
+            "user",
+            instance.created_by_id,
+            lambda: UserSerializer(instance.created_by, read_only=True).data,
+        )
 
     def get_image_url(self, instance):
         return instance.get_image_url()
@@ -414,18 +434,12 @@ class ResearchhubPostSerializer(
         return grant_post.get_image_url() if grant_post else None
 
     def get_peer_reviews(self, instance):
-        from review.models import Review
-
         unified_document = instance.unified_document
         if not unified_document:
             return []
 
-        reviews = Review.objects.filter(
-            unified_document=unified_document,
-            is_removed=False,
-        )
         serializer = DynamicReviewSerializer(
-            reviews,
+            unified_document.reviews.all(),
             many=True,
             _include_fields=[
                 "id",
