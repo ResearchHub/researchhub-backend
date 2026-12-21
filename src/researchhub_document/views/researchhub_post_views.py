@@ -35,7 +35,6 @@ from purchase.serializers.grant_create_serializer import GrantCreateSerializer
 from purchase.serializers.grant_serializer import DynamicGrantSerializer
 from purchase.services.donate_gg_service import DonateGgService
 from purchase.services.fundraise_service import FundraiseService
-from purchase.services.grant_service import GrantModerationService
 from purchase.tasks import refresh_donate_gg_rfp
 from researchhub.settings import TESTING
 from researchhub_document.models import ResearchhubPost, ResearchhubUnifiedDocument
@@ -463,8 +462,9 @@ class ResearchhubPostViewSet(
                 risk_score_service = RiskScoreService()
 
                 # Risk-score gating: trusted users auto-approve, everyone else
-                # enters the moderation queue as PENDING. Grants gate via their
-                # own Grant.status, so the post itself stays APPROVED. Registered
+                # enters the moderation queue as PENDING. Grants (RFPs) gate via
+                # their own Grant.status, which always starts PENDING for
+                # moderator review, so the post itself stays APPROVED. Registered
                 # Reports will always be auto approved, as they require the attached
                 # completed proposal. Changelogs are published by moderators.
                 if document_type in (CHANGELOG, GRANT, REGISTERED_REPORT):
@@ -604,11 +604,9 @@ class ResearchhubPostViewSet(
 
                     grant_serializer = GrantCreateSerializer(data=grant_data)
                     grant_serializer.is_valid(raise_exception=True)
+                    # Every RFP waits in the moderation queue (Grant.PENDING),
+                    # whatever the author's risk score: a moderator approves it.
                     grant = grant_serializer.save(created_by=created_by)
-
-                    # Trusted users skip the grant moderation queue.
-                    if risk_score_service.is_trusted(created_by):
-                        GrantModerationService().approve_grant(grant, created_by)
 
                     GrantCacheMixin.invalidate_grant_feed_cache()
 
