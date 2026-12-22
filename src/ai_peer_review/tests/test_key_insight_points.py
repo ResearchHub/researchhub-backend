@@ -281,7 +281,7 @@ class ApplyRunOutputTests(TestCase):
 
     def test_a_suggested_fix_keeps_the_ai_evidence(self):
         # Arrange
-        item = self._item("Old", state=KeyInsightItemState.NEEDS_REVIEW)
+        item = self._item("Old", state=KeyInsightItemState.NOT_CONFIRMED)
         note = 'The update adds "90% power at alpha 0.05".'
 
         # Act
@@ -314,6 +314,74 @@ class ApplyRunOutputTests(TestCase):
         self.assertEqual(item.inactive_reason, KeyInsightInactiveReason.RESOLVED)
         self.assertEqual(item.fix_note, note)
         self.assertIsNone(item.fix_suggested_at)
+
+    def test_fixed_point_in_review_is_resolved_and_leaves_the_bounty(self):
+        # Arrange
+        item = self._item("Old", state=KeyInsightItemState.IN_REVIEW)
+        note = 'Methods now say "64 residents, 80% power".'
+
+        # Act
+        apply_run_output(
+            self.ki,
+            RunOutput(
+                retires={item.id: KeyInsightInactiveReason.RESOLVED},
+                fix_notes={item.id: note},
+            ),
+            self.now,
+        )
+
+        # Assert
+        item.refresh_from_db()
+        self.assertFalse(item.is_active)
+        self.assertEqual(item.state, KeyInsightItemState.CLEAR)
+        self.assertEqual(item.inactive_reason, KeyInsightInactiveReason.RESOLVED)
+        self.assertEqual(item.fix_note, note)
+        self.assertIsNone(item.fix_suggested_at)
+
+    def test_fixed_point_waiting_for_review_is_resolved(self):
+        # Arrange
+        item = self._item("Old", state=KeyInsightItemState.NEEDS_REVIEW)
+
+        # Act
+        self._apply(
+            retires={item.id: KeyInsightInactiveReason.RESOLVED},
+            fix_notes={item.id: "Quote."},
+        )
+
+        # Assert
+        item.refresh_from_db()
+        self.assertFalse(item.is_active)
+        self.assertEqual(item.state, KeyInsightItemState.CLEAR)
+
+    def test_resolved_points_in_review_free_room_for_a_new_point(self):
+        # Arrange: five weaknesses in review, two of them fixed by the update
+        items = [
+            self._item(f"Kept {i}", order=i, state=KeyInsightItemState.IN_REVIEW)
+            for i in range(MAX_ACTIVE_PER_TYPE)
+        ]
+        fixed = items[:2]
+        budget = self._text("Budget over the cap")
+        budget.why = "introduced"
+
+        # Act
+        apply_run_output(
+            self.ki,
+            RunOutput(
+                retires={i.id: KeyInsightInactiveReason.RESOLVED for i in fixed},
+                fix_notes={i.id: "Quote." for i in fixed},
+                new_weaknesses=[budget],
+            ),
+            self.now,
+        )
+
+        # Assert
+        self.assertTrue(self.ki.items.get(label="Budget over the cap").is_active)
+        active = [
+            i
+            for i in self.ki.items.all()
+            if i.is_active and i.item_type == KeyInsightItemType.WEAKNESS
+        ]
+        self.assertEqual(len(active), 4)
 
     def test_confirmed_weakness_without_a_quote_stays(self):
         # Arrange

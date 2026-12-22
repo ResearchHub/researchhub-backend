@@ -2,10 +2,12 @@
 The review bounty a proposal gets automatically, behind the editor flow
 setting.
 
-When key insights finish and the proposal has never had a review bounty, the
-Foundation account opens one: $150 in RSC for 30 days, asking reviewers to
-check every active weakness. A proposal gets one review bounty only, so later
-runs never open another, and weaknesses found after it opened stay off it.
+When key insights finish and the proposal has never had a bounty of any kind
+(open, closed, expired or awarded), the Foundation account opens one: $150 in
+RSC for 30 days, asking reviewers to check every active weakness. It happens
+at most once per proposal: once any bounty exists, later runs never open one.
+Weaknesses a later run finds join the open bounty
+(``review_bounty_points.send_new_points_to_review``).
 
 It opens unpaid: the Foundation pays at the first award
 (``reputation.services.pay_on_award_service``).
@@ -84,8 +86,8 @@ def _amount_rsc() -> Decimal | None:
 def open_auto_review_bounty(review_id: int) -> Bounty | None:
     """
     Open the proposal's review bounty with all its weaknesses, unless the
-    setting is off or the proposal had a review bounty before. None when
-    nothing was opened.
+    setting is off or the proposal ever had a bounty. None when nothing was
+    opened.
     """
     review = ProposalReview.objects.select_related("unified_document").get(pk=review_id)
     if not editor_flow_enabled(review):
@@ -108,10 +110,9 @@ def open_auto_review_bounty(review_id: int) -> Bounty | None:
     with transaction.atomic():
         # One run per proposal at a time, so two runs cannot both open one.
         ProposalReview.objects.select_for_update().filter(pk=review.pk).first()
+        # Any bounty, of any type or status, ever: never open one again.
         if Bounty.objects.filter(
-            unified_document_id=review.unified_document_id,
-            bounty_type=Bounty.Type.REVIEW,
-            parent__isnull=True,
+            unified_document_id=review.unified_document_id
         ).exists():
             return None
         items = _weaknesses(review)

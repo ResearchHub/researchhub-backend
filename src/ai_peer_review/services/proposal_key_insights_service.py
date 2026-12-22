@@ -19,10 +19,11 @@ from ai_peer_review.prompts.proposal_review_prompts import (
 from ai_peer_review.services.bedrock_llm_service import BedrockLLMService
 from ai_peer_review.services.editor_flow import editor_flow_enabled, merge_facts
 from ai_peer_review.services.key_insight_points import (
-    DECIDED_STATES,
     apply_run_output,
     current_points_prompt_text,
+    filter_new_points,
     parse_run_output,
+    proposal_changes_text,
     proposal_headings,
     retired_points_prompt_text,
 )
@@ -32,6 +33,10 @@ from ai_peer_review.services.proposal_review_comment_service import (
 from ai_peer_review.services.proposal_review_scoring import parse_json_response
 from ai_peer_review.services.proposal_review_service import (
     get_proposal_markdown,
+)
+from ai_peer_review.services.review_bounty_points import (
+    list_open_points_in_bounty_text,
+    send_new_points_to_review,
 )
 from research_ai.services.tracing_service import trace_operation
 from researchhub_comment.constants.rh_comment_thread_types import COMMUNITY_REVIEW
@@ -144,7 +149,10 @@ class ProposalKeyInsightsService:
         The prompt also lists the points already on the page. The model answers
         keep, update or retire for each, plus new points; the summary goes to
         ``summary_first`` / ``summary_second`` (and ``tldr`` for older clients).
-        Points are never deleted (``key_insight_points``). With ``force=False``,
+        Points are never deleted (``key_insight_points``). Each run saves the
+        proposal text it read; a later run sends the model what changed and
+        adds a point only when the update introduced it or it is major. With
+        ``force=False``,
         skips the LLM when a completed key insight already exists.
         """
         # Tagged with the review so Braintrust can add this cost to the review's.
@@ -186,6 +194,9 @@ class ProposalKeyInsightsService:
             ai_summary = self._get_ai_peer_review_comment_plain_text(review)
             human = self._get_rhf_endorsed_human_reviews(review.unified_document)
             active, retired = self._points_for_prompt(key_insight)
+            first_run = not active and not retired
+            previous_text = key_insight.last_proposal_text
+            is_update = previous_text is not None and previous_text != proposal_text
             system = get_proposal_key_insights_system_prompt()
             user = build_proposal_key_insights_user_prompt(
                 proposal_text,
@@ -194,6 +205,11 @@ class ProposalKeyInsightsService:
                 human_reviews_text=human,
                 current_points_text=current_points_prompt_text(active),
                 retired_points_text=retired_points_prompt_text(retired),
+                proposal_changes_text=(
+                    ""
+                    if first_run
+                    else proposal_changes_text(previous_text, proposal_text)
+                ),
             )
             raw = llm.invoke(
                 system,
@@ -205,11 +221,7 @@ class ProposalKeyInsightsService:
             if not isinstance(data, dict):
                 raise ValueError("Key insights response JSON must be an object")
             output = parse_run_output(data, proposal_headings(proposal_text))
-            if editor_flow_enabled(review) and any(
-                item.state in DECIDED_STATES for item in active
-            ):
-                output.new_strengths = []
-                output.new_weaknesses = []
+            filter_new_points(output, first_run=first_run, is_update=is_update)
             elapsed = time.monotonic() - t0
 
             with transaction.atomic():
@@ -230,6 +242,7 @@ class ProposalKeyInsightsService:
                 key_insight.last_run_at = now
                 key_insight.rechecked_at = now
                 key_insight.recheck_status = RecheckStatus.DONE
+                key_insight.last_proposal_text = proposal_text
                 key_insight.save(
                     update_fields=[
                         "tldr",
@@ -243,10 +256,19 @@ class ProposalKeyInsightsService:
                         "last_run_at",
                         "rechecked_at",
                         "recheck_status",
+                        "last_proposal_text",
                         "updated_date",
                     ]
                 )
-                apply_run_output(key_insight, output, now)
+                stats = apply_run_output(key_insight, output, now)
+                relist = set(stats.resolved_bounty_ids)
+                # The first run's weaknesses wait for the automatic bounty.
+                if not first_run and editor_flow_enabled(review):
+                    joined = send_new_points_to_review(review, stats.new_weakness_ids)
+                    if joined is not None:
+                        relist.add(joined)
+                for bounty_id in relist:
+                    list_open_points_in_bounty_text(bounty_id)
                 if editor_flow_enabled(review):
                     transaction.on_commit(lambda: _queue_auto_review_bounty(review.id))
 

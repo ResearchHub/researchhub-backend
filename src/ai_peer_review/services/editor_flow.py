@@ -170,7 +170,8 @@ class EditorFlowService:
     def _answer_fix(self, item_id: int, user, data: dict) -> ProposalKeyInsightItem:
         """
         The editor's answer to the AI's suggestion that an update fixes the
-        point (``fix_note``). The AI never retires a point here by itself.
+        point (``fix_note``): a point the AI did not resolve by itself, such
+        as one reviewers did not confirm, or one without a quote.
 
         - ``accept``: the point is resolved and becomes inactive. A point in
           review also leaves its bounty: it goes back to ``clear``, so the
@@ -215,6 +216,13 @@ class EditorFlowService:
                 item.fix_note = ""
                 fields.append("fix_note")
             item.save(update_fields=fields)
+            if action == FIX_ACCEPT and item.bounty_id is not None:
+                # Imported here: review_bounty_points imports this module.
+                from ai_peer_review.services.review_bounty_points import (
+                    list_open_points_in_bounty_text,
+                )
+
+                list_open_points_in_bounty_text(item.bounty_id)
         return item
 
     def edit_fact(self, review: ProposalReview, user, data: dict) -> ProposalKeyInsight:

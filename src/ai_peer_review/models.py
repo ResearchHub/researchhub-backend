@@ -290,6 +290,11 @@ class ProposalKeyInsight(DefaultModel):
         blank=True,
         db_comment="When the last requested run ended, however it ended.",
     )
+    last_proposal_text = models.TextField(
+        null=True,
+        blank=True,
+        db_comment="Proposal text the last completed run read, to diff updates.",
+    )
     recheck_status = models.CharField(
         max_length=16,
         choices=RecheckStatus.choices,

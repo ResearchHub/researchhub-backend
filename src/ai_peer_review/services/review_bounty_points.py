@@ -5,7 +5,9 @@ Key insight points on a review bounty, behind the editor flow setting.
   from the key insights. After the first key insights the Foundation opens
   one by itself with every weakness (``auto_review_bounty``). The points go
   ``in_review`` and link to it, and the bounty's text lists them with their
-  questions. Points are fixed once the bounty exists.
+  questions.
+- A weakness a later run adds goes to review too: onto the open bounty, whose
+  text then lists it, or ``needs_review`` when no bounty is open.
 - One open review bounty per proposal.
 - When the bounty expires or is cancelled, its points go back to
   ``needs_review`` and can go on the next bounty.
@@ -16,6 +18,7 @@ Key insight points on a review bounty, behind the editor flow setting.
 import json
 from dataclasses import dataclass, field
 
+from django.core.files.base import ContentFile
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -36,6 +39,7 @@ from researchhub_comment.constants.rh_comment_content_types import (
     QUILL_EDITOR,
     TIPTAP,
 )
+from researchhub_comment.models import RhCommentModel
 
 IDS_FIELD = "key_insight_item_ids"
 QUESTIONS_FIELD = "key_insight_questions"
@@ -228,6 +232,85 @@ def add_points_to_bounty_text(data: dict, points: BountyPoints | None) -> None:
         data["comment_content_json"] = {**content, "ops": ops}
 
 
+def _without_points_list(content: dict, content_type: str) -> dict | None:
+    """
+    The bounty text up to its points list, which ``add_points_to_bounty_text``
+    put at the end. None when the text has no points list.
+    """
+    if content_type == TIPTAP:
+        nodes = list(content.get("content") or [])
+        for i, node in enumerate(nodes):
+            texts = [c.get("text", "") for c in node.get("content") or []]
+            if node.get("type") == "paragraph" and "".join(texts) == POINTS_INTRO:
+                return {**content, "content": nodes[:i]}
+        return None
+    ops = list(content.get("ops") or [])
+    for i, op in enumerate(ops):
+        if op.get("insert") == f"{POINTS_INTRO}\n":
+            return {**content, "ops": ops[:i]}
+    return None
+
+
+def list_open_points_in_bounty_text(bounty_id: int) -> bool:
+    """
+    Rewrite a review bounty's points list to the points still in review, so
+    reviewers who come later are not asked about points the author's update
+    resolved. The bounty card lists those as resolved. With no point left,
+    the list goes. The comment keeps its dates, so it does not show as
+    edited. False when nothing changed.
+    """
+    bounty = Bounty.objects.filter(pk=bounty_id).first()
+    if bounty is None or bounty.bounty_type != Bounty.Type.REVIEW:
+        return False
+    comment = bounty.item
+    if not isinstance(comment, RhCommentModel):
+        return False
+    content = comment.comment_content_json
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except ValueError:
+            return False
+    if not isinstance(content, dict):
+        return False
+    content_type = comment.comment_content_type or QUILL_EDITOR
+    if content_type not in (TIPTAP, QUILL_EDITOR):
+        return False
+    base = _without_points_list(content, content_type)
+    if base is None:
+        return False
+    items = list(
+        ProposalKeyInsightItem.objects.filter(
+            bounty_id=bounty.id, state=KeyInsightItemState.IN_REVIEW
+        )
+        .select_related("key_insight__proposal_review")
+        .order_by("order", "id")
+    )
+    data = {"comment_content_type": content_type, "comment_content_json": base}
+    if items:
+        add_points_to_bounty_text(
+            data, BountyPoints(review=items[0].key_insight.proposal_review, items=items)
+        )
+    new_content = data["comment_content_json"]
+    if new_content == content:
+        return False
+    # The stored text file is written without saving the comment, and both
+    # fields go in with update(), which leaves updated_date alone: the bounty
+    # is not shown as edited. (update_comment_content() saves the comment.)
+    thread = comment.thread
+    comment.comment_content_src.save(
+        f"RH-THREAD-{thread.id}-COMMENT-{comment.id}-user-{comment.created_by_id}.txt",
+        ContentFile(json.dumps(new_content).encode("utf8")),
+        save=False,
+    )
+    RhCommentModel.objects.filter(pk=comment.pk).update(
+        comment_content_json=new_content,
+        comment_content_src=comment.comment_content_src.name,
+    )
+    comment.comment_content_json = new_content
+    return True
+
+
 def _tiptap_text(text: str, bold: bool = False) -> dict:
     node = {"type": "text", "text": text}
     if bold:
@@ -255,6 +338,43 @@ def prepare_new_bounty_points(
     if open_review_bounty(points.review.unified_document_id) is not None:
         raise _error("A review bounty is already open on this proposal.")
     return points
+
+
+def send_new_points_to_review(
+    review: ProposalReview, item_ids: list[int]
+) -> int | None:
+    """
+    Put weaknesses a later run added in review: on the proposal's open review
+    bounty, so reviewers who come next answer them, or ``needs_review`` for
+    the next bounty when none is open. The id of the bounty they joined, whose
+    text must then list them; None otherwise.
+    """
+    items = list(
+        ProposalKeyInsightItem.objects.select_for_update()
+        .filter(
+            pk__in=item_ids,
+            key_insight__proposal_review=review,
+            state=KeyInsightItemState.CLEAR,
+            inactive_reason="",
+        )
+        .order_by("order", "id")
+    )
+    if not items:
+        return None
+    bounty = open_review_bounty(review.unified_document_id)
+    if bounty is not None:
+        _link(BountyPoints(review=review, items=items), bounty, None)
+        return bounty.id
+    now = timezone.now()
+    for item in items:
+        item.state = KeyInsightItemState.NEEDS_REVIEW
+        item.state_changed_by = None
+        item.state_changed_at = now
+        item.updated_date = now
+    ProposalKeyInsightItem.objects.bulk_update(
+        items, ["state", "state_changed_by", "state_changed_at", "updated_date"]
+    )
+    return None
 
 
 def link_new_bounty_points(points: BountyPoints | None, bounty: Bounty, user) -> None:
