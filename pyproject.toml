@@ -113,6 +113,7 @@ extend-select = [
     "FURB",  # refurb
     "G201",  # logging-exc-info
     "I",     # isort
+    "LOG001",# direct-logger-instantiation
     "N",     # pep8-naming
     "PERF",  # flake8-perf
     "PIE",   # flake8-pie
