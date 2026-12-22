@@ -121,6 +121,8 @@ extend-select = [
     "PIE",   # flake8-pie
     "PLC0206",# dict-index-missing-items
     "PLR0402",# manual-from-import
+    "PLR1711",# useless-return
+    "RET501",# unnecessary-return-none
     "RSE",   # flake8-raise
     "RUF010",# explicit-f-string-type-conversion
     "RUF013",# implicit-optional
