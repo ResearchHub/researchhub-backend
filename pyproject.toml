@@ -122,6 +122,7 @@ extend-select = [
     "PLC0206",# dict-index-missing-items
     "PLR0402",# manual-from-import
     "PLR1711",# useless-return
+    "PLW1508",# invalid-envvar-default
     "RET501",# unnecessary-return-none
     "RSE",   # flake8-raise
     "RUF010",# explicit-f-string-type-conversion

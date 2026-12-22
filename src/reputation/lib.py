@@ -27,7 +27,7 @@ from reputation.models import Withdrawal
 from reputation.related_models.paid_status_mixin import PaidStatusModelMixin
 from utils.web3_utils import web3_provider
 
-WITHDRAWAL_MINIMUM = int(os.environ.get("WITHDRAWAL_MINIMUM", 500))
+WITHDRAWAL_MINIMUM = int(os.environ.get("WITHDRAWAL_MINIMUM", "500"))
 WITHDRAWAL_PER_TWO_WEEKS = 100000
 
 logger = logging.getLogger(__name__)
