@@ -219,6 +219,7 @@ INSTALLED_APPS = [
     "rest_framework.authtoken",
     "dj_rest_auth",
     "dj_rest_auth.mfa",
+    "dj_rest_auth.passkeys",
     "dj_rest_auth.registration",
     "oauth2_provider",
     # Storage
@@ -378,10 +379,34 @@ AUTHENTICATION_BACKENDS = (
     "allauth.account.auth_backends.AuthenticationBackend",
 )
 
+if PRODUCTION:
+    PASSKEY_RP_ID = "researchhub.com"
+    PASSKEY_RP_ORIGINS = [
+        "https://researchhub.com",
+        "https://www.researchhub.com",
+    ]
+elif STAGING:
+    PASSKEY_RP_ID = "staging.researchhub.com"
+    PASSKEY_RP_ORIGINS = [
+        "https://staging.researchhub.com",
+        "https://www.staging.researchhub.com",
+        "https://experiment.staging.researchhub.com",
+        "https://www.experiment.staging.researchhub.com",
+    ]
+else:
+    PASSKEY_RP_ID = "localhost"
+    PASSKEY_RP_ORIGINS = [
+        "http://localhost:3000",
+        "https://localhost:3000",
+    ]
+
 REST_AUTH = {
     "REGISTER_SERIALIZER": "user.serializers.RegisterSerializer",
     "PASSWORD_RESET_SERIALIZER": "user.custom_allauth.CustomPasswordResetSerializer",
     "MFA_TOTP_ISSUER": "ResearchHub",
+    "PASSKEY_RP_ID": PASSKEY_RP_ID,
+    "PASSKEY_RP_NAME": "ResearchHub",
+    "PASSKEY_RP_ORIGINS": PASSKEY_RP_ORIGINS,
 }
 
 
