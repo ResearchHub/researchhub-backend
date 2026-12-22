@@ -133,7 +133,7 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
 
     def build_feed_entries(self, posts) -> list:
         """Feed entries for one page of posts, their reply counts and review
-        metrics counted for the whole page in one query each."""
+        metrics counted for the whole page at once."""
         posts = list(posts)
         discussion_counts = ResearchhubPost.get_discussion_counts_by_id(
             [post.id for post in posts]
