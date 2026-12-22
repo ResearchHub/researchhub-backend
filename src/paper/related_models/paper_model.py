@@ -134,7 +134,6 @@ class Paper(AbstractGenericReactionModel):
     discussion_count = models.IntegerField(default=0, db_index=True)
 
     citations = models.IntegerField(default=0)
-    open_alex_raw_json = models.JSONField(null=True, blank=True)
     automated_bounty_created = models.BooleanField(default=False)
 
     authors = models.ManyToManyField(
