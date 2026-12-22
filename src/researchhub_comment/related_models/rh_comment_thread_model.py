@@ -50,14 +50,20 @@ def match_hidden_comment_on_entry() -> Exists:
 
 
 class RhCommentThreadQuerySet(models.QuerySet):
-    def _countable_discussion_comments(self):
-        """Return non-removed, non-orphaned GENERIC_COMMENTs for counting."""
-        from researchhub_comment.models import RhCommentModel
-
-        threads = self.filter(
+    def _discussion_threads(self):
+        """Threads with a GENERIC_COMMENT root comment, removed or not."""
+        return self.filter(
             rh_comments__parent__isnull=True,
             rh_comments__comment_type=GENERIC_COMMENT,
         ).distinct()
+
+    def _countable_discussion_comments(self, threads=None):
+        """Return non-removed, non-orphaned GENERIC_COMMENTs for counting, in
+        ``threads`` (``_discussion_threads()`` by default)."""
+        from researchhub_comment.models import RhCommentModel
+
+        if threads is None:
+            threads = self._discussion_threads()
 
         return exclude_orphaned_comments(
             RhCommentModel.objects.filter(
@@ -76,10 +82,17 @@ class RhCommentThreadQuerySet(models.QuerySet):
 
     def get_discussion_counts_by_object(self) -> dict[int, int]:
         """``get_discussion_count`` for every object these threads belong to,
-        in one query, keyed by the threads' ``object_id``. Objects without a
-        countable comment are left out."""
+        keyed by the threads' ``object_id``. Objects without a countable
+        comment are left out."""
+        # A list of thread IDs, unlike a subquery, lets the planner filter by
+        # thread first. With the subquery it walked the ancestors of every
+        # comment in the table: ~0.8 s for 20 posts on a production replica.
+        thread_ids = list(self._discussion_threads().values_list("id", flat=True))
+        if not thread_ids:
+            return {}
+
         rows = (
-            self._countable_discussion_comments()
+            self._countable_discussion_comments(thread_ids)
             .order_by()
             .values("thread__object_id")
             .annotate(count=Count("id"))
