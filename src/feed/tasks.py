@@ -24,6 +24,8 @@ from user.related_models.author_model import Author
 
 logger = logging.getLogger(__name__)
 
+FUNDING_FEED_WARM_LOCK = lock.name("warm_funding_feed_cache")
+
 
 # Default content types for hot score refresh
 def _get_default_content_types():
@@ -501,9 +503,19 @@ def warm_funding_feed_cache():
     """Replace Funding homepage ``:public`` / ``:admin`` keys."""
     from feed.views.funding_feed_view import FundingFeedViewSet
 
-    start = time.time()
-    FundingFeedViewSet.warm_homepage_cache()
-    logger.info(
-        "Warmed funding feed cache pages in %.2fs",
-        time.time() - start,
-    )
+    lease = lock.Lease(FUNDING_FEED_WARM_LOCK, timeout=60)
+    if not lease.acquire():
+        logger.info("Funding feed cache warm already running, skipping")
+        return
+
+    try:
+        start = time.time()
+        if not FundingFeedViewSet.warm_homepage_cache(should_continue=lease.renew):
+            logger.warning("Funding feed cache warm lost its lock, stopping")
+            return
+        logger.info(
+            "Warmed funding feed cache pages in %.2fs",
+            time.time() - start,
+        )
+    finally:
+        lease.release()

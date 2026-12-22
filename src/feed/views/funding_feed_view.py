@@ -8,6 +8,8 @@ This is done for three reasons:
 3. Older feed entries are not in the feed table.
 """
 
+from collections.abc import Callable
+
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
 from django.db.models import Count, Prefetch, Q, Sum
@@ -357,12 +359,20 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
         return view.get_paginated_response(serializer.data).data
 
     @classmethod
-    def warm_homepage_cache(cls) -> None:
-        """Replace ``:public`` / ``:admin`` homepage keys."""
+    def warm_homepage_cache(
+        cls, should_continue: Callable[[], bool] | None = None
+    ) -> bool:
+        """Replace ``:public`` / ``:admin`` homepage keys.
+
+        ``should_continue`` runs before each page; when it returns False,
+        warming stops. Returns whether every page was warmed.
+        """
         warm_specs = FUNDING_FEED_WARM_SPECS
         for segment in FUNDING_FEED_WARM_SEGMENTS:
             for ordering, fundraise_status in warm_specs:
                 for page in range(1, FEED_CACHE_MAX_CACHED_PAGE + 1):
+                    if should_continue and not should_continue():
+                        return False
                     params: dict[str, str] = {
                         "page": str(page),
                         "page_size": str(FEED_CACHE_PAGE_SIZE),
@@ -397,3 +407,4 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
                             tail_key = view.get_cache_key(tail_req, "funding") + segment
                             cache.set(tail_key, payload, timeout=FEED_CACHE_TIMEOUT)
                         break
+        return True
