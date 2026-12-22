@@ -224,7 +224,7 @@ class DocumentQueryBuilder:
         if math.isclose(boost, 1.0):
             return field_name
         if math.isclose(boost, round(boost)):
-            return f"{field_name}^{int(round(boost))}"
+            return f"{field_name}^{round(boost)}"
         return f"{field_name}^{boost}"
 
     def add_fuzzy_strategy(

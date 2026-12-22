@@ -130,6 +130,7 @@ extend-select = [
     "RUF010",# explicit-f-string-type-conversion
     "RUF013",# implicit-optional
     "RUF022",# unsorted-dunder-all
+    "RUF046",# unnecessary-cast-to-int
     "RUF059",# unused-unpacked-variable
     "S113",  # flake8-bandit: request-without-timeout
     "SIM",   # flake8-simplify

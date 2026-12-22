@@ -91,7 +91,7 @@ def _default_roster_ids(generator_id: str) -> list[str]:
 def _coerce_score(raw: object) -> int:
     """Coerce one criterion value to an int clamped to 1-5 (default 1)."""
     try:
-        value = int(round(float(raw)))
+        value = round(float(raw))
     except TypeError, ValueError:
         return _MIN_SCORE
     return max(_MIN_SCORE, min(_MAX_SCORE, value))
@@ -101,7 +101,7 @@ def _median_int(values: list[int]) -> int:
     """Median of 1-5 scores, rounded and clamped to an int (default 1 when empty)."""
     if not values:
         return _MIN_SCORE
-    return max(_MIN_SCORE, min(_MAX_SCORE, int(round(statistics.median(values)))))
+    return max(_MIN_SCORE, min(_MAX_SCORE, round(statistics.median(values))))
 
 
 def _mean_float(values: list[int]) -> float:
