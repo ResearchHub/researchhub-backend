@@ -102,6 +102,7 @@ extend-select = [
     "B008",  # function-call-in-default-argument
     "B009",  # get-attr-with-constant
     "B017",  # assert-raises-exception
+    "B018",  # useless-expression
     "C4",    # flake8-comprehensions
     "DJ003", # django-locals-in-render-function
     "DJ006", # django-exclude-with-model-form

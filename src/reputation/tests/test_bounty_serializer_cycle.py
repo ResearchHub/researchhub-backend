@@ -123,7 +123,7 @@ class BountyOnUnifiedDocumentCycleTests(TestCase):
         )
 
         # Act
-        DynamicPostSerializer(self.post, context=context).data
+        _ = DynamicPostSerializer(self.post, context=context).data
         data = DynamicBountySerializer(
             [self.bounty, other_bounty],
             many=True,

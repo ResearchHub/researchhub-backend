@@ -86,7 +86,7 @@ class Command(BaseCommand):
             raise ValueError("--output parent directory must already exist")
         try:
             owner = User.objects.get(pk=options["owner_id"], is_active=True)
-            owner.author_profile
+            _ = owner.author_profile
         except (User.DoesNotExist, AttributeError) as error:
             raise ValueError(
                 "Owner must be an active user with an author profile"
