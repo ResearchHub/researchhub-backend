@@ -115,6 +115,7 @@ extend-select = [
     "I",     # isort
     "LOG001",# direct-logger-instantiation
     "LOG014",# exc-info-outside-except-handler
+    "LOG015",# root-logger-call
     "N",     # pep8-naming
     "PERF",  # flake8-perf
     "PIE",   # flake8-pie
