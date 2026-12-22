@@ -289,7 +289,7 @@ def build_oa_authors_by_work_id_dict(
             if oa_author_id in fetched_oa_authors_by_id:
                 oa_authors.append(fetched_oa_authors_by_id[oa_author_id])
             else:
-                logging.warning("Author with OpenAlex ID not found: %s", oa_author_id)
+                logger.warning("Author with OpenAlex ID not found: %s", oa_author_id)
 
         oa_authors_by_work_id[work.get("id")] = oa_authors
 

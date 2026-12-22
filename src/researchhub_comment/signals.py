@@ -1,6 +1,6 @@
+import logging
 import time
 from datetime import UTC, datetime
-from logging import Logger
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
@@ -29,7 +29,7 @@ from researchhub_document.related_models.researchhub_post_model import Researchh
 from researchhub_document.services.work_cover_service_for_email import build_work_cover
 from user.related_models.user_model import User
 
-logger = Logger(__name__)
+logger = logging.getLogger(__name__)
 
 PREREGISTRATION_UPDATE_REWARD_AMOUNT_USD = 50
 

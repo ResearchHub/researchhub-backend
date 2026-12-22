@@ -39,7 +39,7 @@ DONATE_GG_API_KEY = os.getenv("DONATE_GG_API_KEY", "")
 DONATE_GG_WEBHOOK_SECRET = os.getenv("DONATE_GG_WEBHOOK_SECRET", "")
 
 CELERY_WORKER = os.environ.get("CELERY_WORKER", "false").strip().lower() == "true"
-ELASTIC_APM_OFF = os.environ.get("ELASTIC_APM_OFF", False)
+ELASTIC_APM_OFF = os.environ.get("ELASTIC_APM_OFF")
 
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -54,7 +54,7 @@ BRAINTRUST_PROJECT_NAME = os.environ.get("BRAINTRUST_PROJECT_NAME", "My Project"
 PYTHONPATH = "/var/app/current:$PYTHONPATH"
 DJANGO_SETTINGS_MODULE = "researchhub.settings"
 ELASTIC_BEANSTALK = APP_ENV in ["production", "staging"]
-USE_SILK = os.environ.get("USE_SILK", False)
+USE_SILK = os.environ.get("USE_SILK")
 CONFIG = os.environ.get("CONFIG")
 
 if CLOUD or CONFIG:
@@ -219,6 +219,7 @@ INSTALLED_APPS = [
     "rest_framework.authtoken",
     "dj_rest_auth",
     "dj_rest_auth.mfa",
+    "dj_rest_auth.passkeys",
     "dj_rest_auth.registration",
     "oauth2_provider",
     # Storage
@@ -378,10 +379,34 @@ AUTHENTICATION_BACKENDS = (
     "allauth.account.auth_backends.AuthenticationBackend",
 )
 
+if PRODUCTION:
+    PASSKEY_RP_ID = "researchhub.com"
+    PASSKEY_RP_ORIGINS = [
+        "https://researchhub.com",
+        "https://www.researchhub.com",
+    ]
+elif STAGING:
+    PASSKEY_RP_ID = "staging.researchhub.com"
+    PASSKEY_RP_ORIGINS = [
+        "https://staging.researchhub.com",
+        "https://www.staging.researchhub.com",
+        "https://experiment.staging.researchhub.com",
+        "https://www.experiment.staging.researchhub.com",
+    ]
+else:
+    PASSKEY_RP_ID = "localhost"
+    PASSKEY_RP_ORIGINS = [
+        "http://localhost:3000",
+        "https://localhost:3000",
+    ]
+
 REST_AUTH = {
     "REGISTER_SERIALIZER": "user.serializers.RegisterSerializer",
     "PASSWORD_RESET_SERIALIZER": "user.custom_allauth.CustomPasswordResetSerializer",
     "MFA_TOTP_ISSUER": "ResearchHub",
+    "PASSKEY_RP_ID": PASSKEY_RP_ID,
+    "PASSKEY_RP_NAME": "ResearchHub",
+    "PASSKEY_RP_ORIGINS": PASSKEY_RP_ORIGINS,
 }
 
 
@@ -548,8 +573,8 @@ if ELASTIC_BEANSTALK and not CELERY_PREFORK_WORKER:
     # See: https://docs.djangoproject.com/en/5.1/ref/databases/#connection-pool
     # See psycopg3 connection pool docs:
     # https://www.psycopg.org/psycopg3/docs/api/pool.html
-    DB_POOL_MIN_SIZE = int(os.environ.get("DB_POOL_MIN_SIZE", 10))
-    DB_POOL_MAX_SIZE = int(os.environ.get("DB_POOL_MAX_SIZE", 50))
+    DB_POOL_MIN_SIZE = int(os.environ.get("DB_POOL_MIN_SIZE", "10"))
+    DB_POOL_MAX_SIZE = int(os.environ.get("DB_POOL_MAX_SIZE", "50"))
 
     DATABASES["default"].setdefault("OPTIONS", {})
     DATABASES["default"]["OPTIONS"]["pool"] = {

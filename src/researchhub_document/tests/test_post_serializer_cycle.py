@@ -115,7 +115,7 @@ class PostUnifiedDocumentCycleTests(TestCase):
         other_post = create_post(title="Another post", created_by=self.author)
 
         # Act
-        DynamicPostSerializer(self.post, context=context).data
+        _ = DynamicPostSerializer(self.post, context=context).data
         data = DynamicUnifiedDocumentSerializer(
             other_post.unified_document, context=context
         ).data

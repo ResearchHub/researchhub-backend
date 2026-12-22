@@ -1530,8 +1530,6 @@ class FeedEntrySerializerTests(AWSMockTestCase):
         super().setUp()
         self.user = create_random_default_user("feed_creator")
 
-        return None
-
     def test_serializes_paper_feed_entry_with_unified_document_id(self):
         """Test that paper feed entries include unified_document_id in content_object"""
         paper = create_paper(uploaded_by=self.user)

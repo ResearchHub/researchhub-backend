@@ -362,3 +362,50 @@ class TestRhCommentThreadModel(TestCase):
         self.assertEqual(
             aggregates["review_count"], 1
         )  # Only non-removed review comment
+
+    def _comment(self, thread, **fields):
+        return RhCommentModel.objects.create(
+            thread=thread,
+            comment_content_json={"ops": [{"insert": "Comment"}]},
+            created_by=self.user,
+            **fields,
+        )
+
+    def test_get_discussion_counts_by_object_matches_get_discussion_count(self):
+        # Arrange
+        other_paper = Paper.objects.create(title="Other Paper")
+        other_thread = RhCommentThreadModel.objects.create(
+            thread_type=GENERIC_COMMENT,
+            content_type=self.content_type,
+            object_id=other_paper.id,
+            created_by=self.user,
+        )
+        removed_root = self._comment(self.generic_thread, is_removed=True)
+        self._comment(self.generic_thread, parent=removed_root)
+        self._comment(self.generic_thread)
+        review_root = self._comment(self.review_thread, comment_type=PEER_REVIEW)
+        self._comment(self.review_thread, parent=review_root)
+        self._comment(other_thread)
+        self._comment(other_thread)
+        threads = RhCommentThreadModel.objects.filter(content_type=self.content_type)
+
+        # Act
+        counts = threads.get_discussion_counts_by_object()
+
+        # Assert
+        self.assertEqual(counts, {self.paper.id: 1, other_paper.id: 2})
+        for paper in (self.paper, other_paper):
+            self.assertEqual(
+                counts[paper.id],
+                threads.filter(object_id=paper.id).get_discussion_count(),
+            )
+
+    def test_get_discussion_counts_by_object_without_comments(self):
+        # Arrange
+        threads = RhCommentThreadModel.objects.filter(content_type=self.content_type)
+
+        # Act
+        counts = threads.get_discussion_counts_by_object()
+
+        # Assert
+        self.assertEqual(counts, {})

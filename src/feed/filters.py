@@ -53,9 +53,7 @@ class FundOrderingFilter(OrderingFilter):
         )
         return self._apply_custom_sorting(queryset, model_config, request, view)
 
-    def _get_model_config(
-        self, view: Any
-    ) -> dict[str, type[Grant] | type[Fundraise] | str]:
+    def _get_model_config(self, view: Any) -> dict[str, type[Grant | Fundraise] | str]:
         if getattr(view, "is_grant_view", False):
             return {
                 "model_class": Grant,
@@ -75,7 +73,7 @@ class FundOrderingFilter(OrderingFilter):
         request: Request,
         queryset: QuerySet,
         view: Any,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         fundraise_status_filter_value = request.query_params.get(
             "fundraise_status", ""
@@ -154,7 +152,7 @@ class FundOrderingFilter(OrderingFilter):
     def _apply_featured_sorting(
         self,
         queryset: QuerySet,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         """Only the items moderators featured, in their order. Nothing else."""
         item_type = (
@@ -175,7 +173,7 @@ class FundOrderingFilter(OrderingFilter):
     def _apply_newest_sorting(
         self,
         queryset: QuerySet,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         return self._annotate_open_first(queryset, model_config).order_by(
             "sort_option", "-created_date"
@@ -184,7 +182,7 @@ class FundOrderingFilter(OrderingFilter):
     def _annotate_open_first(
         self,
         queryset: QuerySet,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         """Annotate ``sort_option``: 0 = open and not past ``end_date``,
         1 = open but past ``end_date``, 2 = closed or completed."""
@@ -240,7 +238,7 @@ class FundOrderingFilter(OrderingFilter):
     def _apply_best_sorting(
         self,
         queryset: QuerySet,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         """Rank proposals with ProposalRankingService (see its module docstring)."""
         return ProposalRankingService().order_posts(queryset)
@@ -248,7 +246,7 @@ class FundOrderingFilter(OrderingFilter):
     def _apply_upvotes_sorting(
         self,
         queryset: QuerySet,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         """Use document_filter upvotes if available, otherwise fallback to post score"""
         queryset = queryset.annotate(
@@ -265,7 +263,7 @@ class FundOrderingFilter(OrderingFilter):
     def _apply_most_applicants_sorting(
         self,
         queryset: QuerySet,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         if model_config["model_class"] == Grant:
             # A correlated subquery keeps GROUP BY off the outer query, so the
@@ -298,7 +296,7 @@ class FundOrderingFilter(OrderingFilter):
     def _apply_amount_raised_sorting(
         self,
         queryset: QuerySet,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         model_class = model_config["model_class"]
         if model_class == Grant:
@@ -422,7 +420,7 @@ class JournalFeedOrderingFilter(FundOrderingFilter):
     def _apply_newest_sorting(
         self,
         queryset: QuerySet,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         """Sort reviewed reports by newest post and place unreviewed reports last."""
         return self._annotate_peer_review_presence(queryset).order_by(
@@ -433,7 +431,7 @@ class JournalFeedOrderingFilter(FundOrderingFilter):
     def _apply_best_sorting(
         self,
         queryset: QuerySet,
-        model_config: dict[str, type[Grant] | type[Fundraise] | str],
+        model_config: dict[str, type[Grant | Fundraise] | str],
     ) -> QuerySet:
         """Sort registered reports by source proposal peer review score."""
         return self._apply_peer_review_score_sorting(queryset)

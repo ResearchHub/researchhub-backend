@@ -1,7 +1,7 @@
 import logging
 
-import rest_framework.serializers as serializers
 from django.db.models import Count, Q
+from rest_framework import serializers
 from rest_framework.serializers import (
     ModelSerializer,
     PrimaryKeyRelatedField,

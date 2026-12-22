@@ -11,7 +11,7 @@ import os
 
 from django.core.wsgi import get_wsgi_application
 
-CELERY_WORKER = os.environ.get("CELERY_WORKER", False)
+CELERY_WORKER = os.environ.get("CELERY_WORKER")
 APP_ENV = os.environ.get("APP_ENV") or "development"
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "researchhub.settings")

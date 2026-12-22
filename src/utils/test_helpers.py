@@ -28,14 +28,14 @@ def create_test_user(
     first_name="Test",
     last_name="User",
     email="test@example.com",
-    password=generate_password(),
+    password=None,
 ):
     """Create a test user with the given parameters."""
     return User.objects.create(
         first_name=first_name,
         last_name=last_name,
         email=email,
-        password=password,
+        password=password or generate_password(),
     )
 
 

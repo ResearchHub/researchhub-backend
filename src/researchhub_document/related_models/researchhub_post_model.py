@@ -317,7 +317,8 @@ class ResearchhubPost(AbstractGenericReactionModel):
 
     @classmethod
     def get_discussion_counts_by_id(cls, post_ids: list[int]) -> dict[int, int]:
-        """``get_discussion_count`` for each of ``post_ids`` in one query."""
+        """``get_discussion_count`` for each of ``post_ids``, in a fixed number
+        of queries."""
         if not post_ids:
             return {}
         counts = RhCommentThreadModel.objects.filter(

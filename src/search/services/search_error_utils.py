@@ -59,7 +59,7 @@ def handle_search_error(
         f"exception_type={exception_type}, "
         f"exception_message={exception_message}, "
         f"error_category={error_category}" + opensearch_suffix,
-        exc_info=True,
+        exc_info=exception,
     )
 
 
@@ -99,7 +99,7 @@ def log_search_error(
         f"exception_type={exception_type}, "
         f"exception_message={exception_message}" + opensearch_suffix
     )
-    logger.error(log_message, exc_info=True)
+    logger.error(log_message, exc_info=exception)
 
     extra_data = {
         "query": query,
@@ -111,5 +111,5 @@ def log_search_error(
     if opensearch_details:
         extra_data["opensearch_details"] = opensearch_details
     logger.error(
-        "Unified search error: %s", exception_type, extra=extra_data, exc_info=True
+        "Unified search error: %s", exception_type, extra=extra_data, exc_info=exception
     )
