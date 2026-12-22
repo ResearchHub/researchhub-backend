@@ -8,6 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 
 import utils.locking as lock
+from feed.cache_segment import FEED_CACHE_TIMEOUT
 from feed.models import FeedEntry
 from feed.serializers import serialize_feed_item, serialize_feed_metrics
 from paper.related_models.paper_model import Paper
@@ -501,9 +502,17 @@ def warm_funding_feed_cache():
     """Replace Funding homepage ``:public`` / ``:admin`` keys."""
     from feed.views.funding_feed_view import FundingFeedViewSet
 
-    start = time.time()
-    FundingFeedViewSet.warm_homepage_cache()
-    logger.info(
-        "Warmed funding feed cache pages in %.2fs",
-        time.time() - start,
-    )
+    key = lock.name("warm_funding_feed_cache")
+    if not lock.acquire(key, timeout=FEED_CACHE_TIMEOUT):
+        logger.info("Funding feed cache warm already running, skipping")
+        return
+
+    try:
+        start = time.time()
+        FundingFeedViewSet.warm_homepage_cache()
+        logger.info(
+            "Warmed funding feed cache pages in %.2fs",
+            time.time() - start,
+        )
+    finally:
+        lock.release(key)
