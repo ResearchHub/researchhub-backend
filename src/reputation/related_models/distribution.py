@@ -4,8 +4,8 @@ from django.db import models
 from django.db.models import JSONField
 from django.utils import timezone
 
-import reputation.distributions as distributions
 from hub.models import Hub
+from reputation import distributions
 from reputation.related_models.paid_status_mixin import PaidStatusModelMixin
 from utils.models import SoftDeletableModel
 

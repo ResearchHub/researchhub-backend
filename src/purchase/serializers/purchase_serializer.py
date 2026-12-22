@@ -1,6 +1,6 @@
 import logging
 
-import rest_framework.serializers as serializers
+from rest_framework import serializers
 
 from paper.serializers import BasePaperSerializer, DynamicPaperSerializer
 from purchase.models import Purchase

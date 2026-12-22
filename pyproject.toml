@@ -120,6 +120,7 @@ extend-select = [
     "PERF",  # flake8-perf
     "PIE",   # flake8-pie
     "PLC0206",# dict-index-missing-items
+    "PLR0402",# manual-from-import
     "RSE",   # flake8-raise
     "RUF010",# explicit-f-string-type-conversion
     "RUF013",# implicit-optional
