@@ -123,6 +123,7 @@ extend-select = [
     "PLR0402",# manual-from-import
     "PLR1711",# useless-return
     "PLW1508",# invalid-envvar-default
+    "PLW1510",# subprocess-run-without-check
     "RET501",# unnecessary-return-none
     "RSE",   # flake8-raise
     "RUF010",# explicit-f-string-type-conversion
