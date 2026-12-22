@@ -220,6 +220,7 @@ urlpatterns = [
         EmailUnsubscribeView.as_view(),
         name="email_unsubscribe",
     ),
+    path("api/feedback/", user.views.FeedbackView.as_view(), name="feedback"),
     path("api/user/", include("user.urls")),
     re_path(r"^api/", include(router.urls)),
     # Nested routes for list items
