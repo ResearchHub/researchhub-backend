@@ -148,7 +148,7 @@ class FlagVerdictCycleTests(TestCase):
 
         # Act
         with self.assertRaises(TypeError):
-            serializer.data
+            _ = serializer.data
 
         # Assert
         self.assertNotIn(SERIALIZING_FLAG_CONTEXT_KEY, context)

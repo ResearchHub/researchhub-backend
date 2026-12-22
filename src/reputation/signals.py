@@ -4,8 +4,8 @@ from django.contrib.admin.options import get_content_type_for_model
 from django.db.models.signals import m2m_changed, post_delete
 from django.dispatch import receiver
 
-import reputation.distributions as distributions
 from paper.models import Paper
+from reputation import distributions
 from reputation.models import Distribution
 from reputation.services.balance_penalty_service import BalancePenaltyService
 from researchhub_document.models import ResearchhubUnifiedDocument

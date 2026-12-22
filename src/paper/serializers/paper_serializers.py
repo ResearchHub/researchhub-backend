@@ -1,10 +1,10 @@
 import contextlib
 import logging
 
-import rest_framework.serializers as serializers
 from django.db import transaction
 from django.db.models import Case, IntegerField, Value, When
 from django.http import QueryDict
+from rest_framework import serializers
 
 from discussion.models import Flag, Vote
 from discussion.serializers import (

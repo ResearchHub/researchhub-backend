@@ -99,7 +99,10 @@ extend-exclude = ["*/migrations/*"]
 [tool.ruff.lint]
 extend-select = [
     "B006",  # mutable-argument-default
+    "B008",  # function-call-in-default-argument
     "B009",  # get-attr-with-constant
+    "B017",  # assert-raises-exception
+    "B018",  # useless-expression
     "C4",    # flake8-comprehensions
     "DJ003", # django-locals-in-render-function
     "DJ006", # django-exclude-with-model-form
@@ -110,13 +113,24 @@ extend-select = [
     "FURB",  # refurb
     "G201",  # logging-exc-info
     "I",     # isort
+    "LOG001",# direct-logger-instantiation
+    "LOG014",# exc-info-outside-except-handler
+    "LOG015",# root-logger-call
     "N",     # pep8-naming
     "PERF",  # flake8-perf
     "PIE",   # flake8-pie
+    "PLC0206",# dict-index-missing-items
+    "PLR0402",# manual-from-import
+    "PLR1711",# useless-return
+    "PLW1508",# invalid-envvar-default
+    "PLW1510",# subprocess-run-without-check
+    "PYI055",# unnecessary-type-union
+    "RET501",# unnecessary-return-none
     "RSE",   # flake8-raise
     "RUF010",# explicit-f-string-type-conversion
     "RUF013",# implicit-optional
     "RUF022",# unsorted-dunder-all
+    "RUF046",# unnecessary-cast-to-int
     "RUF059",# unused-unpacked-variable
     "S113",  # flake8-bandit: request-without-timeout
     "SIM",   # flake8-simplify
@@ -128,8 +142,11 @@ extend-select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# Ignore security issues in tests:
-"**/tests/**/test*.py" = ["S"]
+# Ignore rules for tests
+"**/tests/**/test*.py" = [
+    "B017", # assert-raises-exception
+    "S",    # security issues
+]
 # Allow `print`s in management commands:
 "**/management/commands/*.py" = ["T20"]
 

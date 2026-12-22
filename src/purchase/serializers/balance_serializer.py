@@ -1,7 +1,7 @@
 import logging
 
-import rest_framework.serializers as serializers
 from django.contrib.contenttypes.models import ContentType
+from rest_framework import serializers
 
 from purchase.models import Balance, Purchase
 from reputation.models import Bounty, Distribution, Withdrawal

@@ -44,7 +44,7 @@ def _format_amount_raised(amount_usd: float | None) -> str:
     if amount_usd is None or amount_usd <= 0:
         return ""
     try:
-        n = int(round(amount_usd))
+        n = round(amount_usd)
         if n >= 1_000_000:
             return f"${n // 1_000_000}M"
         if n >= 1_000:
