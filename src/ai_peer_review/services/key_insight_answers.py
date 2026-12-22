@@ -169,9 +169,18 @@ def sync_review_answers(comment, *, created: bool) -> None:
         raise PermissionDenied("The proposal's authors cannot answer its points.")
 
     # Points already decided keep their answers; only points in review count.
+    # A block with no verdict and no note is a skipped point.
     open_answers = [
+        a
+        for a in answers
+        if by_id[a.item_id].state == KeyInsightItemState.IN_REVIEW
+        and (a.verdict or a.note)
+    ]
+    in_review = [
         a for a in answers if by_id[a.item_id].state == KeyInsightItemState.IN_REVIEW
     ]
+    if in_review and not open_answers:
+        raise _error("Answer at least one point.")
     bounties = {by_id[a.item_id].bounty_id for a in open_answers}
     if len(bounties) > 1 or None in bounties:
         raise _error("The points must be on one review bounty.")
@@ -179,18 +188,10 @@ def sync_review_answers(comment, *, created: bool) -> None:
         bounty = by_id[open_answers[0].item_id].bounty
         if bounty.status not in (Bounty.OPEN, Bounty.ASSESSMENT):
             raise _error("The review bounty is closed.")
-        requested = set(
-            ProposalKeyInsightItem.objects.filter(
-                bounty=bounty, state=KeyInsightItemState.IN_REVIEW
-            ).values_list("id", flat=True)
-        )
-        unanswered = sorted(requested - {a.item_id for a in open_answers})
-        if unanswered:
-            raise _error(f"Answer every requested point. Missing: {unanswered}.")
     for answer in open_answers:
         if answer.verdict not in KeyInsightVerdict.values:
             raise _error(f"Point {answer.item_id}: pick Valid, Partly or Not valid.")
-        if not answer.note:
+        if not answer.note and answer.verdict != KeyInsightVerdict.AGREE:
             raise _error(f"Point {answer.item_id}: write a note.")
         if len(answer.note) > NOTE_MAX:
             raise _error(f"Point {answer.item_id}: at most {NOTE_MAX} characters.")

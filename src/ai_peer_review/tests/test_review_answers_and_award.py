@@ -1,3 +1,4 @@
+import json
 import time
 from decimal import Decimal
 from unittest import TestCase as PlainTestCase
@@ -28,11 +29,16 @@ from ai_peer_review.services.key_insight_points import (
     current_points_prompt_text,
     parse_run_output,
 )
+from ai_peer_review.services.review_bounty_points import (
+    list_open_points_in_bounty_text,
+    send_new_points_to_review,
+)
 from purchase.models import Grant, GrantApplication, Purchase
 from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
 from reputation.models import Bounty, BountyFee
 from reputation.serializers import DynamicBountySerializer
+from researchhub_comment.constants.rh_comment_content_types import TIPTAP
 from researchhub_comment.models import RhCommentModel
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import (
@@ -245,19 +251,64 @@ class AnswersAndAwardTests(AnswersTestBase):
         )
 
     @ON
-    def test_every_point_needs_a_verdict_and_a_note(self):
+    def test_a_point_can_be_skipped(self):
         # Arrange
         self._open_bounty()
-        one_missing = doc(block(self.one.id, "agree", "Yes."))
-        no_note = doc(block(self.one.id, "agree"), block(self.two.id, "agree", "Ok"))
-        bad_verdict = doc(
-            block(self.one.id, "maybe", "Hm."), block(self.two.id, "agree", "Ok")
+
+        # Act
+        response = self._post_review(
+            self.reviewer, doc(block(self.one.id, "partly", "Half of it."))
         )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            list(KeyInsightCheck.objects.values_list("item_id", flat=True)),
+            [self.one.id],
+        )
+
+    @ON
+    def test_a_skipped_block_is_left_out(self):
+        # Arrange
+        self._open_bounty()
+        content = doc(block(self.one.id, None), block(self.two.id, "agree", "Ok"))
+
+        # Act
+        response = self._post_review(self.reviewer, content)
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            list(KeyInsightCheck.objects.values_list("item_id", flat=True)),
+            [self.two.id],
+        )
+
+    @ON
+    def test_valid_needs_no_note(self):
+        # Arrange
+        self._open_bounty()
+
+        # Act
+        response = self._post_review(self.reviewer, doc(block(self.one.id, "agree")))
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        check = KeyInsightCheck.objects.get(item=self.one)
+        self.assertEqual((check.verdict, check.note), (KeyInsightVerdict.AGREE, ""))
+
+    @ON
+    def test_a_review_needs_one_answer_and_notes_on_doubts(self):
+        # Arrange
+        self._open_bounty()
+        all_skipped = doc(block(self.one.id, None), block(self.two.id, None))
+        partly_no_note = doc(block(self.one.id, "partly"))
+        not_valid_no_note = doc(block(self.one.id, "disagree"))
+        bad_verdict = doc(block(self.one.id, "maybe", "Hm."))
 
         # Act
         responses = [
             self._post_review(self.reviewer, content)
-            for content in (one_missing, no_note, bad_verdict)
+            for content in (all_skipped, partly_no_note, not_valid_no_note, bad_verdict)
         ]
 
         # Assert
@@ -367,6 +418,47 @@ class AnswersAndAwardTests(AnswersTestBase):
         self.assertEqual(bounty.escrow.amount_holding, holding)
         self.one.refresh_from_db()
         self.assertEqual(self.one.state, KeyInsightItemState.IN_REVIEW)
+
+    @ON
+    @patch.object(tasks.summarize_awarded_answers, "delay")
+    def test_award_leaves_unanswered_points_to_the_editor(self, _summaries):
+        # Arrange
+        bounty = self._open_bounty()
+        comment_id = self._post_review(
+            self.reviewer, doc(block(self.one.id, "agree", "Named."))
+        ).data["id"]
+
+        # Act
+        response = self._award(
+            bounty, comment_id, [{"item_id": self.one.id, "outcome": "confirmed"}]
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.one.refresh_from_db()
+        self.two.refresh_from_db()
+        self.assertEqual(self.one.state, KeyInsightItemState.CONFIRMED)
+        self.assertEqual(self.two.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertIsNone(self.two.bounty_id)
+
+    @ON
+    def test_award_without_an_answered_points_outcome_pays_nothing(self):
+        # Arrange
+        bounty = self._open_bounty()
+        comment_id = self._post_review(
+            self.reviewer, doc(block(self.one.id, "agree", "Named."))
+        ).data["id"]
+        holding = bounty.escrow.amount_holding
+
+        # Act
+        response = self._award(
+            bounty, comment_id, [{"item_id": self.two.id, "outcome": "confirmed"}]
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        bounty.escrow.refresh_from_db()
+        self.assertEqual(bounty.escrow.amount_holding, holding)
 
     def test_award_after_the_setting_is_off_gives_the_points_back(self):
         # Arrange: points went on the bounty during the pilot
@@ -521,6 +613,80 @@ class ResolvedInReviewTests(AnswersTestBase):
             data["resolved_key_insight_points"], [{"id": self.one.id, "label": "One"}]
         )
 
+    def _bounty_text(self, bounty):
+        comment = RhCommentModel.objects.get(pk=bounty.item_object_id)
+        return comment, json.dumps(comment.comment_content_json)
+
+    @ON
+    def test_the_bounty_text_asks_only_about_open_points(self):
+        # Arrange
+        bounty = self._open_bounty()
+        self._opened_at = RhCommentModel.objects.get(
+            pk=bounty.item_object_id
+        ).updated_date
+
+        # Act
+        self._resolve(self.one)
+
+        # Assert
+        comment, text = self._bounty_text(bounty)
+        self.assertIn("Please check.", text)
+        self.assertIn("Reviewers are asked to check these points:", text)
+        self.assertIn("Two", text)
+        self.assertNotIn("One", text)
+        self.assertEqual(comment.updated_date, self._opened_at)
+        stored = json.loads(comment.comment_content_src.read())
+        self.assertEqual(stored, comment.comment_content_json)
+
+    @ON
+    def test_the_bounty_text_drops_the_list_once_every_point_is_resolved(self):
+        # Arrange
+        bounty = self._open_bounty()
+
+        # Act
+        self._resolve(self.one)
+        self._resolve(self.two)
+
+        # Assert
+        _comment, text = self._bounty_text(bounty)
+        self.assertIn("Please check.", text)
+        self.assertNotIn("Reviewers are asked", text)
+
+    @ON
+    def test_a_tiptap_bounty_text_asks_only_about_open_points(self):
+        # Arrange
+        self.client.force_authenticate(self.foundation)
+        response = self.client.post(
+            self._comments_url("create_comment_with_bounty"),
+            {
+                "comment_content_type": TIPTAP,
+                "comment_content_json": {
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Please check."}],
+                        }
+                    ],
+                },
+                "amount": 100,
+                "bounty_type": Bounty.Type.REVIEW,
+                "key_insight_item_ids": [self.one.id, self.two.id],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        bounty = Bounty.objects.get(unified_document=self.post.unified_document)
+
+        # Act
+        self._resolve(self.one)
+
+        # Assert
+        _comment, text = self._bounty_text(bounty)
+        self.assertIn("Please check.", text)
+        self.assertIn("Two", text)
+        self.assertNotIn("One", text)
+
     @ON
     def test_the_resolved_point_cannot_be_decided_or_go_on_a_new_bounty(self):
         # Arrange
@@ -555,6 +721,55 @@ class ResolvedInReviewTests(AnswersTestBase):
         # Assert
         self.assertEqual(decide.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(reopen.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class NewPointsToReviewTests(AnswersTestBase):
+    """A weakness a later key insights run adds goes to review."""
+
+    def _new_point(self, label):
+        return ProposalKeyInsightItem.objects.create(
+            key_insight=self.key_insight,
+            item_type=KeyInsightItemType.WEAKNESS,
+            label=label,
+            reviewer_question="Is the budget within the cap?",
+        )
+
+    @ON
+    def test_it_joins_the_open_bounty_and_its_text(self):
+        # Arrange
+        bounty = self._open_bounty()
+        comment = RhCommentModel.objects.get(pk=bounty.item_object_id)
+        opened_at = comment.updated_date
+        point = self._new_point("Budget over cap")
+
+        # Act
+        joined = send_new_points_to_review(self.review, [point.id])
+        list_open_points_in_bounty_text(joined)
+
+        # Assert
+        point.refresh_from_db()
+        self.assertEqual(joined, bounty.id)
+        self.assertEqual(point.state, KeyInsightItemState.IN_REVIEW)
+        self.assertEqual(point.bounty_id, bounty.id)
+        comment.refresh_from_db()
+        text = json.dumps(comment.comment_content_json)
+        for label in ("One", "Two", "Budget over cap", "Is the budget within the cap?"):
+            self.assertIn(label, text)
+        self.assertEqual(comment.updated_date, opened_at)
+
+    @ON
+    def test_without_an_open_bounty_it_waits_for_the_next_one(self):
+        # Arrange
+        point = self._new_point("Budget over cap")
+
+        # Act
+        joined = send_new_points_to_review(self.review, [point.id])
+
+        # Assert
+        point.refresh_from_db()
+        self.assertIsNone(joined)
+        self.assertEqual(point.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertIsNone(point.bounty_id)
 
 
 @patch("ai_peer_review.services.key_insight_check_summary_service.BedrockLLMService")
@@ -709,14 +924,20 @@ class DecidePointsTests(AnswersTestBase):
         self.assertEqual(bounty.status, Bounty.OPEN)
 
     @ON
-    def test_a_point_without_answers_cannot_be_decided(self):
+    @patch.object(tasks.summarize_decided_answers, "delay")
+    def test_a_point_without_answers_can_be_decided(self, _delay):
+        # Arrange
+        self._open_bounty()
+
         # Act
         response = self._decide(
             self.foundation, [{"item_id": self.one.id, "outcome": "confirmed"}]
         )
 
         # Assert
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.one.refresh_from_db()
+        self.assertEqual(self.one.state, KeyInsightItemState.CONFIRMED)
 
     @ON
     def test_only_who_can_award_decides(self):
