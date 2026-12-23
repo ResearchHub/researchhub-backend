@@ -5,6 +5,7 @@ from rest_framework import serializers
 from purchase.models import Grant
 from topic_pool.models import PoolQuestion, PoolRound, QuestionReview, TopicPool
 from topic_pool.services.pool_state import Backer, PoolState
+from topic_pool.services.round_close_service import RoundPlan
 from user.models import User
 
 PEOPLE_SHOWN = 12
@@ -49,6 +50,11 @@ class ReviewSerializer(serializers.Serializer):
     how = serializers.CharField(max_length=1000, required=False, allow_blank=True)
     yes_if = serializers.CharField(max_length=1000, required=False, allow_blank=True)
     no_if = serializers.CharField(max_length=1000, required=False, allow_blank=True)
+
+
+class CloseRoundSerializer(serializers.Serializer):
+    fingerprint = serializers.CharField()
+    early = serializers.BooleanField(default=False)
 
 
 class RewordSerializer(serializers.Serializer):
@@ -349,3 +355,53 @@ class TopicPoolSerializer(_StateSerializer):
                 }
             )
         return calls[:OPEN_CALLS_SHOWN]
+
+
+class RoundPlanSerializer(serializers.Serializer):
+    """What closing a round would pay, for the moderator who checks it first."""
+
+    def to_representation(self, plan: RoundPlan) -> dict:
+        state = plan.state
+        return {
+            "round": {
+                "number": plan.round.number,
+                "closes_on": plan.round.closes_on.isoformat(),
+                "total_usd": float(state.round_usd),
+            },
+            "fingerprint": plan.fingerprint,
+            "paid_usd": float(plan.total_usd),
+            "left_over_usd": float(state.round_usd - plan.total_usd),
+            "questions": [
+                {
+                    "slug": question.slug,
+                    "title": question.grant.unified_document.get_display_title(),
+                    "amount_usd": float(plan.amounts_usd[question.id]),
+                    "backers": [
+                        self._backer(state, backer)
+                        for backer in state.question_backers(question)
+                    ],
+                }
+                for question in plan.questions
+            ],
+            "commitments": [
+                {
+                    "label": commitment.label,
+                    "promised_usd": float(commitment.amount_usd),
+                    "pays_usd": round(float(rsc * state.rate), 2),
+                    "pays_rsc": round(float(rsc), 2),
+                }
+                for commitment in state.commitments
+                for rsc in [plan.commitments_rsc.get(commitment.id, Decimal(0))]
+            ],
+        }
+
+    @staticmethod
+    def _backer(state: PoolState, backer: Backer) -> dict:
+        user = state.users[backer.user_id]
+        return {
+            **person(user),
+            "pledged_usd": float(backer.usd),
+            "counts": backer.counts,
+            "joined": user.created_date.date().isoformat(),
+            "first_backed": backer.first_at.date().isoformat(),
+        }

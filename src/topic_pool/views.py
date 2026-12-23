@@ -11,11 +11,13 @@ from rest_framework.viewsets import GenericViewSet
 from topic_pool.models import PoolQuestion
 from topic_pool.serializers import (
     AskQuestionSerializer,
+    CloseRoundSerializer,
     GiveSerializer,
     PoolBackerSerializer,
     PoolQuestionSerializer,
     ReviewSerializer,
     RewordSerializer,
+    RoundPlanSerializer,
     TopicPoolSerializer,
 )
 from topic_pool.services.pool_state import (
@@ -24,7 +26,9 @@ from topic_pool.services.pool_state import (
     visible_questions,
 )
 from topic_pool.services.question_service import QuestionService
+from topic_pool.services.round_close_service import RoundCloseService
 from topic_pool.throttles import AskQuestionThrottle, GiveThrottle
+from user.permissions import IsModerator
 
 
 def _validated(serializer_class, request) -> dict:
@@ -83,6 +87,20 @@ class TopicPoolViewSet(GenericViewSet):
             QuestionService().give(
                 request.user, pool.pot, data["amount_usd"], data["use_credits"]
             )
+        return self.retrieve(request, slug)
+
+    @action(detail=True, methods=["get", "post"], permission_classes=[IsModerator])
+    def close_round(self, request, slug=None):
+        """GET shows what closing would pay. POST does it, given the fingerprint."""
+        pool = self.get_object()
+        service = RoundCloseService()
+        with _reported():
+            if request.method == "GET":
+                return Response(
+                    RoundPlanSerializer(service.plan(pool, request.user)).data
+                )
+            data = _validated(CloseRoundSerializer, request)
+            service.close(pool, request.user, **data)
         return self.retrieve(request, slug)
 
 

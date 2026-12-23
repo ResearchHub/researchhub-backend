@@ -16,6 +16,8 @@ class Update(StrEnum):
     NEEDS_REWORDING = "NEEDS_REWORDING"
     REWORDED = "REWORDED"
     DECLINED = "DECLINED"
+    ROUND_PAID = "ROUND_PAID"
+    ROLLED_OVER = "ROLLED_OVER"
 
 
 class QuestionUpdateService:
@@ -82,6 +84,10 @@ class QuestionUpdateService:
     ) -> tuple[str, str]:
         """Subject and body of an update."""
         pool = question.topic_pool.name
+        current = question.topic_pool.rounds.filter(
+            status=PoolRound.Status.OPEN
+        ).first()
+        when = f" on {current.closes_on:%B} {current.closes_on.day}" if current else ""
         match update:
             case Update.ENOUGH_BACKERS:
                 return (
@@ -90,14 +96,6 @@ class QuestionUpdateService:
                     "a study could answer it.",
                 )
             case Update.APPROVED:
-                current = question.topic_pool.rounds.filter(
-                    status=PoolRound.Status.OPEN
-                ).first()
-                when = (
-                    f" on {current.closes_on:%B} {current.closes_on.day}"
-                    if current
-                    else ""
-                )
                 return (
                     f"“{title}” is in the round",
                     "A reviewer says a study could answer it. It gets a part of the "
@@ -124,4 +122,20 @@ class QuestionUpdateService:
                     "If you backed it, what you gave is back in your account, fees "
                     "included. Card payments come back as funding credits, which you "
                     "can use to back another question.",
+                )
+            case Update.ROUND_PAID:
+                return (
+                    f"“{title}” got ${facts['match']} from the pool",
+                    f"The round closed. {facts['backers']} people gave "
+                    f"${facts['pledged']} and the {pool} pool added "
+                    f"${facts['match']}, so there is ${facts['total']} for studies."
+                    "\n\nNext, ResearchHub picks from the studies scientists "
+                    "proposed. We’ll tell you which.",
+                )
+            case Update.ROLLED_OVER:
+                return (
+                    f"“{title}” moves to the next round",
+                    "The round closed before this question was ready for it. What you "
+                    f"gave stays with it. The next round closes{when}.\n\n"
+                    "Sharing it is the best way to find more backers.",
                 )
