@@ -147,6 +147,23 @@ class ResearchhubUnifiedDocument(
             return False
         return self.grants.exclude(kind="RFP").exists()
 
+    def _pool_path(self) -> str | None:
+        """Frontend path of a funding pool or its question, else None."""
+        if self.document_type != QUESTION:
+            return None
+        grant = (
+            self.grants.exclude(kind="RFP")
+            .select_related("topic_pool", "pool_question")
+            .first()
+        )
+        if grant is None:
+            return None
+        if question := getattr(grant, "pool_question", None):
+            return f"/pools/questions/{question.slug}"
+        if pool := getattr(grant, "topic_pool", None):
+            return f"/pools/{pool.slug}"
+        return None
+
     def update_filter(self, filter_type):
         if self.document_filter:
             self.document_filter.update_filter(filter_type)
@@ -357,6 +374,8 @@ class ResearchhubUnifiedDocument(
         ).filter(Exists(active_comment))
 
     def frontend_view_link(self):
+        if pool_path := self._pool_path():
+            return f"{BASE_FRONTEND_URL}{pool_path}"
         doc = self.get_document()
         document_type = self.document_type
         if document_type == GRANT:

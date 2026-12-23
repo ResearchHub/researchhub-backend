@@ -61,6 +61,7 @@ from researchhub.views import AssetUploadView
 from researchhub_comment.views.rh_comment_view import RhCommentViewSet
 from review.views.review_availability_view import ReviewAvailabilityView
 from review.views.review_view import ReviewViewSet
+from topic_pool.views import PoolQuestionViewSet, TopicPoolViewSet
 from user.views import author_views, editor_views, moderator_view, persona_webhook_view
 from user.views.custom_verify_email_view import CustomVerifyEmailView
 from user_lists.views import ListItemViewSet, ListViewSet
@@ -187,6 +188,10 @@ router.register(
 )
 
 router.register(r"grant", purchase.views.GrantViewSet, basename="grant")
+
+router.register(r"topic_pool", TopicPoolViewSet, basename="topic_pool")
+
+router.register(r"pool_question", PoolQuestionViewSet, basename="pool_question")
 
 router.register(r"activity_feed", ActivityFeedViewSet, basename="activity_feed")
 

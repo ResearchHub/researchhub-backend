@@ -257,6 +257,7 @@ INSTALLED_APPS = [
     "researchhub_access_group",
     "search",
     "tag",
+    "topic_pool",
     "user",
     "new_feature_release",
     "review",
