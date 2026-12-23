@@ -37,6 +37,7 @@ class Answer:
     item_id: int
     verdict: str
     note: str
+    title: str = ""
 
 
 def _doc(content_json):
@@ -99,8 +100,13 @@ def parse_answers(content_json) -> list[Answer]:
             paragraphs = []
             item_id = _item_id(node)
             if item_id is not None:
-                verdict = (node.get("attrs") or {}).get(VERDICT_ATTR)
-                current = Answer(item_id=item_id, verdict=verdict or "", note="")
+                attrs = node.get("attrs") or {}
+                current = Answer(
+                    item_id=item_id,
+                    verdict=attrs.get(VERDICT_ATTR) or "",
+                    note="",
+                    title=str(attrs.get("title") or ""),
+                )
             continue
         if current is not None:
             paragraphs.append(_text(node).strip())
@@ -111,7 +117,6 @@ def parse_answers(content_json) -> list[Answer]:
 
 
 def text_outside_answers(content_json) -> str:
-    """The rest of the review: what is not under a requested block."""
     doc = _doc(content_json)
     if doc is None:
         return ""

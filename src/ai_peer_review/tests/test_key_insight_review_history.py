@@ -91,6 +91,17 @@ class ReviewHistoryPromptTests(AnswersTestBase):
         self.assertIn("### REVIEW HISTORY", system)
 
     @ON
+    def test_an_answer_on_another_rfps_point_keeps_its_note(self):
+        # Arrange
+        self._assessed_review(doc(block(999999, "partly", "Only for some sites.")))
+
+        # Act
+        _system, user = self._prompts()
+
+        # Assert
+        self.assertIn('- "Point": Partly valid\n  Note: Only for some sites.', user)
+
+    @ON
     def test_a_point_fixed_after_the_review_is_marked_with_its_date(self):
         # Arrange
         self._assessed_review(doc(block(self.one.id, "agree")), days_ago=5)

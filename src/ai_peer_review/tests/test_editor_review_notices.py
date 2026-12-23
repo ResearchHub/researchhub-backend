@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.contrib.contenttypes.models import ContentType
 from django.test import override_settings
@@ -83,6 +83,18 @@ class EditorReviewNoticeTests(AnswersTestBase):
         self.assertEqual(
             self._recipients(), sorted([self.editor.id, self.other_editor.id])
         )
+
+    @ON
+    def test_a_failed_notice_does_not_stop_the_others(self):
+        # Arrange
+        notifications = MagicMock()
+        notifications.send_once.side_effect = [RuntimeError("down"), MagicMock()]
+
+        # Act
+        sent = EditorReviewNoticeService(notifications).send(self._review().id)
+
+        # Assert
+        self.assertEqual(sent, 1)
 
     @ON
     def test_the_ai_review_sends_nothing(self):

@@ -64,10 +64,12 @@ def review_body(comment, items: dict[int, ProposalKeyInsightItem]) -> str:
     for answer in answers:
         verdict = VERDICT_TEXT.get(answer.verdict)
         item = items.get(answer.item_id)
-        if item is None or not (verdict or answer.note):
+        if not (verdict or answer.note):
             continue
-        line = f'- {item.item_type} "{item.label}": {verdict or "no verdict"}'
-        history = point_history(item)
+        # A proposal in several RFPs has points this run does not know.
+        name = f'{item.item_type} "{item.label}"' if item else f'"{answer.title}"'
+        line = f"- {name}: {verdict or 'no verdict'}"
+        history = point_history(item) if item else ""
         if history:
             line += f" [{history}]"
         if answer.note:
