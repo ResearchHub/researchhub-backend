@@ -8,6 +8,12 @@ from purchase.related_models.constants.currency import USD
 from utils.models import DefaultModel
 
 
+class GrantQuerySet(models.QuerySet):
+    def rfps(self):
+        """Grants people know as RFPs, without the pots behind funding pools."""
+        return self.filter(kind=Grant.Kind.RFP)
+
+
 class Grant(DefaultModel):
     """
     Model representing a grant provided by an organization or individual.
@@ -51,6 +57,23 @@ class Grant(DefaultModel):
     FUNDING_MECHANISM_CHOICES = (
         (FUNDING, "Funding"),
         (AWARD, "Award"),
+    )
+
+    class Kind(models.TextChoices):
+        RFP = "RFP", "RFP"
+        TOPIC_POOL = "TOPIC_POOL", "Topic pool"
+        POOL_QUESTION = "POOL_QUESTION", "Pool question"
+
+    objects = GrantQuerySet.as_manager()
+
+    kind = models.CharField(
+        choices=Kind.choices,
+        default=Kind.RFP,
+        max_length=16,
+        db_comment=(
+            "RFP is a call for proposals. The other kinds only hold the money of "
+            "a topic pool or of a question in one, and are not listed as RFPs."
+        ),
     )
 
     # Foreign key relationships

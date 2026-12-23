@@ -175,6 +175,8 @@ class PostDocument(BaseDocument):
         # Changelogs are listed on the changelog page only, never in search.
         if obj.document_type == CHANGELOG:
             return False
+        if obj.unified_document.is_pool_document():
+            return False
         # Grants gate on Grant.status; their backing post stays APPROVED.
         if obj.document_type == GRANT:
             grant = obj.unified_document.grants.first()

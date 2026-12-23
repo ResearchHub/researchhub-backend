@@ -478,7 +478,7 @@ class ResearchhubPostViewSet(
                 target_grant = None
                 if grant_id and document_type == PREREGISTRATION:
                     try:
-                        target_grant = Grant.objects.get(id=grant_id)
+                        target_grant = Grant.objects.rfps().get(id=grant_id)
                     except Grant.DoesNotExist, ValueError, TypeError:
                         raise serializers.ValidationError("Grant not found")
                     if not target_grant.is_active():
@@ -725,6 +725,15 @@ class ResearchhubPostViewSet(
                 return Response(
                     {"msg": "You must include yourself in the authors list"},
                     status=400,
+                )
+
+            if (
+                rh_post.unified_document.is_pool_document()
+                and not request.user.moderator
+            ):
+                return Response(
+                    {"detail": "Edit a funding pool question from its own page."},
+                    status=status.HTTP_409_CONFLICT,
                 )
 
             is_changelog = rh_post.document_type == CHANGELOG

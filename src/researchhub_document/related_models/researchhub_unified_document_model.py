@@ -138,6 +138,15 @@ class ResearchhubUnifiedDocument(
             is_excluded_in_feed=True,
         ).exists()
 
+    def is_pool_document(self) -> bool:
+        """Whether this is a funding pool, or a question in one.
+
+        Those live on the pool pages only, not in the feed or in search.
+        """
+        if self.document_type != QUESTION:
+            return False
+        return self.grants.exclude(kind="RFP").exists()
+
     def update_filter(self, filter_type):
         if self.document_filter:
             self.document_filter.update_filter(filter_type)

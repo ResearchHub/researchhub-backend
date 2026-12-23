@@ -28,7 +28,7 @@ def selectable_grants(user, *, privileged=True):
     visible_document_ids = ResearchhubPost.objects.visible_to(
         user, privileged=privileged
     ).values("unified_document_id")
-    return Grant.objects.filter(
+    return Grant.objects.rfps().filter(
         unified_document_id__in=visible_document_ids,
         unified_document__is_removed=False,
     )

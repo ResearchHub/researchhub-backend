@@ -12,7 +12,7 @@ from ai_peer_review.tasks import (
     auto_run_proposal_review_for_grant_application,
     schedule_proposal_reviews_after_save,
 )
-from purchase.models import GrantApplication
+from purchase.models import Grant, GrantApplication
 from reputation.models import Bounty
 from researchhub_comment.constants.rh_comment_thread_types import COMMUNITY_REVIEW
 from researchhub_comment.models import RhCommentModel
@@ -44,7 +44,7 @@ def enqueue_proposal_review_after_prereg_substantive_update(
     dispatch_uid="ai_peer_review_auto_run_on_grant_application",
 )
 def trigger_proposal_reviews_on_grant_application(sender, instance, created, **kwargs):
-    if not created:
+    if not created or instance.grant.kind != Grant.Kind.RFP:
         return
 
     application_id = instance.id
