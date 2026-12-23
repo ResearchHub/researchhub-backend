@@ -9,3 +9,8 @@ class AskQuestionThrottle(UserRateThrottle):
 class GiveThrottle(UserRateThrottle):
     scope = "give_to_pool"
     rate = "60/hour"
+
+
+class ProposeThrottle(UserRateThrottle):
+    scope = "propose_pool_study"
+    rate = "10/day"

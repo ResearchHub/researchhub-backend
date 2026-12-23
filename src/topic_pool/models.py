@@ -12,7 +12,7 @@ from django.db import models
 from django.db.models import Q
 
 from hub.models import Hub
-from purchase.models import FundingPool, Grant
+from purchase.models import FundingPool, Grant, GrantApplication
 from utils.models import DefaultModel
 
 
@@ -267,3 +267,44 @@ class RoundMatch(DefaultModel):
 
     def __str__(self):
         return f"{self.question}: ${self.amount_usd}"
+
+
+class QuestionProposal(DefaultModel):
+    """A scientist's offer to answer a question, and once picked, its study.
+
+    The proposal itself is a preregistration post with a fundraise, linked to the
+    question by ``application``.
+    """
+
+    # The part of the price paid when a study is picked, and what it is paid for
+    # later. The later parts stay in the question's pot until then.
+    FIRST_PART = Decimal("0.4")
+    MILESTONES = (
+        ("To start", Decimal("0.4")),
+        ("Halfway", Decimal("0.3")),
+        ("Results in", Decimal("0.3")),
+    )
+
+    question = models.ForeignKey(
+        PoolQuestion, on_delete=models.PROTECT, related_name="proposals"
+    )
+    application = models.OneToOneField(
+        GrantApplication, on_delete=models.CASCADE, related_name="question_proposal"
+    )
+    plan = models.TextField()
+    price_usd = models.DecimalField(max_digits=12, decimal_places=2)
+    months = models.PositiveSmallIntegerField()
+    picked_on = models.DateField(null=True, blank=True)
+    picked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="picked_question_studies",
+    )
+    first_payment_usd = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal(0)
+    )
+
+    def __str__(self):
+        return f"Proposal {self.id} for {self.question}"

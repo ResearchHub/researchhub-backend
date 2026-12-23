@@ -328,7 +328,9 @@ class ResearchhubPostSerializer(
                 reviews_by_grant_id[review.grant_id] = review
 
         ud_id = unified_document.id
-        applications = list(post.grant_applications.all())
+        applications = [
+            app for app in post.grant_applications.all() if app.grant.is_rfp
+        ]
         grant_ids = {app.grant_id for app in applications}
 
         grant_post_by_ud = {}

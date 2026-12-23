@@ -11,10 +11,12 @@ from rest_framework.viewsets import GenericViewSet
 from topic_pool.models import PoolQuestion
 from topic_pool.serializers import (
     AskQuestionSerializer,
+    AwardSerializer,
     CloseRoundSerializer,
     GiveSerializer,
     PoolBackerSerializer,
     PoolQuestionSerializer,
+    ProposeSerializer,
     ReviewSerializer,
     RewordSerializer,
     RoundPlanSerializer,
@@ -25,9 +27,10 @@ from topic_pool.services.pool_state import (
     pools_for_reading,
     visible_questions,
 )
+from topic_pool.services.proposal_service import ProposalService
 from topic_pool.services.question_service import QuestionService
 from topic_pool.services.round_close_service import RoundCloseService
-from topic_pool.throttles import AskQuestionThrottle, GiveThrottle
+from topic_pool.throttles import AskQuestionThrottle, GiveThrottle, ProposeThrottle
 from user.permissions import IsModerator
 
 
@@ -230,4 +233,28 @@ class PoolQuestionViewSet(GenericViewSet):
             raise PermissionDenied("Only the person who asked can do this")
         with _reported():
             QuestionService().reword(question, data["title"])
+        return self.retrieve(request, slug)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        permission_classes=[IsAuthenticated],
+        throttle_classes=[ProposeThrottle],
+    )
+    def proposal(self, request, slug=None):
+        """A scientist's plan and price for answering the question."""
+        data = _validated(ProposeSerializer, request)
+        with _reported():
+            ProposalService().propose(request.user, self._get_question(slug), **data)
+        return self.retrieve(request, slug)
+
+    @action(detail=True, methods=["post"], permission_classes=[IsModerator])
+    def award(self, request, slug=None):
+        """Pick a study and pay its first part. Staff pick once the round closed."""
+        data = _validated(AwardSerializer, request)
+        proposal = get_object_or_404(
+            self._get_question(slug).proposals, id=data["proposal_id"]
+        )
+        with _reported():
+            ProposalService().award(proposal, request.user)
         return self.retrieve(request, slug)

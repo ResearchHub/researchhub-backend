@@ -347,6 +347,10 @@ class QuestionUpdateTests(TopicPoolTestCase):
                         "pledged": "100",
                         "match": "900",
                         "total": "1,000",
+                        "study": "A trial",
+                        "author": "Ada",
+                        "price": "500",
+                        "months": "1",
                     },
                 )
                 _, subject, context = self.emails.send_email.call_args.args

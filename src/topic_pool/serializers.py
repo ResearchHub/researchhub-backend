@@ -52,6 +52,19 @@ class ReviewSerializer(serializers.Serializer):
     no_if = serializers.CharField(max_length=1000, required=False, allow_blank=True)
 
 
+class ProposeSerializer(serializers.Serializer):
+    title = serializers.CharField(min_length=10, max_length=140)
+    plan = serializers.CharField(min_length=50, max_length=10_000)
+    price_usd = serializers.DecimalField(
+        max_digits=9, decimal_places=2, min_value=1, max_value=1_000_000
+    )
+    months = serializers.IntegerField(min_value=1, max_value=60)
+
+
+class AwardSerializer(serializers.Serializer):
+    proposal_id = serializers.IntegerField()
+
+
 class CloseRoundSerializer(serializers.Serializer):
     fingerprint = serializers.CharField()
     early = serializers.BooleanField(default=False)
@@ -172,14 +185,14 @@ class PoolQuestionSerializer(_StateSerializer):
                 "person_cap_usd": float(state.pool.person_cap_usd),
                 "max_usd": float(state.round_usd * state.pool.question_share_cap),
             },
-            "proposals": [],
+            "proposals": self._proposals(state, question),
             "takes_proposals": question.takes_proposals,
             "rolled_over_from": question.rolled_over_from,
             "review": self._review(question),
             "prediction": None,
             "check": self._check(question),
             "guesses": {"yes": 0, "no": 0},
-            "studies": [],
+            "studies": self._studies(question),
             "viewer": self._viewer_part(state, question),
         }
 
@@ -252,6 +265,71 @@ class PoolQuestionSerializer(_StateSerializer):
             "yes_if": question.check_yes_if,
             "no_if": question.check_no_if,
         }
+
+    def _proposals(self, state: PoolState, question: PoolQuestion) -> list[dict]:
+        """Offers not picked yet: approved ones, the viewer's own, or all for staff."""
+        viewer = self._viewer
+        sees_all = viewer is not None and viewer.is_moderator_or_editor()
+        proposals = []
+        for proposal in question.proposals.all():
+            author = proposal.application.applicant
+            post = proposal.application.preregistration_post
+            document = post.unified_document
+            mine = viewer is not None and author.id == viewer.id
+            if proposal.picked_on or not (document.is_approved or mine or sees_all):
+                continue
+            proposals.append(
+                {
+                    "id": proposal.id,
+                    "author": person(author),
+                    "title": post.title,
+                    "plan": proposal.plan,
+                    "price_usd": float(proposal.price_usd),
+                    "months": proposal.months,
+                    "raised_usd": self._raised_usd(state, document),
+                    "is_viewer": mine,
+                    "awaiting_approval": not document.is_approved,
+                    "href": f"/proposal/{post.id}/{post.slug}",
+                }
+            )
+        return proposals
+
+    @staticmethod
+    def _raised_usd(state: PoolState, document) -> float:
+        """Given to the proposal itself, at today's price."""
+        rsc = sum(
+            (
+                fundraise.escrow.amount_holding + fundraise.escrow.amount_paid
+                for fundraise in document.fundraises.all()
+                if fundraise.escrow
+            ),
+            Decimal(0),
+        )
+        return round(float(rsc * state.rate), 2)
+
+    @staticmethod
+    def _studies(question: PoolQuestion) -> list[dict]:
+        return [
+            {
+                "id": study.id,
+                "author": person(study.application.applicant),
+                "title": study.application.preregistration_post.title,
+                "price_usd": float(study.price_usd),
+                "months": study.months,
+                "payments": [
+                    {
+                        "milestone": milestone,
+                        "usd": round(float(study.price_usd * part), 2),
+                        # Only the first part is paid so far.
+                        "paid_on": study.picked_on.isoformat() if index == 0 else None,
+                    }
+                    for index, (milestone, part) in enumerate(study.MILESTONES)
+                ],
+                "result": None,
+            }
+            for study in question.proposals.all()
+            if study.picked_on
+        ]
 
     def _viewer_part(self, state: PoolState, question: PoolQuestion) -> dict:
         mine = next(

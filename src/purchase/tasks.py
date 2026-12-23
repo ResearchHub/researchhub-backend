@@ -7,7 +7,7 @@ from django.db import transaction
 from notification.models import Notification
 from notification.services import NotificationService
 from purchase.circle.service import CircleWalletService
-from purchase.models import Fundraise
+from purchase.models import Fundraise, Grant
 from purchase.services.donate_gg_service import DonateGgBusyError, DonateGgService
 from purchase.services.funding_credits_reminder_service import (
     FundingCreditsReminderService,
@@ -69,6 +69,10 @@ def complete_eligible_fundraises():
         escrow__isnull=False,
         escrow__amount_holding__gt=0,
     ).select_related("escrow")
+    # Staff pick and pay the studies of a pool question themselves.
+    eligible_fundraises = eligible_fundraises.exclude(
+        unified_document__posts__grant_applications__grant__kind=Grant.Kind.POOL_QUESTION
+    )
 
     fundraise_service = FundraiseService()
     completed_count = 0
