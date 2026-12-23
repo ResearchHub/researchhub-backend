@@ -3,7 +3,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from purchase.models import Grant
-from topic_pool.models import PoolQuestion, PoolRound, TopicPool
+from topic_pool.models import PoolQuestion, PoolRound, QuestionReview, TopicPool
 from topic_pool.services.pool_state import Backer, PoolState
 from user.models import User
 
@@ -22,6 +22,37 @@ def person(user: User) -> dict:
         "profile_image": image.url if image else None,
         "headline": author.headline,
     }
+
+
+class AskQuestionSerializer(serializers.Serializer):
+    title = serializers.CharField(min_length=10, max_length=200)
+    detail = serializers.CharField(max_length=2000, required=False, allow_blank=True)
+    pool = serializers.SlugField()
+
+
+class GiveSerializer(serializers.Serializer):
+    amount_usd = serializers.DecimalField(
+        max_digits=8, decimal_places=2, min_value=1, max_value=100_000
+    )
+    use_credits = serializers.BooleanField(default=True)
+    monthly = serializers.BooleanField(default=False)
+
+    def validate_monthly(self, monthly):
+        if monthly:
+            raise serializers.ValidationError("Monthly gifts are not available yet")
+        return monthly
+
+
+class ReviewSerializer(serializers.Serializer):
+    verdict = serializers.ChoiceField(choices=QuestionReview.Verdict.choices)
+    note = serializers.CharField(max_length=2000)
+    how = serializers.CharField(max_length=1000, required=False, allow_blank=True)
+    yes_if = serializers.CharField(max_length=1000, required=False, allow_blank=True)
+    no_if = serializers.CharField(max_length=1000, required=False, allow_blank=True)
+
+
+class RewordSerializer(serializers.Serializer):
+    title = serializers.CharField(min_length=10, max_length=200)
 
 
 class _StateSerializer(serializers.Serializer):

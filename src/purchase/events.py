@@ -20,3 +20,7 @@ subscription_invoice_paid: Signal = Signal()
 
 # Sent with ``payment`` (the new ``Payment``).
 one_off_pass_paid: Signal = Signal()
+
+# Sent with ``pool`` inside the transaction that adds RSC to it, with the pool's
+# row locked. A receiver that raises undoes the contribution.
+funding_pool_contributed: Signal = Signal()

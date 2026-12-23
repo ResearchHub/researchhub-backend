@@ -1,14 +1,21 @@
+from contextlib import contextmanager
+
 from django.shortcuts import get_object_or_404
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
 from topic_pool.models import PoolQuestion
 from topic_pool.serializers import (
+    AskQuestionSerializer,
+    GiveSerializer,
     PoolBackerSerializer,
     PoolQuestionSerializer,
+    ReviewSerializer,
+    RewordSerializer,
     TopicPoolSerializer,
 )
 from topic_pool.services.pool_state import (
@@ -16,6 +23,23 @@ from topic_pool.services.pool_state import (
     pools_for_reading,
     visible_questions,
 )
+from topic_pool.services.question_service import QuestionService
+from topic_pool.throttles import AskQuestionThrottle, GiveThrottle
+
+
+def _validated(serializer_class, request) -> dict:
+    serializer = serializer_class(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
+@contextmanager
+def _reported():
+    """Answer 400 with the reason when a service refuses."""
+    try:
+        yield
+    except ValueError as error:
+        raise ValidationError({"message": str(error)}) from error
 
 
 class BackersPagination(PageNumberPagination):
@@ -44,6 +68,22 @@ class TopicPoolViewSet(GenericViewSet):
 
     def retrieve(self, request, slug=None):
         return Response(self._data([self.get_object()])[0])
+
+    @action(
+        detail=True,
+        methods=["post"],
+        permission_classes=[IsAuthenticated],
+        throttle_classes=[GiveThrottle],
+    )
+    def give(self, request, slug=None):
+        """Give to the whole topic from funding credits or RSC. The fee is added."""
+        data = _validated(GiveSerializer, request)
+        pool = self.get_object()
+        with _reported():
+            QuestionService().give(
+                request.user, pool.pot, data["amount_usd"], data["use_credits"]
+            )
+        return self.retrieve(request, slug)
 
 
 class PoolQuestionViewSet(GenericViewSet):
@@ -107,3 +147,69 @@ class PoolQuestionViewSet(GenericViewSet):
         return paginator.get_paginated_response(
             PoolBackerSerializer(page, many=True, context=context).data
         )
+
+    def get_permissions(self):
+        if self.action == "create":
+            return [IsAuthenticated()]
+        return super().get_permissions()
+
+    def get_throttles(self):
+        if self.action == "create":
+            return [AskQuestionThrottle()]
+        return super().get_throttles()
+
+    def create(self, request):
+        """Ask a question."""
+        data = _validated(AskQuestionSerializer, request)
+        pool = get_object_or_404(pools_for_reading(request.user), slug=data["pool"])
+        question = QuestionService().ask(
+            request.user, pool, title=data["title"], detail=data.get("detail", "")
+        )
+        return Response(self._data([self._get_question(question.slug)])[0], status=201)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        permission_classes=[IsAuthenticated],
+        throttle_classes=[GiveThrottle],
+    )
+    def pledge(self, request, slug=None):
+        """Back a question from funding credits or RSC. The fee is added.
+
+        A card pledge goes through the payment intent endpoint with the
+        question's ``funding_pool_id``.
+        """
+        data = _validated(GiveSerializer, request)
+        question = self._get_question(slug)
+        with _reported():
+            QuestionService().give(
+                request.user, question.pot, data["amount_usd"], data["use_credits"]
+            )
+        return self.retrieve(request, slug)
+
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
+    def review(self, request, slug=None):
+        """A reviewer's verdict: could a study answer this question?"""
+        if not request.user.is_moderator_or_editor():
+            raise PermissionDenied("Only reviewers can do this")
+        data = _validated(ReviewSerializer, request)
+        with _reported():
+            QuestionService().review(
+                self._get_question(slug),
+                request.user,
+                verdict=data.pop("verdict"),
+                note=data.pop("note"),
+                check=data,
+            )
+        return self.retrieve(request, slug)
+
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
+    def reword(self, request, slug=None):
+        """The asker's new wording, after a reviewer sent the question back."""
+        data = _validated(RewordSerializer, request)
+        question = self._get_question(slug)
+        if question.asked_by_id != request.user.id and not request.user.moderator:
+            raise PermissionDenied("Only the person who asked can do this")
+        with _reported():
+            QuestionService().reword(question, data["title"])
+        return self.retrieve(request, slug)

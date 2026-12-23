@@ -49,6 +49,7 @@ class Notification(models.Model):
     GRANT_APPROVED = "GRANT_APPROVED"
     GRANT_DECLINED = "GRANT_DECLINED"
     GRANT_APPLICATION_SUBMITTED = "GRANT_APPLICATION_SUBMITTED"
+    POOL_QUESTION_UPDATE = "POOL_QUESTION_UPDATE"
     PROPOSAL_PEER_REVIEW = "PROPOSAL_PEER_REVIEW"
     CONTENT_APPROVED = "CONTENT_APPROVED"
     CONTENT_DECLINED = "CONTENT_DECLINED"
@@ -83,6 +84,7 @@ class Notification(models.Model):
         (GRANT_APPROVED, GRANT_APPROVED),
         (GRANT_DECLINED, GRANT_DECLINED),
         (GRANT_APPLICATION_SUBMITTED, GRANT_APPLICATION_SUBMITTED),
+        (POOL_QUESTION_UPDATE, POOL_QUESTION_UPDATE),
         (PROPOSAL_PEER_REVIEW, PROPOSAL_PEER_REVIEW),
         (CONTENT_APPROVED, CONTENT_APPROVED),
         (CONTENT_DECLINED, CONTENT_DECLINED),
@@ -157,6 +159,12 @@ class Notification(models.Model):
     def _create_frontend_doc_link(self):
         base_url = self.unified_document.frontend_view_link()
         return base_url
+
+    def _format_pool_question_update(self):
+        link = self._create_frontend_doc_link()
+        return [
+            {"type": "link", "value": self.extra.get("message", ""), "link": link}
+        ], link
 
     def _format_preregistration_update(self):
         item = self.item

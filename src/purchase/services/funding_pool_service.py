@@ -8,6 +8,7 @@ from django.db.models.functions import Coalesce
 
 from analytics.tasks import track_revenue_event
 from purchase.endaoment import EndaomentService
+from purchase.events import funding_pool_contributed
 from purchase.models import (
     Balance,
     FundingDistribution,
@@ -217,6 +218,7 @@ class FundingPoolService:
 
             pool.amount_holding += amount
             pool.save(update_fields=["amount_holding", "updated_date"])
+            funding_pool_contributed.send(sender=FundingPool, pool=pool)
 
             transaction.on_commit(
                 lambda: self.fundraise_notification_service.notify_grant_authors(
