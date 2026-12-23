@@ -202,13 +202,6 @@ class Paper(AbstractGenericReactionModel):
     pdf_license_url = models.URLField(
         max_length=1024, default=None, null=True, blank=True
     )
-    csl_item = JSONField(
-        default=None,
-        null=True,
-        blank=True,
-        help_text="bibliographic metadata as a single "
-        "Citation Styles Language JSON item.",
-    )
     external_metadata = JSONField(null=True, blank=True)
 
     purchases = GenericRelation(
