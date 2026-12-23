@@ -21,10 +21,14 @@ class GrantCacheMixin:
         status = request.query_params.get("status", "")
         created_by = request.query_params.get("created_by", "")
         include_key_insights = request.query_params.get("include_key_insights", "")
+        funding_mechanism = request.query_params.get("funding_mechanism", "")
         generation = cache.get_or_set(
             GRANT_FEED_GENERATION_KEY, time.time_ns, timeout=None
         )
-        return f"{base_key}:{status}:{created_by}:{include_key_insights}:{generation}"
+        return (
+            f"{base_key}:{status}:{created_by}:{include_key_insights}:"
+            f"{funding_mechanism}:{generation}"
+        )
 
     @staticmethod
     def invalidate_grant_feed_cache():
