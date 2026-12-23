@@ -234,15 +234,13 @@ class PoolQuestionSerializer(_StateSerializer):
                 f"{title}\n\nThe more people back this question, "
                 "the more money goes to the study."
             )
-        people = f"{left} more {'person' if left == 1 else 'people'}"
+        people = "1 more person backs" if left == 1 else f"{left} more people back"
         if self._viewer and question.asked_by_id == self._viewer.id:
             return (
-                f"{title}\n\nI asked science. If {people} back it, ResearchHub can "
+                f"{title}\n\nI asked science. If {people} it, ResearchHub can "
                 "help pay for the study. Will you be one?"
             )
-        return (
-            f"{title}\n\nIf {people} back it, ResearchHub can help pay for the study."
-        )
+        return f"{title}\n\nIf {people} it, ResearchHub can help pay for the study."
 
     @staticmethod
     def _review(question: PoolQuestion) -> dict | None:

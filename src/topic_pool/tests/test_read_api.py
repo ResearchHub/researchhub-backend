@@ -174,6 +174,24 @@ class TopicPoolReadTests(TopicPoolTestCase):
         # Assert
         self.assertEqual((review["verdict"], review["note"]), ("APPROVED", "Good."))
 
+    def test_share_text_says_how_many_more_backers_it_needs(self):
+        # Arrange
+        question = self.make_question()
+        *people, last = self.people(10)
+
+        # Act
+        none = self.get_question().json()["share_text"]
+        for user in people:
+            self.give(question.pot, user, 5)
+        nine = self.get_question().json()["share_text"]
+        self.give(question.pot, last, 5)
+        ten = self.get_question().json()["share_text"]
+
+        # Assert
+        self.assertIn("If 10 more people back it", none)
+        self.assertIn("If 1 more person backs it", nine)
+        self.assertIn("The more people back this question", ten)
+
     def test_backers_endpoint_lists_everyone(self):
         # Arrange
         question = self.make_question()
