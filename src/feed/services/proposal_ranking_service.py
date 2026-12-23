@@ -225,7 +225,10 @@ class ProposalRankingService:
         scores = [
             review.score
             for review in reviews
-            if review.is_assessed and not review.is_removed and review.score is not None
+            if review.is_assessed
+            and review.counts_in_score
+            and not review.is_removed
+            and review.score is not None
         ]
         return sum(scores) / len(scores) if scores else 0.0
 
@@ -364,7 +367,7 @@ class ProposalRankingService:
                 assessed_review_queryset()
                 .filter(unified_document_id=OuterRef("unified_document_id"))
                 .values("unified_document_id")
-                .annotate(avg=Avg("score"))
+                .annotate(avg=Avg("score", filter=Q(counts_in_score=True)))
                 .values("avg"),
                 output_field=FloatField(),
             ),

@@ -23,6 +23,7 @@ from ai_peer_review.services.report_access import (
     is_editor_or_moderator,
     key_insight_view,
 )
+from reputation.models import Bounty
 
 EDITOR_STATES = (
     KeyInsightItemState.CLEAR,
@@ -60,12 +61,7 @@ def editor_flow_off() -> bool:
     return _setting().lower() in ("", "off")
 
 
-def review_notices_wait_for_award(unified_document_id: int | None) -> bool:
-    """
-    With the setting on for this proposal, the "new review" notices to its
-    creator and to the RFP owner go out when the review is awarded or
-    tipped, not when it is posted.
-    """
+def document_in_editor_flow(unified_document_id: int | None) -> bool:
     if not unified_document_id or editor_flow_off():
         return False
     return any(
@@ -74,6 +70,15 @@ def review_notices_wait_for_award(unified_document_id: int | None) -> bool:
             unified_document_id=unified_document_id
         ).only("id", "grant_id")
     )
+
+
+def review_notices_wait_for_award(unified_document_id: int | None) -> bool:
+    """
+    With the setting on for this proposal, the "new review" notices to its
+    creator and to the RFP owner go out when the review is awarded or
+    tipped, not when it is posted.
+    """
+    return document_in_editor_flow(unified_document_id)
 
 
 def require_flow(review: ProposalReview) -> None:
@@ -113,6 +118,22 @@ def _clean_question(value) -> str | None:
     return value or None
 
 
+def _relist_bounty_points(bounty_id: int) -> None:
+    # Imported here: review_bounty_points imports this module.
+    from ai_peer_review.services.review_bounty_points import (
+        list_open_points_in_bounty_text,
+    )
+
+    list_open_points_in_bounty_text(bounty_id)
+
+
+def _state_after_restore(item: ProposalKeyInsightItem) -> str:
+    bounty = Bounty.objects.select_for_update().get(pk=item.bounty_id)
+    if bounty.status in (Bounty.OPEN, Bounty.ASSESSMENT):
+        return KeyInsightItemState.IN_REVIEW
+    return KeyInsightItemState.NEEDS_REVIEW
+
+
 class EditorFlowService:
     def update_item(self, item_id: int, user, data: dict) -> ProposalKeyInsightItem:
         """
@@ -137,13 +158,17 @@ class EditorFlowService:
             except ProposalKeyInsightItem.DoesNotExist:
                 raise NotFound("Key insight point not found.") from None
             require_flow(item.key_insight.proposal_review)
-            if item.state in LOCKED_STATES:
+            leaves_review = item.state == KeyInsightItemState.IN_REVIEW and data == {
+                "state": KeyInsightItemState.REMOVED
+            }
+            if item.state in LOCKED_STATES and not leaves_review:
                 raise ValidationError(
                     {"detail": f"The point is {item.state} and cannot be changed."}
                 )
 
             now = timezone.now()
             fields = ["updated_date"]
+            relist_bounty_id = item.bounty_id if leaves_review else None
             if "state" in data:
                 state = data["state"]
                 if state not in EDITOR_STATES:
@@ -156,6 +181,17 @@ class EditorFlowService:
                     item.fix_note = ""
                     item.bounty = None
                     fields += ["inactive_reason", "inactive_at", "fix_note", "bounty"]
+                if (
+                    state == KeyInsightItemState.CLEAR
+                    and item.state == KeyInsightItemState.REMOVED
+                    and item.bounty_id is not None
+                ):
+                    state = _state_after_restore(item)
+                    if state == KeyInsightItemState.IN_REVIEW:
+                        relist_bounty_id = item.bounty_id
+                    else:
+                        item.bounty = None
+                        fields.append("bounty")
                 if state != item.state:
                     item.state = state
                     item.state_changed_by = user
@@ -165,6 +201,8 @@ class EditorFlowService:
                 item.reviewer_question = _clean_question(data["reviewer_question"])
                 fields.append("reviewer_question")
             item.save(update_fields=fields)
+            if relist_bounty_id is not None:
+                _relist_bounty_points(relist_bounty_id)
         return item
 
     def _answer_fix(self, item_id: int, user, data: dict) -> ProposalKeyInsightItem:
@@ -217,12 +255,7 @@ class EditorFlowService:
                 fields.append("fix_note")
             item.save(update_fields=fields)
             if action == FIX_ACCEPT and item.bounty_id is not None:
-                # Imported here: review_bounty_points imports this module.
-                from ai_peer_review.services.review_bounty_points import (
-                    list_open_points_in_bounty_text,
-                )
-
-                list_open_points_in_bounty_text(item.bounty_id)
+                _relist_bounty_points(item.bounty_id)
         return item
 
     def edit_fact(self, review: ProposalReview, user, data: dict) -> ProposalKeyInsight:

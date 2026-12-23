@@ -219,7 +219,7 @@ class GrantApplicationVisibilityTests(AWSMockTestCase):
 
     @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.get_latest")
     def test_review_metrics_skip_reviews_without_a_score(self, mock_exchange_rate):
-        """A review answering a bounty's points has no score: counted, not averaged."""
+        """Reviews without a score, or kept out of it, are counted, not averaged."""
         # Arrange
         mock_exchange_rate.return_value = 1
         FundraiseService().create_fundraise_with_escrow(
@@ -230,7 +230,7 @@ class GrantApplicationVisibilityTests(AWSMockTestCase):
             status=Fundraise.OPEN,
         )
         comment_type = ContentType.objects.get_for_model(RhCommentModel)
-        for score in (4, None):
+        for score, counts in ((4, True), (None, True), (1, False)):
             Review.objects.create(
                 created_by=self.outsider,
                 unified_document=self.public_post.unified_document,
@@ -238,6 +238,7 @@ class GrantApplicationVisibilityTests(AWSMockTestCase):
                 object_id=1,
                 score=score,
                 is_assessed=True,
+                counts_in_score=counts,
             )
         request = self.factory.get("/")
         request.user = self.owner
@@ -256,5 +257,5 @@ class GrantApplicationVisibilityTests(AWSMockTestCase):
 
         # Assert
         self.assertEqual(
-            application["fundraise"]["review_metrics"], {"avg": 4, "count": 2}
+            application["fundraise"]["review_metrics"], {"avg": 4, "count": 3}
         )

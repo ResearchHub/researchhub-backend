@@ -40,6 +40,7 @@ class SlimReviewSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     score = serializers.FloatField(allow_null=True)
     is_assessed = serializers.BooleanField()
+    counts_in_score = serializers.BooleanField()
     author = serializers.SerializerMethodField()
 
     def get_author(self, review):
@@ -56,6 +57,7 @@ class SlimReviewSerializer(serializers.Serializer):
             "id": review.id,
             "score": review.score,
             "is_assessed": review.is_assessed,
+            "counts_in_score": review.counts_in_score,
             "author": self.get_author(review),
         }
 

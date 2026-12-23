@@ -30,6 +30,7 @@ from ai_peer_review.services.key_insight_award import (
     apply_award_outcomes,
     prepare_award_outcomes,
     queue_answer_summaries,
+    refuse_star_reviews,
     split_award_body,
 )
 from analytics.amplitude import track_event
@@ -484,6 +485,7 @@ class BountyViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             key_insight_outcomes = prepare_award_outcomes(bounty, raw_outcomes)
+            refuse_star_reviews(key_insight_outcomes, data)
 
             escrow = Escrow.objects.select_for_update().get(pk=bounty.escrow_id)
 

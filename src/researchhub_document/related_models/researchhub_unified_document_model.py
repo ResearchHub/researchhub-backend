@@ -307,7 +307,9 @@ class ResearchhubUnifiedDocument(
         3. The review has been assessed by the foundation (`is_assessed=True`).
         """
         reviews = self._counted_reviews(self.reviews.all())
-        details = reviews.aggregate(avg=Avg("score"), count=Count("id"))
+        details = reviews.aggregate(
+            avg=Avg("score", filter=Q(counts_in_score=True)), count=Count("id")
+        )
         return {"avg": details["avg"] or 0, "count": details["count"]}
 
     @classmethod
@@ -322,7 +324,9 @@ class ResearchhubUnifiedDocument(
             )
             .order_by()
             .values("unified_document_id")
-            .annotate(avg=Avg("score"), count=Count("id"))
+            .annotate(
+                avg=Avg("score", filter=Q(counts_in_score=True)), count=Count("id")
+            )
         )
         for row in rows:
             details[row["unified_document_id"]] = {

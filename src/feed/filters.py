@@ -446,6 +446,7 @@ class JournalFeedOrderingFilter(FundOrderingFilter):
                     **{
                         f"{report_reviews}__is_removed": False,
                         f"{report_reviews}__is_assessed": True,
+                        f"{report_reviews}__counts_in_score": True,
                     }
                 ),
                 output_field=FloatField(),

@@ -29,6 +29,7 @@ from ai_peer_review.services.editor_flow import editor_flow_enabled, require_flo
 from ai_peer_review.services.review_bounty_points import (
     return_points_of_closed_bounty,
 )
+from review.models import Review
 
 FIELD = "key_insight_outcomes"
 DECIDABLE_STATES = (KeyInsightItemState.NEEDS_REVIEW, KeyInsightItemState.IN_REVIEW)
@@ -109,6 +110,25 @@ def prepare_award_outcomes(bounty, raw) -> AwardOutcomes | None:
         raise _error(f"Give an outcome for every answered point. Missing: {missing}.")
     decided = [item for item in items if item.id in states]
     return AwardOutcomes(items=decided, states=states, bounty=bounty)
+
+
+def refuse_star_reviews(outcomes: AwardOutcomes | None, solutions: list) -> None:
+    if outcomes is None:
+        return
+    comment_ids = [
+        solution.get("object_id")
+        for solution in solutions
+        if solution.get("content_type") == "rhcommentmodel"
+    ]
+    if Review.objects.filter(
+        content_type__model="rhcommentmodel",
+        object_id__in=comment_ids,
+        counts_in_score=False,
+        score__isnull=False,
+    ).exists():
+        raise ValidationError(
+            {"detail": "A review with stars can be tipped, not awarded this bounty."}
+        )
 
 
 def apply_award_outcomes(outcomes: AwardOutcomes | None, user) -> None:

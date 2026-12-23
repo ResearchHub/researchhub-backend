@@ -4,6 +4,7 @@ from rest_framework.filters import OrderingFilter
 from rest_framework.permissions import IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
 
+from ai_peer_review.services.editor_flow import document_in_editor_flow
 from analytics.amplitude import track_event
 from discussion.views import ReactionViewActionMixin
 from researchhub_document.models import ResearchhubUnifiedDocument
@@ -47,3 +48,11 @@ class ReviewViewSet(viewsets.ModelViewSet, ReactionViewActionMixin):
         unified_document.update_filter(FILTER_PEER_REVIEWED)
 
         return response
+
+    def perform_create(self, serializer):
+        unified_document = serializer.validated_data.get("unified_document")
+        serializer.save(
+            counts_in_score=not document_in_editor_flow(
+                getattr(unified_document, "id", None)
+            )
+        )
