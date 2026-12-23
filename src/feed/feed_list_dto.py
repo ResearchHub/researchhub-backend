@@ -667,6 +667,8 @@ class FundingFeedListEntrySerializer(FundFeedListEntrySerializer):
         results = []
         for app in obj.item.grant_applications.all():
             grant = app.grant
+            if not grant.is_rfp:
+                continue
             num_applicants = getattr(grant, "num_applicants", None)
             if num_applicants is None:
                 num_applicants = grant.applications.with_approved_proposal().count()

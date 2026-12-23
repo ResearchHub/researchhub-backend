@@ -18,6 +18,7 @@ class Update(StrEnum):
     DECLINED = "DECLINED"
     ROUND_PAID = "ROUND_PAID"
     ROLLED_OVER = "ROLLED_OVER"
+    STUDY_PICKED = "STUDY_PICKED"
 
 
 class QuestionUpdateService:
@@ -138,4 +139,14 @@ class QuestionUpdateService:
                     "The round closed before this question was ready for it. What you "
                     f"gave stays with it. The next round closes{when}.\n\n"
                     "Sharing it is the best way to find more backers.",
+                )
+            case Update.STUDY_PICKED:
+                months = facts["months"]
+                return (
+                    f"A study will look into “{title}”",
+                    f"{facts['author']} will run “{facts['study']}”. It costs "
+                    f"${facts['price']} and takes {months} "
+                    f"{'month' if months == '1' else 'months'}.\n\n"
+                    "The first part is paid now, from the money you and the pool "
+                    "put in.",
                 )

@@ -10,9 +10,15 @@ from functools import cached_property
 from django.db.models import F, FloatField, Min, Prefetch, Q, Sum
 from django.db.models.functions import Cast
 
-from purchase.models import Purchase, RscExchangeRate
+from purchase.models import Fundraise, Purchase, RscExchangeRate
 from purchase.related_models.purchase_model import DECIMAL_FIELD
-from topic_pool.models import PoolQuestion, PoolRound, RoundMatch, TopicPool
+from topic_pool.models import (
+    PoolQuestion,
+    PoolRound,
+    QuestionProposal,
+    RoundMatch,
+    TopicPool,
+)
 from topic_pool.services.match import CENT, Basis, basis_of, split
 from user.models import User
 
@@ -174,6 +180,23 @@ def load_states(pools: Iterable[TopicPool], user: User | None) -> list[PoolState
         .prefetch_related(
             "grant__unified_document__posts",
             "reviews__reviewer__author_profile",
+            Prefetch(
+                "proposals",
+                queryset=QuestionProposal.objects.filter(
+                    application__preregistration_post__unified_document__is_removed=False
+                )
+                .select_related(
+                    "application__applicant__author_profile",
+                    "application__preregistration_post__unified_document",
+                )
+                .prefetch_related(
+                    Prefetch(
+                        "application__preregistration_post__unified_document__fundraises",
+                        queryset=Fundraise.objects.select_related("escrow"),
+                    )
+                )
+                .order_by("id"),
+            ),
         )
         .order_by("id")
     )
