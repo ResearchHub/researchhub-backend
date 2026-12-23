@@ -172,6 +172,10 @@ class Grant(DefaultModel):
         org_name = self.organization or "Unknown Organization"
         return f"{org_name} - {self.amount} {self.currency}"
 
+    @property
+    def is_rfp(self) -> bool:
+        return self.kind == self.Kind.RFP
+
     def is_expired(self):
         """Check if the grant application deadline has passed"""
         if self.end_date:

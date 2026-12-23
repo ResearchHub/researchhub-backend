@@ -180,7 +180,13 @@ class FundingPool(DefaultModel):
     @property
     def is_valid_for_contribution(self) -> bool:
         """Whether the pool currently accepts contributions."""
-        return self.status == self.OPEN and self.grant.is_active()
+        if self.status != self.OPEN or not self.grant.is_active():
+            return False
+        if self.grant.is_rfp:
+            return True
+        # A question may still be waiting for a moderator, or have been removed.
+        document = self.grant.unified_document
+        return document.is_approved and not document.is_removed
 
     @property
     def is_valid_for_distribution(self) -> bool:
