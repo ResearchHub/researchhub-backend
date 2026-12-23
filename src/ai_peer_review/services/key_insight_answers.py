@@ -110,6 +110,23 @@ def parse_answers(content_json) -> list[Answer]:
     return answers
 
 
+def text_outside_answers(content_json) -> str:
+    """The rest of the review: what is not under a requested block."""
+    doc = _doc(content_json)
+    if doc is None:
+        return ""
+    parts: list[str] = []
+    in_answer = False
+    for node in doc.get("content") or []:
+        if isinstance(node, dict) and node.get("type") == SECTION_HEADER:
+            in_answer = _item_id(node) is not None
+            if not in_answer:
+                parts.append(str((node.get("attrs") or {}).get("title") or ""))
+        elif not in_answer:
+            parts.append(_text(node).strip())
+    return "\n\n".join(part for part in parts if part)
+
+
 def _error(message: str) -> ValidationError:
     return ValidationError({FIELD: message})
 

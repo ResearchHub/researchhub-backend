@@ -112,6 +112,14 @@ def mark_review_assessed_on_bounty_award(sender, instance, **kwargs):
     _mark_assessed(comment)
 
 
+def _queue_editor_notices(review_id: int) -> None:
+    from ai_peer_review.tasks import notify_editors_of_review
+
+    transaction.on_commit(
+        lambda: notify_editors_of_review.delay(review_id), robust=True
+    )
+
+
 @receiver(
     post_save,
     sender=Review,
@@ -125,6 +133,7 @@ def notify_grant_owner_on_proposal_review(sender, instance, created, **kwargs):
 
     if review_notices_wait_for_award(instance.unified_document_id):
         if not instance.is_assessed:
+            _queue_editor_notices(instance.id)
             return
         _send_comment_notice_of_assessed_review(instance)
     notify_grant_owners(instance)
