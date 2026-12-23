@@ -303,6 +303,7 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
                     "id",
                     "object_id",
                     "is_assessed",
+                    "counts_in_score",
                 ]
             },
             "rep_dbs_get_parent": {"_include_fields": ("id",)},

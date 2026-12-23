@@ -137,6 +137,7 @@ class SimpleReviewSerializer(serializers.ModelSerializer):
         model = ReviewSerializer.Meta.model
         fields = [
             "author",
+            "counts_in_score",
             "id",
             "is_assessed",
             "score",
@@ -1256,12 +1257,16 @@ class RelatedWorkSerializer(serializers.Serializer):
         """Average score and count of the work's assessed peer reviews, if any.
 
         Like ``get_review_details``, every review counts, while the average skips
-        the ones without a score (and is 0 when none has one).
+        the ones without a score or kept out of it (and is 0 when none is left).
         """
         reviews = self._assessed_reviews(unified_document)
         if not reviews:
             return None
-        scores = [review.score for review in reviews if review.score is not None]
+        scores = [
+            review.score
+            for review in reviews
+            if review.counts_in_score and review.score is not None
+        ]
         avg = sum(scores) / len(scores) if scores else 0
         return {"avg": avg, "count": len(reviews)}
 

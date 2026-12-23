@@ -174,7 +174,11 @@ class JournalV2FeedViewSetTests(AWSMockTestCase):
         higher_scored_proposal = self.create_completed_proposal("Higher Score")
         higher_scored_report = self.create_registered_report(higher_scored_proposal)
         self.create_proposal_review(lower_scored_proposal, score=3)
-        self.create_proposal_review(higher_scored_proposal, score=9)
+        self.create_proposal_review(higher_scored_proposal, score=5)
+        self.create_proposal_review(lower_scored_proposal, score=10)
+        Review.objects.filter(
+            unified_document=lower_scored_proposal.unified_document, score=10
+        ).update(counts_in_score=False)
         ResearchhubPost.objects.filter(id=lower_scored_report.id).update(
             created_date=timezone.now()
         )

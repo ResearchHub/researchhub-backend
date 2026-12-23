@@ -29,6 +29,8 @@ ITEM_ATTR = "keyInsightItemId"
 VERDICT_ATTR = "verdict"
 NOTE_MAX = 20000
 FIELD = "key_insight_answers"
+# A point an editor removed while in review can be restored with its answers.
+UNDECIDED_STATES = (KeyInsightItemState.IN_REVIEW, KeyInsightItemState.REMOVED)
 
 
 @dataclass
@@ -135,7 +137,7 @@ def sync_review_answers(comment, *, created: bool) -> None:
     if not has_answer_blocks(comment.comment_content_json):
         if not created and comment.comment_type == COMMUNITY_REVIEW:
             KeyInsightCheck.objects.filter(
-                comment=comment, item__state=KeyInsightItemState.IN_REVIEW
+                comment=comment, item__state__in=UNDECIDED_STATES
             ).delete()
         return
 
@@ -196,9 +198,9 @@ def sync_review_answers(comment, *, created: bool) -> None:
         if len(answer.note) > NOTE_MAX:
             raise _error(f"Point {answer.item_id}: at most {NOTE_MAX} characters.")
 
-    keep = {a.item_id for a in open_answers}
+    keep = {a.item_id for a in answers if a.verdict or a.note}
     KeyInsightCheck.objects.filter(
-        comment=comment, item__state=KeyInsightItemState.IN_REVIEW
+        comment=comment, item__state__in=UNDECIDED_STATES
     ).exclude(item_id__in=keep).delete()
     for answer in open_answers:
         KeyInsightCheck.objects.update_or_create(
@@ -214,8 +216,8 @@ def sync_review_answers(comment, *, created: bool) -> None:
 
 
 def drop_answers_of_removed_review(comment) -> int:
-    """A removed review no longer answers points still in review."""
+    """A removed review no longer answers points that are not decided."""
     deleted, _ = KeyInsightCheck.objects.filter(
-        comment=comment, item__state=KeyInsightItemState.IN_REVIEW
+        comment=comment, item__state__in=UNDECIDED_STATES
     ).delete()
     return deleted

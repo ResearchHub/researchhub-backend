@@ -431,6 +431,7 @@ class ResearchhubPostSerializer(
                 "id",
                 "score",
                 "is_assessed",
+                "counts_in_score",
                 "created_by",
                 "created_date",
                 "updated_date",

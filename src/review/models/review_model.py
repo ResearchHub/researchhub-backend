@@ -39,3 +39,7 @@ class Review(SoftDeletableModel, DefaultModel):
         on_delete=models.SET_NULL,
     )
     is_assessed = models.BooleanField(default=False)
+    # Whether the score counts in its document's average and ranking. A person's
+    # review on a proposal with the editor flow on does not: its concerns may be
+    # fixed since, while the AI review is written again on every update.
+    counts_in_score = models.BooleanField(default=True, db_default=True)
