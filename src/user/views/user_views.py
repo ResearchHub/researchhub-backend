@@ -45,7 +45,7 @@ class UserViewSet(FollowViewActionMixin, viewsets.ModelViewSet):
         User.objects.select_related("userverification")
         .annotate(
             is_funder=Exists(
-                Grant.objects.filter(
+                Grant.objects.rfps().filter(
                     created_by=OuterRef("pk"),
                     status__in=[Grant.OPEN, Grant.COMPLETED],
                     unified_document__is_removed=False,

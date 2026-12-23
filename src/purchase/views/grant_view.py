@@ -25,7 +25,7 @@ from user.permissions import IsModerator
 
 
 class GrantViewSet(viewsets.ModelViewSet):
-    queryset = Grant.objects.all()
+    queryset = Grant.objects.rfps()
     serializer_class = DynamicGrantSerializer
     permission_classes = [IsAuthenticated]
 
@@ -354,7 +354,9 @@ class GrantViewSet(viewsets.ModelViewSet):
             Q(end_date__isnull=True) | Q(end_date__gt=now)
         )
         total_usd = float(
-            Grant.objects.filter(active_filter).aggregate(total=Sum("amount"))["total"]
+            Grant.objects.rfps()
+            .filter(active_filter)
+            .aggregate(total=Sum("amount"))["total"]
             or 0
         )
         total_rsc = float(RscExchangeRate.usd_to_rsc(total_usd))

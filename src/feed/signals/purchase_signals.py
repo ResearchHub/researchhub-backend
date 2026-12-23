@@ -56,6 +56,9 @@ def _unified_document_for_contribution_purchase(instance: Purchase):
             )
             return None
 
+        if pool.grant.kind != Grant.Kind.RFP:
+            return None
+
         unified_document = getattr(pool.grant, "unified_document", None)
         if not unified_document:
             logger.warning(

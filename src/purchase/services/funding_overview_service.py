@@ -75,6 +75,7 @@ class FundingOverviewService(OverviewMixin):
         posts = (
             ResearchhubPost.objects.filter(
                 unified_document__grants__funding_pool__id__in=pool_ids,
+                unified_document__grants__kind=Grant.Kind.RFP,
             )
             .select_related("unified_document", "created_by__author_profile")
             .prefetch_related("unified_document__grants__funding_pool")

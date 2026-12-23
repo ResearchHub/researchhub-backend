@@ -44,7 +44,8 @@ class GrantSearchService:
         )
 
         grants = (
-            Grant.objects.filter(
+            Grant.objects.rfps()
+            .filter(
                 status=Grant.OPEN,
                 unified_document_id__in=visible_document_ids,
                 unified_document__is_removed=False,

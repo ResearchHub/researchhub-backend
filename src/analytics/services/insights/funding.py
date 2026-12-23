@@ -69,7 +69,7 @@ def _sum_contribution_balance_method(queryset):
 
 
 def get_funding_metrics(period):
-    grants = Grant.objects.filter(
+    grants = Grant.objects.rfps().filter(
         created_date__gte=period.start,
         created_date__lt=period.end,
     )

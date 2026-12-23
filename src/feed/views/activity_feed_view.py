@@ -578,11 +578,14 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
         Excludes PENDING and DECLINED grants (moderation-only).
         """
         grant_ud_ids = (
-            Grant.objects.exclude(status__in=[Grant.PENDING, Grant.DECLINED])
+            Grant.objects.rfps()
+            .exclude(status__in=[Grant.PENDING, Grant.DECLINED])
             .filter(unified_document__is_public=True)
             .values_list("unified_document_id", flat=True)
         )
-        prereg_ud_ids = GrantApplication.objects.values_list(
+        prereg_ud_ids = GrantApplication.objects.filter(
+            grant__kind=Grant.Kind.RFP
+        ).values_list(
             "preregistration_post__unified_document_id",
             flat=True,
         )

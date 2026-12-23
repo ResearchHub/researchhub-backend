@@ -5,7 +5,12 @@ from django.utils.safestring import mark_safe
 from mailing_list.services import EmailService
 from notification.models import Notification
 from notification.services import NotificationService
-from purchase.models import Purchase, RscExchangeRate, UsdFundraiseContribution
+from purchase.models import (
+    Grant,
+    Purchase,
+    RscExchangeRate,
+    UsdFundraiseContribution,
+)
 from purchase.related_models.constants.currency import USD
 from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
 from researchhub_document.services.work_cover_service_for_email import (
@@ -79,6 +84,9 @@ class FundraiseNotificationService:
             id=purchase_id
         )
         grant = purchase.item.grant
+        if grant.kind != Grant.Kind.RFP:
+            self._send_pool_receipt(purchase, grant)
+            return
 
         self._notify_recipients(
             Notification.FUNDING_POOL_CONTRIBUTION,
@@ -92,6 +100,21 @@ class FundraiseNotificationService:
             recipients=User.objects.filter(
                 Q(id=grant.created_by_id) | Q(grant_contacts=grant)
             ).distinct(),
+        )
+
+    def _send_pool_receipt(self, purchase: Purchase, grant: Grant) -> None:
+        """Email the contributor a receipt. Nobody owns a pool, so nobody else hears."""
+        is_question = grant.kind == Grant.Kind.POOL_QUESTION
+        self._notify_recipients(
+            Notification.FUNDING_POOL_CONTRIBUTION,
+            purchase,
+            purchase.amount,
+            float(purchase.amount) * purchase.rsc_usd_rate,
+            grant.unified_document.get_document(),
+            action="Backed a question" if is_question else "Gave to a funding pool",
+            label="question" if is_question else "funding pool",
+            receipt_target="a question" if is_question else "a funding pool",
+            recipients=User.objects.none(),
         )
 
     def notify_grant_authors_usd(self, contribution_id: int) -> None:

@@ -19,7 +19,8 @@ class UserActivityService:
     def get_involved_document_ids(self, user_id: int) -> set[int]:
         """Return the unified document IDs the user is involved with."""
         grant_documents = dict(
-            Grant.objects.filter(
+            Grant.objects.rfps()
+            .filter(
                 Q(created_by_id=user_id)
                 | Q(contacts__id=user_id)
                 | Q(applications__applicant_id=user_id),

@@ -7,6 +7,7 @@ from django.dispatch import receiver
 from notification.models import Notification
 from notification.services import NotificationService
 from purchase.related_models.grant_application_model import GrantApplication
+from purchase.related_models.grant_model import Grant
 from purchase.tasks import send_grant_application_owner_email
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,8 @@ def notify_grant_owner_on_application(sender, instance, created, **kwargs):
 
     try:
         grant = instance.grant
+        if grant.kind != Grant.Kind.RFP:
+            return
         recipient = grant.created_by
         action_user = instance.applicant
 
