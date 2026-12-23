@@ -339,7 +339,15 @@ class QuestionUpdateTests(TopicPoolTestCase):
         for update in Update:
             with self.subTest(update):
                 self.service.send(
-                    self.question.id, update, {"note": "Because.", "backers": "10"}
+                    self.question.id,
+                    update,
+                    {
+                        "note": "Because.",
+                        "backers": "10",
+                        "pledged": "100",
+                        "match": "900",
+                        "total": "1,000",
+                    },
                 )
                 _, subject, context = self.emails.send_email.call_args.args
                 self.assertTrue(subject and context["body"])

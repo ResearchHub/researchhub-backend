@@ -108,6 +108,9 @@ class FundingPoolRefundService:
 
     def build_plan(self, pool: FundingPool) -> PoolRefundPlan:
         """Work out who gets what, from the pool's own records only."""
+        if pool.amount_matched > 0:
+            # What is left can't be told apart from the match, which is not theirs.
+            raise ValueError("A pool that got match money can't be refunded")
         return PoolRefundPlan(
             rsc_lines=self._rsc_lines(pool),
             daf_lines=self._daf_lines(pool),

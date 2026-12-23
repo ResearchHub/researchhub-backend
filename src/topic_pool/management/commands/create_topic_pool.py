@@ -1,13 +1,11 @@
 from datetime import date
-from decimal import Decimal
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from hub.models import Hub
-from topic_pool.models import RoundCommitment
+from topic_pool.services.commitment_service import FORMAT, commit_to_round
 from topic_pool.services.topic_pool_service import TopicPoolService
-from user.models import User
 
 
 class Command(BaseCommand):
@@ -30,7 +28,7 @@ class Command(BaseCommand):
             "--commit",
             action="append",
             default=[],
-            metavar="KIND|LABEL|USD|EMAIL",
+            metavar=FORMAT,
             help="Money promised to the round, taken from EMAIL's RSC when it "
             "closes. KIND is PARTNER or RESEARCHHUB. Can be repeated.",
         )
@@ -58,21 +56,9 @@ class Command(BaseCommand):
             raise CommandError(str(error)) from error
 
         pool_round = pool.rounds.get()
-        for commitment in options["commit"]:
-            self._commit(pool_round, commitment)
-        self.stdout.write(self.style.SUCCESS(f"Opened {pool.name} ({pool.slug})"))
-
-    def _commit(self, pool_round, text):
         try:
-            kind, label, usd, email = text.split("|")
-            amount = Decimal(usd)
-        except (ValueError, ArithmeticError) as error:
-            raise CommandError(f"Can't read --commit {text!r}") from error
-        if kind not in RoundCommitment.Kind.values or amount <= 0:
-            raise CommandError(f"Can't read --commit {text!r}")
-        giver = User.objects.filter(email=email).first()
-        if giver is None:
-            raise CommandError(f"No user {email}")
-        RoundCommitment.objects.create(
-            round=pool_round, kind=kind, label=label, amount_usd=amount, giver=giver
-        )
+            for commitment in options["commit"]:
+                commit_to_round(pool_round, commitment)
+        except ValueError as error:
+            raise CommandError(str(error)) from error
+        self.stdout.write(self.style.SUCCESS(f"Opened {pool.name} ({pool.slug})"))

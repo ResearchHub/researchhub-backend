@@ -83,6 +83,12 @@ class FundingPool(DefaultModel):
         max_digits=19,
         db_comment="RSC returned from the pool to its contributors",
     )
+    amount_matched = models.DecimalField(
+        default=0,
+        decimal_places=10,
+        max_digits=19,
+        db_comment="RSC a topic pool added when a round closed, not contributed here",
+    )
     status = models.CharField(
         choices=STATUS_CHOICES,
         default=OPEN,
