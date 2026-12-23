@@ -62,7 +62,6 @@ def editor_flow_off() -> bool:
 
 
 def document_in_editor_flow(unified_document_id: int | None) -> bool:
-    """Whether the setting is on for a proposal that has an AI review."""
     if not unified_document_id or editor_flow_off():
         return False
     return any(
@@ -128,15 +127,19 @@ def _relist_bounty_points(bounty_id: int) -> None:
     list_open_points_in_bounty_text(bounty_id)
 
 
+def _state_after_restore(item: ProposalKeyInsightItem) -> str:
+    bounty = Bounty.objects.select_for_update().get(pk=item.bounty_id)
+    if bounty.status in (Bounty.OPEN, Bounty.ASSESSMENT):
+        return KeyInsightItemState.IN_REVIEW
+    return KeyInsightItemState.NEEDS_REVIEW
+
+
 class EditorFlowService:
     def update_item(self, item_id: int, user, data: dict) -> ProposalKeyInsightItem:
         """
         An editor's change to one point: ``state`` (clear or removed) and/or
         ``reviewer_question``. Setting ``clear`` on a removed or retired point
         restores it.
-        A point in review can only be removed: it leaves its bounty, and the
-        answers it has are kept. Restoring it puts it back in review while that
-        bounty is open, or else in ``needs_review`` for the next one.
         ``fix`` (accept or dismiss) answers the AI's suggestion that an update
         fixes the point, on its own in the body.
         """
@@ -183,14 +186,10 @@ class EditorFlowService:
                     and item.state == KeyInsightItemState.REMOVED
                     and item.bounty_id is not None
                 ):
-                    # It was removed while in review. The lock makes a bounty
-                    # that is closing wait, or shows that it has closed.
-                    bounty = Bounty.objects.select_for_update().get(pk=item.bounty_id)
-                    if bounty.status in (Bounty.OPEN, Bounty.ASSESSMENT):
-                        state = KeyInsightItemState.IN_REVIEW
+                    state = _state_after_restore(item)
+                    if state == KeyInsightItemState.IN_REVIEW:
                         relist_bounty_id = item.bounty_id
                     else:
-                        state = KeyInsightItemState.NEEDS_REVIEW
                         item.bounty = None
                         fields.append("bounty")
                 if state != item.state:

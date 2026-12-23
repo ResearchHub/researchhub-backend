@@ -256,8 +256,8 @@ def list_open_points_in_bounty_text(bounty_id: int) -> bool:
     Rewrite a review bounty's points list to the points still in review, so
     reviewers who come later are not asked about points the author's update
     resolved. The bounty card lists those as resolved. With no point left,
-    the list goes; it comes back when a point does. The comment keeps its
-    dates, so it does not show as edited. False when nothing changed.
+    the list goes. The comment keeps its dates, so it does not show as
+    edited. False when nothing changed.
     """
     bounty = Bounty.objects.filter(pk=bounty_id).first()
     if bounty is None or bounty.bounty_type != Bounty.Type.REVIEW:

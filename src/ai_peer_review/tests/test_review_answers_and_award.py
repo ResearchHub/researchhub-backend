@@ -728,7 +728,7 @@ class ResolvedInReviewTests(AnswersTestBase):
 class RemovedInReviewTests(AnswersTestBase):
     def setUp(self):
         super().setUp()
-        self.editor, _hub = create_hub_editor("rir_editor", "rir_hub")
+        self.editor, _ = create_hub_editor("rir_editor", "rir_hub")
 
     def _set_state(self, item, state):
         self.client.force_authenticate(self.editor)
@@ -780,6 +780,32 @@ class RemovedInReviewTests(AnswersTestBase):
         self.assertFalse(KeyInsightCheck.objects.exists())
 
     @ON
+    def test_an_answer_edited_while_its_point_is_removed_is_saved(self):
+        # Arrange
+        self._open_bounty()
+        comment_id = self._post_review(self.reviewer, self._full_review()).data["id"]
+        self._set_state(self.one, "removed")
+        edited = doc(
+            block(self.one.id, "partly", "Only the first test is named."),
+            block(self.two.id, "disagree", "The sample is justified."),
+        )
+
+        # Act
+        self.client.force_authenticate(self.reviewer)
+        response = self.client.patch(
+            self._comments_url(comment_id),
+            {"comment_content_json": edited},
+            format="json",
+        )
+        self._set_state(self.one, "clear")
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        check = self.one.checks.get()
+        self.assertEqual(check.verdict, KeyInsightVerdict.PARTLY)
+        self.assertEqual(check.note, "Only the first test is named.")
+
+    @ON
     @patch.object(tasks.summarize_awarded_answers, "delay")
     def test_award_pays_the_reviewer_without_the_removed_point(self, _summaries):
         # Arrange
@@ -800,8 +826,6 @@ class RemovedInReviewTests(AnswersTestBase):
 
 
 class StarReviewTests(AnswersTestBase):
-    """A person's ordinary review with stars, on a proposal in the editor flow."""
-
     def _star_review(self):
         comment_id = self._post_review(
             self.reviewer,

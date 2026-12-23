@@ -305,8 +305,6 @@ class ResearchhubUnifiedDocument(
         2. The underlying comment (`RhCommentModel`) it references has not been
            soft-deleted.
         3. The review has been assessed by the foundation (`is_assessed=True`).
-
-        The average leaves out reviews with `counts_in_score=False`.
         """
         reviews = self._counted_reviews(self.reviews.all())
         details = reviews.aggregate(

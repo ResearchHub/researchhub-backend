@@ -29,7 +29,6 @@ ITEM_ATTR = "keyInsightItemId"
 VERDICT_ATTR = "verdict"
 NOTE_MAX = 20000
 FIELD = "key_insight_answers"
-# A point an editor removed while in review can be restored with its answers.
 UNDECIDED_STATES = (KeyInsightItemState.IN_REVIEW, KeyInsightItemState.REMOVED)
 
 
@@ -190,7 +189,15 @@ def sync_review_answers(comment, *, created: bool) -> None:
         bounty = by_id[open_answers[0].item_id].bounty
         if bounty.status not in (Bounty.OPEN, Bounty.ASSESSMENT):
             raise _error("The review bounty is closed.")
-    for answer in open_answers:
+    removed_ids = set(
+        KeyInsightCheck.objects.filter(
+            comment=comment, item__state=KeyInsightItemState.REMOVED
+        ).values_list("item_id", flat=True)
+    )
+    answers_to_save = open_answers + [
+        a for a in answers if a.item_id in removed_ids and (a.verdict or a.note)
+    ]
+    for answer in answers_to_save:
         if answer.verdict not in KeyInsightVerdict.values:
             raise _error(f"Point {answer.item_id}: pick Valid, Partly or Not valid.")
         if not answer.note and answer.verdict != KeyInsightVerdict.AGREE:
@@ -198,11 +205,11 @@ def sync_review_answers(comment, *, created: bool) -> None:
         if len(answer.note) > NOTE_MAX:
             raise _error(f"Point {answer.item_id}: at most {NOTE_MAX} characters.")
 
-    keep = {a.item_id for a in answers if a.verdict or a.note}
+    keep = {a.item_id for a in answers_to_save}
     KeyInsightCheck.objects.filter(
         comment=comment, item__state__in=UNDECIDED_STATES
     ).exclude(item_id__in=keep).delete()
-    for answer in open_answers:
+    for answer in answers_to_save:
         KeyInsightCheck.objects.update_or_create(
             item_id=answer.item_id,
             comment=comment,

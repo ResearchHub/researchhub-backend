@@ -113,10 +113,6 @@ def prepare_award_outcomes(bounty, raw) -> AwardOutcomes | None:
 
 
 def refuse_star_reviews(outcomes: AwardOutcomes | None, solutions: list) -> None:
-    """
-    A bounty with points in review pays for answers. A review with stars that
-    stays out of the proposal's score is rewarded with a tip instead.
-    """
     if outcomes is None:
         return
     comment_ids = [
