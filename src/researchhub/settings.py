@@ -705,7 +705,9 @@ AI_REVIEW_DAILY_CAP_PER_PROPOSAL = int(
 AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL = int(
     os.environ.get("AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL", "5")
 )
-AI_REVIEW_EDITOR_FLOW = os.environ.get("AI_REVIEW_EDITOR_FLOW", "off")
+AI_REVIEW_EDITOR_FLOW = os.environ.get(
+    "AI_REVIEW_EDITOR_FLOW", "on" if STAGING else "off"
+)
 
 if not (CLOUD or TESTING) and os.environ.get("AWS_PROFILE") is None:
     # Set AWS profile for local development
