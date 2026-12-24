@@ -97,6 +97,13 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
             and user.is_moderator_or_editor()
         )
 
+    def _is_own_created_by(self, created_by: str | None) -> bool:
+        """Whether ``created_by`` names the signed-in requester."""
+        user = getattr(self.request, "user", None)
+        if not created_by or not (user and user.is_authenticated):
+            return False
+        return str(created_by) == str(user.id)
+
     def list(self, request, *args, **kwargs):
         self._include_private = self._include_private_for_privileged(request)
         self._feed_cache_segment = get_feed_cache_segment(
@@ -266,9 +273,16 @@ class FundingFeedViewSet(FundingCacheMixin, FeedViewMixin, ReadOnlyModelViewSet)
             .filter(
                 document_type=PREREGISTRATION,
                 unified_document__is_removed=False,
-                unified_document__status=ResearchhubUnifiedDocument.APPROVED,
             )
         )
+
+        # Only proposals that cleared moderation, except on the author's own
+        # list (``created_by`` naming the requester): there they also see the
+        # ones still awaiting moderation or declined, as My Funding lists them.
+        if not self._is_own_created_by(created_by):
+            queryset = queryset.filter(
+                unified_document__status=ResearchhubUnifiedDocument.APPROVED,
+            )
 
         # Personalized feeds (grant_id / created_by / funded_by) and
         # include_private bypass are never cached; only warm specs are —
