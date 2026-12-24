@@ -709,6 +709,9 @@ AI_REVIEW_EDITOR_FLOW = os.environ.get(
     "AI_REVIEW_EDITOR_FLOW", "on" if STAGING else "off"
 )
 
+# Staging only: a test user who acts as the Foundation account.
+FOUNDATION_USER_ID = 228 if STAGING else None
+
 if not (CLOUD or TESTING) and os.environ.get("AWS_PROFILE") is None:
     # Set AWS profile for local development
     os.environ["AWS_PROFILE"] = keys.AWS_PROFILE

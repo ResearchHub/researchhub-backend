@@ -35,6 +35,20 @@ class TipServiceTests(TestCase):
         # Assert
         self.assertTrue(allowed)
 
+    def test_configured_user_replaces_the_foundation_account(self):
+        # Arrange
+        foundation = create_user(email=FOUNDATION_EMAIL)
+        test_user = create_random_default_user("test_foundation")
+
+        with self.settings(FOUNDATION_USER_ID=test_user.id):
+            # Act
+            allowed = self.service.can_tip(test_user)
+            foundation_allowed = self.service.can_tip(foundation)
+
+        # Assert
+        self.assertTrue(allowed)
+        self.assertFalse(foundation_allowed)
+
     def test_ordinary_user_cannot_tip(self):
         # Arrange
         create_user(email=FOUNDATION_EMAIL)

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.contrib.auth.models import UserManager as DjangoUserManager
 from django.contrib.contenttypes.models import ContentType
@@ -61,6 +62,8 @@ class UserManager(SoftDeletableManagerMixin, DjangoUserManager):
         return self._get_default_account()
 
     def get_foundation_account(self):
+        if settings.FOUNDATION_USER_ID:
+            return self.filter(pk=settings.FOUNDATION_USER_ID).first()
         return self.filter(email=FOUNDATION_EMAIL).first()
 
     def get_community_account(self):
