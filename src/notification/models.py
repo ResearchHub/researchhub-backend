@@ -50,6 +50,7 @@ class Notification(models.Model):
     GRANT_DECLINED = "GRANT_DECLINED"
     GRANT_APPLICATION_SUBMITTED = "GRANT_APPLICATION_SUBMITTED"
     PROPOSAL_PEER_REVIEW = "PROPOSAL_PEER_REVIEW"
+    PROPOSAL_REVIEW_POSTED = "PROPOSAL_REVIEW_POSTED"
     CONTENT_APPROVED = "CONTENT_APPROVED"
     CONTENT_DECLINED = "CONTENT_DECLINED"
 
@@ -84,6 +85,7 @@ class Notification(models.Model):
         (GRANT_DECLINED, GRANT_DECLINED),
         (GRANT_APPLICATION_SUBMITTED, GRANT_APPLICATION_SUBMITTED),
         (PROPOSAL_PEER_REVIEW, PROPOSAL_PEER_REVIEW),
+        (PROPOSAL_REVIEW_POSTED, PROPOSAL_REVIEW_POSTED),
         (CONTENT_APPROVED, CONTENT_APPROVED),
         (CONTENT_DECLINED, CONTENT_DECLINED),
     )
@@ -514,6 +516,28 @@ class Notification(models.Model):
             },
             {"type": "text", "value": "."},
         ], base_url
+
+    def _format_proposal_review_posted(self) -> tuple[list, str | None]:
+        action_user = self.action_user
+        document = self.unified_document.get_document()
+        reviews_url = f"{self._create_frontend_doc_link()}/reviews"
+
+        return [
+            {
+                "type": "link",
+                "value": action_user.public_first_name,
+                "extra": '["bold", "link"]',
+                "link": action_user.frontend_view_link(),
+            },
+            {"type": "text", "value": " peer reviewed the proposal: "},
+            {
+                "type": "link",
+                "value": self._truncate_title(document.title),
+                "link": reviews_url,
+                "extra": '["link"]',
+            },
+            {"type": "text", "value": "."},
+        ], reviews_url
 
     def _format_content_approved(self) -> tuple[list, str | None]:
         return self._format_reviewed(

@@ -18,6 +18,9 @@ from ai_peer_review.services.auto_run_guards import (
     SKIP_UNCHANGED,
     AutoRunGuardsService,
 )
+from ai_peer_review.services.editor_review_notice_service import (
+    EditorReviewNoticeService,
+)
 from ai_peer_review.services.key_insight_check_summary_service import (
     SWEEP_BATCH,
     KeyInsightCheckSummaryService,
@@ -292,6 +295,11 @@ def auto_open_review_bounty(review_id: int) -> None:
         open_auto_review_bounty(review_id)
     except Exception:
         logger.exception("auto_open_review_bounty failed review=%s", review_id)
+
+
+@app.task
+def notify_editors_of_review(review_id: int) -> None:
+    EditorReviewNoticeService().send(review_id)
 
 
 @app.task

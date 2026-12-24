@@ -37,6 +37,7 @@ class Answer:
     item_id: int
     verdict: str
     note: str
+    title: str = ""
 
 
 def _doc(content_json):
@@ -99,8 +100,13 @@ def parse_answers(content_json) -> list[Answer]:
             paragraphs = []
             item_id = _item_id(node)
             if item_id is not None:
-                verdict = (node.get("attrs") or {}).get(VERDICT_ATTR)
-                current = Answer(item_id=item_id, verdict=verdict or "", note="")
+                attrs = node.get("attrs") or {}
+                current = Answer(
+                    item_id=item_id,
+                    verdict=attrs.get(VERDICT_ATTR) or "",
+                    note="",
+                    title=str(attrs.get("title") or ""),
+                )
             continue
         if current is not None:
             paragraphs.append(_text(node).strip())
@@ -108,6 +114,22 @@ def parse_answers(content_json) -> list[Answer]:
         current.note = "\n\n".join(p for p in paragraphs if p)
         answers.append(current)
     return answers
+
+
+def text_outside_answers(content_json) -> str:
+    doc = _doc(content_json)
+    if doc is None:
+        return ""
+    parts: list[str] = []
+    in_answer = False
+    for node in doc.get("content") or []:
+        if isinstance(node, dict) and node.get("type") == SECTION_HEADER:
+            in_answer = _item_id(node) is not None
+            if not in_answer:
+                parts.append(str((node.get("attrs") or {}).get("title") or ""))
+        elif not in_answer:
+            parts.append(_text(node).strip())
+    return "\n\n".join(part for part in parts if part)
 
 
 def _error(message: str) -> ValidationError:
