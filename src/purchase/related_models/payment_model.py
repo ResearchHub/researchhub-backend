@@ -26,6 +26,11 @@ class Payment(DefaultModel):
     Model to store details of payments made via a payment processor.
     """
 
+    class ContributionStatus(models.TextChoices):
+        PENDING = "PENDING", _("Pending")
+        COMPLETED = "COMPLETED", _("Completed")
+        FAILED = "FAILED", _("Failed")
+
     amount = models.IntegerField(null=False, blank=False)
     currency = models.CharField(max_length=3, null=False, blank=False)
     external_payment_id = models.TextField(null=False, blank=False, unique=True)
@@ -47,4 +52,13 @@ class Payment(DefaultModel):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
+    )
+    contribution_status = models.TextField(
+        choices=ContributionStatus.choices,
+        null=True,
+        blank=True,
+        db_comment=(
+            "Whether the money reached the fundraise or funding pool it was paid "
+            "for. Null when the payment was not made for one."
+        ),
     )
