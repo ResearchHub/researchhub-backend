@@ -1,0 +1,9 @@
+name = "proofs"
+defaultTargets = ["BountyRefund", "bounty_refund_vectors"]
+
+[[lean_lib]]
+name = "BountyRefund"
+
+[[lean_exe]]
+name = "bounty_refund_vectors"
+root = "BountyRefundVectors"
