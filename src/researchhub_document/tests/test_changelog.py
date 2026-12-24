@@ -1,7 +1,11 @@
 from datetime import UTC, datetime
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APITestCase
 
+from discussion.constants.flag_reasons import SPAM
+from discussion.models import Flag
 from researchhub_document.helpers import create_post
 from researchhub_document.models import ResearchhubPost, ResearchhubUnifiedDocument
 from researchhub_document.related_models.constants.document_type import (
@@ -190,6 +194,50 @@ class ChangelogListTests(APITestCase):
         self.assertEqual(response.data["count"], 3)
         self.assertEqual(len(response.data["results"]), 2)
         self.assertIsNotNone(response.data["next"])
+
+    def test_query_count_does_not_grow_with_page_size(self):
+        # Arrange
+        reader = create_random_default_user("changelog_reader")
+        for index in range(6):
+            create_post(
+                title=f"Changelog {index}",
+                created_by=self.moderator,
+                document_type=CHANGELOG,
+            )
+        self.client.force_authenticate(reader)
+        url = "/api/researchhubpost/changelog/?page_size="
+        self.client.get(f"{url}1")  # Warm the content type cache.
+
+        # Act
+        with CaptureQueriesContext(connection) as short_page:
+            self.client.get(f"{url}2")
+        with CaptureQueriesContext(connection) as long_page:
+            response = self.client.get(f"{url}6")
+
+        # Assert
+        self.assertEqual(len(response.data["results"]), 6)
+        self.assertEqual(len(long_page), len(short_page))
+
+    def test_readers_see_only_their_own_flag(self):
+        # Arrange
+        reader = create_random_default_user("flagging_reader")
+        flagged = create_post(
+            title="Flagged", created_by=self.moderator, document_type=CHANGELOG
+        )
+        Flag.objects.create(created_by=reader, item=flagged, reason=SPAM)
+        other = create_post(
+            title="Other", created_by=self.moderator, document_type=CHANGELOG
+        )
+        Flag.objects.create(created_by=self.moderator, item=other, reason=SPAM)
+        self.client.force_authenticate(reader)
+
+        # Act
+        response = self.client.get("/api/researchhubpost/changelog/")
+
+        # Assert
+        flags = {post["id"]: post["user_flag"] for post in response.data["results"]}
+        self.assertEqual(flags[flagged.id]["created_by"], reader.id)
+        self.assertIsNone(flags[other.id])
 
 
 class LatestChangelogTests(APITestCase):

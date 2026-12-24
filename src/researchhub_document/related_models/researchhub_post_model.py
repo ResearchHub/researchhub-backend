@@ -1,14 +1,16 @@
+import hashlib
 import logging
 
 from django.contrib.contenttypes.fields import GenericRelation
 from django.contrib.contenttypes.models import ContentType
+from django.core.cache import cache
 from django.core.files.storage import default_storage
 from django.db import models, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils.functional import cached_property
 
 from discussion.models import AbstractGenericReactionModel, Vote
-from purchase.models import Grant
+from purchase.models import Fundraise, Grant
 from researchhub_access_group.constants import NO_ACCESS
 from researchhub_access_group.models import Permission
 from researchhub_comment.models import RhCommentThreadModel
@@ -32,11 +34,32 @@ from user.models import Author, User
 
 logger = logging.getLogger(__name__)
 
+POST_BODY_CACHE_TIMEOUT = 60 * 60 * 24
+
+
+def post_body_cache_key(file_name: str) -> str:
+    """Cache key for a stored post body.
+
+    Saving a body always writes a new file name, so an edit never reads the
+    old one. Code that moves or deletes the file must delete this key.
+    """
+    return f"post-body:{hashlib.sha256(file_name.encode()).hexdigest()}"
+
 
 class ResearchhubPostQuerySet(models.QuerySet):
     def publicly_visible(self) -> ResearchhubPostQuerySet:
         """Restrict to posts safe for anonymous/public discovery surfaces."""
         return self.filter(self._public_visibility_filter())
+
+    def with_funding_flags(self) -> ResearchhubPostQuerySet:
+        """Annotate whether each post has a fundraise or a grant to serialize."""
+        document_id = OuterRef("unified_document_id")
+        return self.annotate(
+            has_fundraise=Exists(
+                Fundraise.objects.filter(unified_document_id=document_id)
+            ),
+            has_grant=Exists(Grant.objects.filter(unified_document_id=document_id)),
+        )
 
     def public_changelogs(self) -> ResearchhubPostQuerySet:
         """Changelog posts every viewer sees on the changelog page, newest first."""
@@ -300,9 +323,15 @@ class ResearchhubPost(AbstractGenericReactionModel):
         # Posts that predate stored bodies have no file to read.
         if not src:
             return None
+        cache_key = post_body_cache_key(src.name)
+        body = cache.get(cache_key)
+        if body is not None:
+            return body
         try:
             with src.open() as file:
-                return file.read().decode("utf-8")
+                body = file.read().decode("utf-8")
+            cache.set(cache_key, body, timeout=POST_BODY_CACHE_TIMEOUT)
+            return body
         except FileNotFoundError:
             logger.warning(
                 "Full markdown file %s missing for post %s", src.name, self.id

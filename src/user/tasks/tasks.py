@@ -22,6 +22,9 @@ from researchhub.celery import app
 from researchhub.services.storage_service import S3StorageService, object_key_from_url
 from researchhub_comment.models import RhCommentModel
 from researchhub_document.models import ResearchhubUnifiedDocument
+from researchhub_document.related_models.researchhub_post_model import (
+    post_body_cache_key,
+)
 from review.models.review_model import Review
 from user.editor_payout_tasks import editor_daily_payout_task
 from user.events import publish_user_reinstated, publish_user_suspended
@@ -179,6 +182,8 @@ def _quarantine_user_files(user: User) -> None:
     storage_service = S3StorageService()
     for key in _user_file_keys(user):
         storage_service.quarantine_object(key)
+        # Post bodies are also cached, and must not outlive their file.
+        cache.delete(post_body_cache_key(key))
 
 
 def _restore_user_files(user: User) -> None:

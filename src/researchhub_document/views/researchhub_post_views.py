@@ -3,7 +3,7 @@ import logging
 from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Prefetch, Subquery
+from django.db.models import OuterRef, Prefetch, Subquery
 from django.http import Http404
 from django.utils.text import slugify
 from rest_framework import serializers, status
@@ -22,6 +22,7 @@ from rest_framework.viewsets import ModelViewSet
 from ai_peer_review.models import ProposalReview
 from ai_peer_review.signals import preregistration_substantively_updated
 from analytics.amplitude import track_event
+from discussion.models import Flag
 from discussion.views import ReactionViewActionMixin
 from feed.views.grant_cache_mixin import GrantCacheMixin
 from purchase.models import Fundraise, Grant, GrantApplication
@@ -37,7 +38,11 @@ from purchase.services.donate_gg_service import DonateGgService
 from purchase.services.fundraise_service import FundraiseService
 from purchase.tasks import refresh_donate_gg_rfp
 from researchhub.settings import TESTING
-from researchhub_document.models import ResearchhubPost, ResearchhubUnifiedDocument
+from researchhub_document.models import (
+    ResearchhubPost,
+    ResearchhubPostAuthor,
+    ResearchhubUnifiedDocument,
+)
 from researchhub_document.permissions import HasDocumentEditingPermission
 from researchhub_document.related_models.constants.document_type import (
     CHANGELOG,
@@ -73,6 +78,7 @@ from researchhub_document.services.registered_report_work_service import (
 from researchhub_document.services.unified_document_share_link_service import (
     get_shared_unified_document_id,
 )
+from review.models import Review
 from user.content_moderation_mixin import ContentModerationActionsMixin
 from user.models import Author, User
 from user.services.risk_score_service import RiskScoreService
@@ -81,6 +87,20 @@ logger = logging.getLogger(__name__)
 
 MIN_POST_TITLE_LENGTH = 20
 MIN_POST_BODY_LENGTH = 50
+
+
+AUTHOR_LINKS_PREFETCH = Prefetch(
+    "author_links",
+    queryset=ResearchhubPostAuthor.objects.select_related(
+        "author__user__userverification"
+    ),
+)
+
+# A post's reviews with everything shown about their authors.
+REVIEWS_PREFETCH = Prefetch(
+    "unified_document__reviews",
+    queryset=Review.objects.select_related("created_by__author_profile"),
+)
 
 
 class ChangelogPagination(PageNumberPagination):
@@ -182,10 +202,30 @@ class ResearchhubPostViewSet(
         """List published changelog posts, newest first."""
         posts = (
             ResearchhubPost.objects.public_changelogs()
-            .select_related("created_by", "note", "unified_document")
+            .with_funding_flags()
+            .select_related(
+                "note",
+                "next_version",
+                "unified_document",
+                "created_by__author_profile",
+                "created_by__userverification",
+            )
             .prefetch_related(
-                "author_links",
-                "unified_document__hubs",
+                AUTHOR_LINKS_PREFETCH,
+                REVIEWS_PREFETCH,
+                # Ordered, so ResearchhubUnifiedDocument.created_by reads it.
+                Prefetch(
+                    "unified_document__posts",
+                    queryset=ResearchhubPost.objects.select_related(
+                        "created_by__author_profile"
+                    ).order_by("id"),
+                ),
+                # The viewer's own flag, read by get_user_flag.
+                Prefetch(
+                    "flags",
+                    queryset=Flag.objects.filter(created_by_id=request.user.id),
+                    to_attr="flag_created_by",
+                ),
             )
         )
         page = self.paginate_queryset(posts)
@@ -306,20 +346,17 @@ class ResearchhubPostViewSet(
                 )
                 .annotate(
                     registered_report_id=Subquery(registered_reports.values("id")[:1]),
-                    has_fundraise=Exists(
-                        Fundraise.objects.filter(
-                            unified_document_id=OuterRef("unified_document_id")
-                        )
-                    ),
-                    has_grant=Exists(
-                        Grant.objects.filter(
-                            unified_document_id=OuterRef("unified_document_id")
-                        )
-                    ),
                 )
-                .select_related("note__organization", "unified_document")
+                .with_funding_flags()
+                .select_related(
+                    "note__organization",
+                    "unified_document",
+                    "created_by__author_profile",
+                    "created_by__userverification",
+                )
                 .prefetch_related(
-                    "author_links",
+                    AUTHOR_LINKS_PREFETCH,
+                    REVIEWS_PREFETCH,
                     Prefetch(
                         "grant_applications",
                         queryset=GrantApplication.objects.select_related(

@@ -2,6 +2,8 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.contenttypes.models import ContentType
+from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
 from django.test import TestCase, override_settings
 
 from discussion.constants.flag_reasons import ABUSIVE_OR_RUDE, SPAM
@@ -676,6 +678,24 @@ class HandleSpamUserContentTests(HandleSpamUserTaskTests):
                 "uploads/comments/users/spam.txt",
             },
         )
+
+    @patch("user.tasks.tasks.S3StorageService")
+    def test_suspend_stops_serving_a_post_body_read_before(self, storage_service_mock):
+        """
+        A post body that was read, and so cached, goes away with its file.
+        """
+        # Arrange
+        self.post.discussion_src.save("spam.txt", ContentFile(b"Spam"))
+        self.assertEqual(self.post.get_full_markdown(), "Spam")
+        storage_service_mock.return_value.quarantine_object.side_effect = (
+            default_storage.delete
+        )
+
+        # Act
+        handle_spam_user_task(self.user.id, self.moderator)
+
+        # Assert
+        self.assertIsNone(self.post.get_full_markdown())
 
     @patch("user.tasks.tasks.S3StorageService")
     def test_reinstate_restores_user_files(self, mock_storage_service_cls):
