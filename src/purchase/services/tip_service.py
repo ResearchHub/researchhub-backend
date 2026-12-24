@@ -1,6 +1,7 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from django.conf import settings
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -26,7 +27,7 @@ class TipService:
         if user is None or not user.is_authenticated:
             return False
 
-        if user.email != FOUNDATION_EMAIL:
+        if not settings.FOUNDATION_USER_ID and user.email != FOUNDATION_EMAIL:
             return False
 
         return User.is_rh_community_account(user)
