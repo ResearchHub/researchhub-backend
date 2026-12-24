@@ -1,13 +1,17 @@
+import contextlib
 import decimal
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
+from django.db import connection
 from django.db.models import F, Sum
+from django.test import TransactionTestCase
 from django.utils import timezone
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from discussion.models import Vote
 from hub.models import Hub
@@ -20,6 +24,7 @@ from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
 from reputation.models import Bounty, BountyFee, BountySolution, Distribution, Escrow
 from reputation.tasks import check_open_bounties
+from reputation.views import bounty_view
 from researchhub_comment.tests.helpers import create_rh_comment
 from researchhub_document.related_models.constants.document_type import PREREGISTRATION
 from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
@@ -2164,6 +2169,59 @@ class BountyAssessmentPhaseTests(APITestCase):
             bounty.escrow.amount_holding, decimal.Decimal("0.0000000001")
         )
 
+    def test_repeat_funder_is_refunded_everything_they_put_in(self):
+        """A funder of several bounties in one escrow gets all of them back."""
+        # Arrange
+        bounty = self._create_assessment_bounty(amount=100)
+        self._add_funder(bounty, self.foundation, 50)
+        self._add_funder(bounty, self.user_2, 25)
+        self._add_funder(bounty, self.user_2, 25)
+        self._end_assessment(bounty)
+        initial_foundation_balance = self.foundation.get_balance()
+        initial_user_2_balance = self.user_2.get_balance()
+
+        # Act
+        check_open_bounties()
+
+        # Assert
+        bounty.refresh_from_db()
+        self.assertEqual(bounty.status, Bounty.EXPIRED)
+        self.assertEqual(bounty.escrow.amount_holding, 0)
+        self.assertEqual(
+            self.foundation.get_balance() - initial_foundation_balance, 150
+        )
+        self.assertEqual(self.user_2.get_balance() - initial_user_2_balance, 50)
+
+    def test_repeat_funder_is_refunded_their_share_after_a_partial_award(self):
+        # Arrange
+        bounty = self._create_assessment_bounty(amount=100)
+        self._add_funder(bounty, self.foundation, 50)
+        self._add_funder(bounty, self.user_2, 50)
+        award_res = self.client.post(
+            f"/api/bounty/{bounty.id}/approve_bounty/",
+            [
+                {
+                    "amount": "80",
+                    "object_id": self.child_comment.id,
+                    "content_type": self.child_comment._meta.model_name,
+                }
+            ],
+        )
+        self.assertEqual(award_res.status_code, 200)
+        self._end_assessment(bounty)
+        initial_foundation_balance = self.foundation.get_balance()
+        initial_user_2_balance = self.user_2.get_balance()
+
+        # Act
+        check_open_bounties()
+
+        # Assert
+        bounty.refresh_from_db()
+        self.assertEqual(bounty.status, Bounty.EXPIRED)
+        self.assertEqual(bounty.escrow.amount_holding, 0)
+        self.assertEqual(self.foundation.get_balance() - initial_foundation_balance, 90)
+        self.assertEqual(self.user_2.get_balance() - initial_user_2_balance, 30)
+
     def test_failed_refund_rolls_back_refunds_to_other_funders(self):
         """If one funder's refund fails, no funder is refunded, so retries are safe."""
         # Arrange
@@ -2457,3 +2515,79 @@ class BountyAssessmentPhaseTests(APITestCase):
 
         bounty.refresh_from_db()
         self.assertEqual(bounty.status, Bounty.ASSESSMENT)
+
+
+class ConcurrentBountyCreationTests(TransactionTestCase):
+    """Two real connections racing to open a bounty on one item."""
+
+    def setUp(self):
+        create_user(email="bank@researchhub.com")
+        create_user(email=FOUNDATION_REVENUE_EMAIL)
+        BountyFee.objects.create(rh_pct=0.07, dao_pct=0.02)
+        self.users = [self._create_funded_moderator(name) for name in ("one", "two")]
+
+    @staticmethod
+    def _create_funded_moderator(name):
+        user = create_moderator(email=f"{name}@researchhub.com")
+        Distributor(
+            Dist("REWARD", 1000000, give_rep=False), user, user, time.time(), user
+        ).distribute()
+        return user
+
+    def _create_at_once(self, users, comment):
+        """Post a bounty as each user, holding each request after its checks."""
+        both_past_the_checks = threading.Barrier(2)
+        create_bounty_checks = bounty_view._create_bounty_checks
+        responses = []
+
+        def checks_then_wait(*args, **kwargs):
+            result = create_bounty_checks(*args, **kwargs)
+            # Times out when the other request has to wait for this one, as it should.
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_past_the_checks.wait(1)
+            return result
+
+        def create(user):
+            try:
+                client = APIClient()
+                client.force_authenticate(user)
+                responses.append(
+                    client.post(
+                        "/api/bounty/",
+                        {
+                            "amount": 100,
+                            "item_content_type": comment._meta.model_name,
+                            "item_object_id": comment.id,
+                        },
+                    )
+                )
+            finally:
+                connection.close()
+
+        with patch.object(bounty_view, "_create_bounty_checks", checks_then_wait):
+            threads = [threading.Thread(target=create, args=(user,)) for user in users]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(20)
+        return responses
+
+    def test_only_one_of_two_simultaneous_bounties_on_an_item_is_created(self):
+        cases = {
+            "same user": [self.users[0], self.users[0]],
+            "different users": self.users,
+        }
+        for name, users in cases.items():
+            with self.subTest(name):
+                # Arrange
+                comment = create_rh_comment(created_by=self.users[0])
+
+                # Act
+                responses = self._create_at_once(users, comment)
+
+                # Assert
+                self.assertEqual(
+                    sorted(response.status_code for response in responses), [201, 400]
+                )
+                bounty = Bounty.objects.get(item_object_id=comment.id)
+                self.assertEqual(bounty.escrow.amount_holding, 100)

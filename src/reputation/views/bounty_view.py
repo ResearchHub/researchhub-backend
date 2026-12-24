@@ -49,6 +49,7 @@ from reputation.serializers import (
     DynamicBountySerializer,
     EscrowSerializer,
 )
+from reputation.services.bounty_creation_service import lock_item_for_new_bounty
 from reputation.services.pay_on_award_service import (
     is_unpaid,
     pay_unpaid_bounty,
@@ -129,15 +130,6 @@ BOUNTY_DOCUMENT_USER_FIELDS = (
     "profile_image",
     "author_profile",
 )
-
-
-def _open_bounty_exists_on_item(item_content_type, item_object_id):
-    content_type = ContentType.objects.get(model=item_content_type)
-    return Bounty.objects.filter(
-        status__in=(Bounty.OPEN, Bounty.ASSESSMENT),
-        item_content_type=content_type,
-        item_object_id=item_object_id,
-    ).exists()
 
 
 def _create_bounty_checks(user, amount, item_content_type, bypass_user_balance=False):
@@ -394,13 +386,13 @@ class BountyViewSet(viewsets.ModelViewSet):
         item_object_id = data.get("item_object_id", 0)
         amount = str(data.get("amount", "0"))
 
-        if _open_bounty_exists_on_item(item_content_type, item_object_id):
-            return Response(
-                {"detail": "Contributions to existing bounties are not allowed"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         with transaction.atomic():
+            if not lock_item_for_new_bounty(item_content_type, item_object_id):
+                return Response(
+                    {"detail": "Contributions to existing bounties are not allowed"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             user = User.objects.select_for_update().get(id=user.id)
 
             response = _create_bounty_checks(user, amount, item_content_type)

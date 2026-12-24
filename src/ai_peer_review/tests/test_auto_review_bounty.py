@@ -207,6 +207,32 @@ class AutoReviewBountyTests(APITestCase):
         self.assertEqual(bounty.escrow.status, bounty.escrow.EXPIRED)
 
     @ON
+    def test_an_unpaid_bounty_refunds_only_what_its_creator_added(self, _rate):
+        # Arrange
+        bounty = open_auto_review_bounty(self.review.id)
+        Bounty.objects.create(
+            parent=bounty,
+            escrow=bounty.escrow,
+            amount=50,
+            created_by=self.foundation,
+            item=bounty.item,
+            unified_document=bounty.unified_document,
+        )
+        bounty.escrow.amount_holding += 50
+        bounty.escrow.save()
+        before = self.foundation.get_balance()
+
+        # Act
+        closed = bounty.close(Bounty.EXPIRED)
+
+        # Assert
+        self.assertTrue(closed)
+        self.assertEqual(self.foundation.get_balance() - before, 50)
+        bounty.escrow.refresh_from_db()
+        self.assertEqual(bounty.escrow.amount_holding, 0)
+        self.assertEqual(bounty.escrow.status, bounty.escrow.EXPIRED)
+
+    @ON
     def test_a_paid_bounty_refunds_what_is_left_when_it_expires(self, _rate):
         # Arrange
         bounty = open_auto_review_bounty(self.review.id)
