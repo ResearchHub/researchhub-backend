@@ -140,3 +140,19 @@ class UsdFundraiseContribution(DefaultModel):
                 name="usd_contribution_fundraise_xor_funding_pool",
             ),
         ]
+
+    def mark_refunded(self) -> None:
+        """
+        Mark the contribution as refunded. `is_refunded` and the final status
+        always move together. A pool allocation goes back to its funding pool
+        (RETURNED_TO_POOL); any other contribution is refunded to the donor
+        externally via Endaoment (CANCELLED). Either way it is final and is not
+        reversed if the fundraise is reopened.
+        """
+        self.is_refunded = True
+        self.status = (
+            self.Status.RETURNED_TO_POOL
+            if self.source_contribution_id
+            else self.Status.CANCELLED
+        )
+        self.save(update_fields=["is_refunded", "status", "updated_date"])
