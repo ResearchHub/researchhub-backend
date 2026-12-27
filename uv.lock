@@ -902,15 +902,15 @@ wheels = [
 
 [[package]]
 name = "dj-rest-auth"
-version = "7.3.0"
+version = "7.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "djangorestframework" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8f/16/a70dd92a5069cf0111bfbc27256393a9c78e43dd09759fd504a1f8d62082/dj_rest_auth-7.3.0.tar.gz", hash = "sha256:89ee774f3664f28c3c714ac4c28e338595e840eaad34e4a8f42c3860cefb0b48", size = 83409, upload-time = "2026-12-22T05:59:35.374Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3e/ae/f8d313b60d9bb37761beecb82976dc5afe7abad6367ff7d8e162c782dd59/dj_rest_auth-7.3.2.tar.gz", hash = "sha256:8891a6dce6bf9dd5192d3d0db12535715fe7e84bd29e663883f8628a38b3a898", size = 85429, upload-time = "2026-12-27T01:47:16.905Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8e/9c/b6bea993fd9159033ae2508391735b80162539a523f940a7259415ea3fa5/dj_rest_auth-7.3.0-py3-none-any.whl", hash = "sha256:5050f84e5289bf0f13501e4276cb43dbe94e214bc774b8a2dab9c11c6ff593af", size = 140341, upload-time = "2026-12-22T05:59:34.251Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/a5/54f0bf1780461a137e792eadb4f19b5cab2bae841d74e16063c38b947723/dj_rest_auth-7.3.2-py3-none-any.whl", hash = "sha256:712f7eb6d61297e83c61f05986c09ec67aae1982bce3a26c80bb195f6d7cabbc", size = 138271, upload-time = "2026-12-27T01:47:15.774Z" },
 ]
 
 [package.optional-dependencies]
@@ -2801,7 +2801,7 @@ requires-dist = [
     { name = "channels-redis", specifier = ">=4.2.0,<5.0.0" },
     { name = "circle-developer-controlled-wallets", specifier = ">=9.2.0,<10.0.0" },
     { name = "cloudscraper", specifier = ">=1.2.60,<2.0.0" },
-    { name = "dj-rest-auth", extras = ["with-mfa", "with-passkeys", "with-social"], specifier = ">=7.3.0,<8.0.0" },
+    { name = "dj-rest-auth", extras = ["with-mfa", "with-passkeys", "with-social"], specifier = ">=7.3.2,<8.0.0" },
     { name = "django", specifier = "==6.1.4" },
     { name = "django-allauth", specifier = ">=65.19.5,<66" },
     { name = "django-celery-results", specifier = "==2.6.0" },
