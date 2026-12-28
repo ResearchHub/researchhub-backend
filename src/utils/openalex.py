@@ -1,4 +1,3 @@
-import math
 import re
 from dataclasses import dataclass, field
 from itertools import islice
@@ -316,22 +315,6 @@ class OpenAlex:
         response.raise_for_status()
         return response.json()
 
-    def _get_works_from_api_url(self, data):
-        if isinstance(data, list):
-            for result in data:
-                self._get_works_from_api_url(result)
-            return data
-        elif isinstance(data, dict):
-            works_api_url = data.get("works_api_url", None)
-            if works_api_url:
-                with retryable_requests_session() as session:
-                    response = session.get(
-                        works_api_url, headers=self.base_headers, timeout=self.timeout
-                    )
-                response.raise_for_status()
-                data["works"] = response.json().get("results", [])
-        return data
-
     def build_paper_from_openalex_work(self, work):
         doi = work.get("doi", work.get("ids", {}).get("doi", ""))
         if doi is None:
@@ -405,41 +388,6 @@ class OpenAlex:
         if count == 0:
             raise DOINotFoundError(f"No OpenAlex works found for doi: {doi}")
         return results[0]
-
-    def get_data_from_id(self, openalex_id):
-        filters = {
-            "filter": f"author.id:{openalex_id}",
-            "per-page": self.per_page,
-            "page": 1,
-        }
-        works = self._get("works", filters)
-        meta = works["meta"]
-        count = meta["count"]
-        results = works["results"]
-
-        if count == 0:
-            raise DOINotFoundError(
-                f"No OpenAlex works found for OpenAlex Profile: {openalex_id}"
-            )
-        elif count > self.per_page:
-            pages = math.ceil(count / self.per_page)
-            for i in range(2, pages + 1):
-                filters["page"] = i
-                new_page_works = self._get("works", filters)
-                results.extend(new_page_works["results"])
-        return results
-
-    def get_data_from_source(self, source, date=None, cursor="*"):
-        oa_filter = f"locations.source.id:{source}"
-        if date:
-            oa_filter = f"locations.source.id:{source},from_created_date:{date}"
-        filters = {
-            "filter": oa_filter,
-            "per-page": self.per_page,
-            "cursor": cursor,
-        }
-        works = self._get("works", filters)
-        return works
 
     def get_author_via_orcid(self, orcid_id):
         orcid_lookup = f"https://orcid.org/{orcid_id}"
@@ -617,25 +565,6 @@ class OpenAlex:
         next_cursor = response.get("meta", {}).get("next_cursor")
         cursor = next_cursor if next_cursor != "*" else None
         return filtered_works, cursor
-
-    def get_works_typed(self, **kwargs) -> list[Work]:
-        """Typed variant of :meth:`get_works`: parsed ``Work`` objects for one page.
-
-        Forwards every keyword argument to ``get_works`` and maps each raw entity
-        to a ``Work``, dropping unusable ones (no title, or no DOI/OpenAlex URL).
-        ``author_position`` is attributed to ``openalex_author_id`` when given.
-
-        The pagination cursor is intentionally not returned: this is for
-        single-page, select-and-keep use, not full pagination.
-        """
-        author_id = kwargs.get("openalex_author_id")
-        results, _ = self.get_works(**kwargs)
-        works = []
-        for entity in results or []:
-            work = Work.from_openalex(entity, author_id=author_id)
-            if work is not None:
-                works.append(work)
-        return works
 
     def get_work_by_doi(self, doi):
         """
