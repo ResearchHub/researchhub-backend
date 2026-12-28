@@ -91,7 +91,6 @@ router.register(
 
 router.register(r"audit", user.views.AuditViewSet, basename="audit")
 
-router.register(r"leaderboard", user.views.LeaderboardViewSet, basename="leaderboard")
 
 router.register(
     r"payment/coinbase", purchase.views.CoinbaseViewSet, basename="coinbase"
