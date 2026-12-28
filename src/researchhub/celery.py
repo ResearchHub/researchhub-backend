@@ -149,11 +149,6 @@ app.conf.beat_schedule = {
             "queue": QUEUE_PURCHASES,
         },
     },
-    "leaderboard-refresh": {
-        "task": "user.tasks.leaderboard_tasks.refresh_leaderboard_task",
-        "schedule": crontab(hour="*/6", minute=0),
-        "options": {"priority": 3, "queue": QUEUE_CACHES},
-    },
     "user_apply-account-age-bonus": {
         "task": "user.tasks.risk_score_tasks.apply_account_age_bonus_task",
         "schedule": crontab(hour=2, minute=30),  # Run daily at 2:30 AM UTC

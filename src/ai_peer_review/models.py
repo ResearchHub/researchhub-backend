@@ -295,6 +295,11 @@ class ProposalKeyInsight(DefaultModel):
         blank=True,
         db_comment="Proposal text the last completed run read, to diff updates.",
     )
+    proposal_changed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_comment="When a run last found changed words in the proposal.",
+    )
     recheck_status = models.CharField(
         max_length=16,
         choices=RecheckStatus.choices,

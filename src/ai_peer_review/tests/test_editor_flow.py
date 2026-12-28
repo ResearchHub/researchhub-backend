@@ -325,6 +325,77 @@ def _review_bounty(user, post):
     )
 
 
+class RemoveInReviewTests(EditorFlowTestBase):
+    def _in_review(self, label="In review"):
+        bounty = _review_bounty(self.editor, self.post)
+        item = self._item(label, state=KeyInsightItemState.IN_REVIEW, bounty=bounty)
+        return item, bounty
+
+    @ON
+    @patch(
+        "ai_peer_review.services.review_bounty_points.list_open_points_in_bounty_text"
+    )
+    def test_editor_removes_a_point_in_review(self, mock_list):
+        # Arrange
+        item, bounty = self._in_review()
+
+        # Act
+        response = self._patch_item(self.editor, item, {"state": "removed"})
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        item.refresh_from_db()
+        self.assertEqual(item.state, KeyInsightItemState.REMOVED)
+        self.assertEqual(item.state_changed_by, self.editor)
+        mock_list.assert_called_once_with(bounty.id)
+
+    @ON
+    def test_decided_points_cannot_be_removed(self):
+        for state in (
+            KeyInsightItemState.CONFIRMED,
+            KeyInsightItemState.NOT_CONFIRMED,
+        ):
+            with self.subTest(state=state):
+                # Arrange
+                item = self._item("Decided", state=state)
+
+                # Act
+                response = self._patch_item(self.editor, item, {"state": "removed"})
+
+                # Assert
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @ON
+    def test_restored_while_the_bounty_is_open_it_is_back_in_review(self):
+        # Arrange
+        item, bounty = self._in_review()
+        self._patch_item(self.editor, item, {"state": "removed"})
+
+        # Act
+        response = self._patch_item(self.editor, item, {"state": "clear"})
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        item.refresh_from_db()
+        self.assertEqual(item.state, KeyInsightItemState.IN_REVIEW)
+        self.assertEqual(item.bounty_id, bounty.id)
+
+    @ON
+    def test_restored_after_the_bounty_closed_it_waits_for_the_next_one(self):
+        # Arrange
+        item, bounty = self._in_review()
+        self._patch_item(self.editor, item, {"state": "removed"})
+        Bounty.objects.filter(id=bounty.id).update(status=Bounty.CLOSED)
+
+        # Act
+        self._patch_item(self.editor, item, {"state": "clear"})
+
+        # Assert
+        item.refresh_from_db()
+        self.assertEqual(item.state, KeyInsightItemState.NEEDS_REVIEW)
+        self.assertIsNone(item.bounty_id)
+
+
 class FactTests(EditorFlowTestBase):
     @ON
     def test_author_edits_a_fact(self):

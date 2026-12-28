@@ -5,7 +5,6 @@ from user.views.editor_views import (
     get_hub_active_contributors,
 )
 from user.views.gatekeeper_view import GatekeeperViewSet
-from user.views.leaderboard_views import LeaderboardViewSet
 from user.views.moderator_view import ModeratorView
 from user.views.organization_view import OrganizationViewSet
 from user.views.persona_webhook_view import PersonaWebhookView
@@ -15,7 +14,6 @@ __all__ = [
     "AuditViewSet",
     "AuthorViewSet",
     "GatekeeperViewSet",
-    "LeaderboardViewSet",
     "MajorViewSet",
     "ModeratorView",
     "OrganizationViewSet",

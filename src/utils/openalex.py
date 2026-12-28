@@ -383,7 +383,6 @@ class OpenAlex:
             or source.get("name")
             or source.get("publisher"),
             "citations": work.get("cited_by_count", 0),
-            "open_alex_raw_json": work,
             "openalex_id": work.get("id", None),
             "work_type": work.get("type", None),
             "language": work.get("language", None),

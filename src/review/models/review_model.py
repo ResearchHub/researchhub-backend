@@ -39,3 +39,5 @@ class Review(SoftDeletableModel, DefaultModel):
         on_delete=models.SET_NULL,
     )
     is_assessed = models.BooleanField(default=False)
+    # False for a person's review on a proposal with the editor flow on.
+    counts_in_score = models.BooleanField(default=True, db_default=True)

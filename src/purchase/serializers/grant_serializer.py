@@ -276,15 +276,21 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
                 "id": r.id,
                 "score": r.score,
                 "is_assessed": r.is_assessed,
+                "counts_in_score": r.counts_in_score,
                 "author": cls._serialize_review_author(r),
             }
             for r in ud.reviews.all()
         ]
 
         # Like get_review_details: every assessed review counts, and the average
-        # skips reviews without a score (those answering a bounty's points).
+        # skips reviews without a score (those answering a bounty's points) and
+        # those kept out of it.
         assessed = [r for r in reviews if r["is_assessed"]]
-        assessed_scores = [r["score"] for r in assessed if r["score"] is not None]
+        assessed_scores = [
+            r["score"]
+            for r in assessed
+            if r["counts_in_score"] and r["score"] is not None
+        ]
         review_metrics = {
             "avg": (
                 sum(assessed_scores) / len(assessed_scores) if assessed_scores else 0

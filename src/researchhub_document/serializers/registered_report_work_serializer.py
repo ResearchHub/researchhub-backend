@@ -155,6 +155,7 @@ class RegisteredReportWorkSerializer(serializers.Serializer):
                 "id",
                 "score",
                 "is_assessed",
+                "counts_in_score",
                 "created_by",
                 "created_date",
                 "updated_date",

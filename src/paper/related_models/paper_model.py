@@ -134,7 +134,6 @@ class Paper(AbstractGenericReactionModel):
     discussion_count = models.IntegerField(default=0, db_index=True)
 
     citations = models.IntegerField(default=0)
-    open_alex_raw_json = models.JSONField(null=True, blank=True)
     automated_bounty_created = models.BooleanField(default=False)
 
     authors = models.ManyToManyField(
@@ -202,13 +201,6 @@ class Paper(AbstractGenericReactionModel):
     pdf_license = models.CharField(max_length=255, default=None, null=True, blank=True)
     pdf_license_url = models.URLField(
         max_length=1024, default=None, null=True, blank=True
-    )
-    csl_item = JSONField(
-        default=None,
-        null=True,
-        blank=True,
-        help_text="bibliographic metadata as a single "
-        "Citation Styles Language JSON item.",
     )
     external_metadata = JSONField(null=True, blank=True)
 

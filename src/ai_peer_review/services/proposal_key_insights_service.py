@@ -1,5 +1,6 @@
 import logging
 import time
+from datetime import datetime
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
@@ -27,12 +28,18 @@ from ai_peer_review.services.key_insight_points import (
     proposal_headings,
     retired_points_prompt_text,
 )
+from ai_peer_review.services.key_insight_review_history import (
+    retired_points_history_text,
+    review_body,
+    review_header,
+)
 from ai_peer_review.services.proposal_review_comment_service import (
     get_proposal_review_ai_expert_comment,
 )
 from ai_peer_review.services.proposal_review_scoring import parse_json_response
 from ai_peer_review.services.proposal_review_service import (
     get_proposal_markdown,
+    proposal_input_hash,
 )
 from ai_peer_review.services.review_bounty_points import (
     list_open_points_in_bounty_text,
@@ -80,11 +87,15 @@ class ProposalKeyInsightsService:
     @staticmethod
     def _get_rhf_endorsed_human_reviews(
         unified_document: ResearchhubUnifiedDocument,
+        items: list[ProposalKeyInsightItem] | None = None,
+        changed_at: datetime | None = None,
     ) -> str:
         """
         Top-level community reviews on the proposal post whose Review row is
         marked assessed. Excludes the AI review user since
         the AI review is provided separately as ai_review_summary.
+        With ``items`` (the editor flow is on), each review has its date, its
+        verdicts by point, and which of those points were fixed later.
         """
         post = unified_document.posts.first()
         if not post:
@@ -105,9 +116,15 @@ class ProposalKeyInsightsService:
             qs = qs.exclude(created_by=ai_user)
         qs = qs.distinct().order_by("created_date", "id")
 
+        by_id = {item.id: item for item in items or []}
         blocks: list[str] = []
         for idx, comment in enumerate(qs, start=1):
             rev = comment.reviews.first()
+            if items is not None:
+                score = rev.score if rev is not None else None
+                header = review_header(idx, score, comment.created_date, changed_at)
+                blocks.append(f"{header}\n{review_body(comment, by_id)}")
+                continue
             if rev is not None and rev.score is not None:
                 header = f"Reviewer {idx} (score {rev.score:g}/5):"
             else:
@@ -192,19 +209,32 @@ class ProposalKeyInsightsService:
             if review.grant_id and review.grant is not None:
                 rfp_context = review.grant.get_llm_context_text()
             ai_summary = self._get_ai_peer_review_comment_plain_text(review)
-            human = self._get_rhf_endorsed_human_reviews(review.unified_document)
             active, retired = self._points_for_prompt(key_insight)
             first_run = not active and not retired
             previous_text = key_insight.last_proposal_text
             is_update = previous_text is not None and previous_text != proposal_text
-            system = get_proposal_key_insights_system_prompt()
+            changed_at = key_insight.proposal_changed_at
+            if previous_text is not None and proposal_input_hash(
+                previous_text
+            ) != proposal_input_hash(proposal_text):
+                changed_at = timezone.now()
+            with_history = editor_flow_enabled(review)
+            if with_history:
+                human = self._get_rhf_endorsed_human_reviews(
+                    review.unified_document, active + retired, changed_at
+                )
+                retired_text = retired_points_history_text(retired)
+            else:
+                human = self._get_rhf_endorsed_human_reviews(review.unified_document)
+                retired_text = retired_points_prompt_text(retired)
+            system = get_proposal_key_insights_system_prompt(with_history=with_history)
             user = build_proposal_key_insights_user_prompt(
                 proposal_text,
                 rfp_context=rfp_context,
                 ai_review_summary=ai_summary,
                 human_reviews_text=human,
                 current_points_text=current_points_prompt_text(active),
-                retired_points_text=retired_points_prompt_text(retired),
+                retired_points_text=retired_text,
                 proposal_changes_text=(
                     ""
                     if first_run
@@ -243,6 +273,7 @@ class ProposalKeyInsightsService:
                 key_insight.rechecked_at = now
                 key_insight.recheck_status = RecheckStatus.DONE
                 key_insight.last_proposal_text = proposal_text
+                key_insight.proposal_changed_at = changed_at
                 key_insight.save(
                     update_fields=[
                         "tldr",
@@ -257,6 +288,7 @@ class ProposalKeyInsightsService:
                         "rechecked_at",
                         "recheck_status",
                         "last_proposal_text",
+                        "proposal_changed_at",
                         "updated_date",
                     ]
                 )

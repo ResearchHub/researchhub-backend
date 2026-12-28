@@ -48,8 +48,13 @@ class _Related(list):
         return self
 
 
-def _review(score, is_assessed=True, is_removed=False):
-    return SimpleNamespace(score=score, is_assessed=is_assessed, is_removed=is_removed)
+def _review(score, is_assessed=True, is_removed=False, counts_in_score=True):
+    return SimpleNamespace(
+        score=score,
+        is_assessed=is_assessed,
+        is_removed=is_removed,
+        counts_in_score=counts_in_score,
+    )
 
 
 def _fundraise(
@@ -116,6 +121,16 @@ class ProposalRankingServiceTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(score, 4.0)
+
+    def test_review_score_leaves_out_reviews_kept_out_of_the_score(self):
+        # Arrange
+        reviews = [_review(4), _review(1, counts_in_score=False)]
+
+        # Act
+        score = ProposalRankingService.review_score(reviews)
+
+        # Assert
+        self.assertEqual(score, 4)
 
     def test_amount_raised_usd_values_escrowed_rsc_at_rate(self):
         # Arrange
@@ -601,6 +616,19 @@ class ProposalRankingEndpointTests(APITestCase):
         self.assertEqual(ids, self.expected)
 
     def test_funding_feed_best_without_grant_id_uses_ranking(self):
+        # Act
+        ids = self._funding_feed_ids("best", scoped_to_grant=False)
+
+        # Assert
+        self.assertEqual(ids, self.expected)
+
+    def test_a_review_kept_out_of_the_score_does_not_move_the_ranking(self):
+        # Arrange
+        self._review(self.upvoted, 10)
+        Review.objects.filter(unified_document=self.upvoted.unified_document).update(
+            counts_in_score=False
+        )
+
         # Act
         ids = self._funding_feed_ids("best", scoped_to_grant=False)
 

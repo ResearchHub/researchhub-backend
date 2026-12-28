@@ -29,6 +29,7 @@ ITEM_ATTR = "keyInsightItemId"
 VERDICT_ATTR = "verdict"
 NOTE_MAX = 20000
 FIELD = "key_insight_answers"
+UNDECIDED_STATES = (KeyInsightItemState.IN_REVIEW, KeyInsightItemState.REMOVED)
 
 
 @dataclass
@@ -36,6 +37,7 @@ class Answer:
     item_id: int
     verdict: str
     note: str
+    title: str = ""
 
 
 def _doc(content_json):
@@ -98,8 +100,13 @@ def parse_answers(content_json) -> list[Answer]:
             paragraphs = []
             item_id = _item_id(node)
             if item_id is not None:
-                verdict = (node.get("attrs") or {}).get(VERDICT_ATTR)
-                current = Answer(item_id=item_id, verdict=verdict or "", note="")
+                attrs = node.get("attrs") or {}
+                current = Answer(
+                    item_id=item_id,
+                    verdict=attrs.get(VERDICT_ATTR) or "",
+                    note="",
+                    title=str(attrs.get("title") or ""),
+                )
             continue
         if current is not None:
             paragraphs.append(_text(node).strip())
@@ -107,6 +114,22 @@ def parse_answers(content_json) -> list[Answer]:
         current.note = "\n\n".join(p for p in paragraphs if p)
         answers.append(current)
     return answers
+
+
+def text_outside_answers(content_json) -> str:
+    doc = _doc(content_json)
+    if doc is None:
+        return ""
+    parts: list[str] = []
+    in_answer = False
+    for node in doc.get("content") or []:
+        if isinstance(node, dict) and node.get("type") == SECTION_HEADER:
+            in_answer = _item_id(node) is not None
+            if not in_answer:
+                parts.append(str((node.get("attrs") or {}).get("title") or ""))
+        elif not in_answer:
+            parts.append(_text(node).strip())
+    return "\n\n".join(part for part in parts if part)
 
 
 def _error(message: str) -> ValidationError:
@@ -135,7 +158,7 @@ def sync_review_answers(comment, *, created: bool) -> None:
     if not has_answer_blocks(comment.comment_content_json):
         if not created and comment.comment_type == COMMUNITY_REVIEW:
             KeyInsightCheck.objects.filter(
-                comment=comment, item__state=KeyInsightItemState.IN_REVIEW
+                comment=comment, item__state__in=UNDECIDED_STATES
             ).delete()
         return
 
@@ -188,7 +211,15 @@ def sync_review_answers(comment, *, created: bool) -> None:
         bounty = by_id[open_answers[0].item_id].bounty
         if bounty.status not in (Bounty.OPEN, Bounty.ASSESSMENT):
             raise _error("The review bounty is closed.")
-    for answer in open_answers:
+    removed_ids = set(
+        KeyInsightCheck.objects.filter(
+            comment=comment, item__state=KeyInsightItemState.REMOVED
+        ).values_list("item_id", flat=True)
+    )
+    answers_to_save = open_answers + [
+        a for a in answers if a.item_id in removed_ids and (a.verdict or a.note)
+    ]
+    for answer in answers_to_save:
         if answer.verdict not in KeyInsightVerdict.values:
             raise _error(f"Point {answer.item_id}: pick Valid, Partly or Not valid.")
         if not answer.note and answer.verdict != KeyInsightVerdict.AGREE:
@@ -196,11 +227,11 @@ def sync_review_answers(comment, *, created: bool) -> None:
         if len(answer.note) > NOTE_MAX:
             raise _error(f"Point {answer.item_id}: at most {NOTE_MAX} characters.")
 
-    keep = {a.item_id for a in open_answers}
+    keep = {a.item_id for a in answers_to_save}
     KeyInsightCheck.objects.filter(
-        comment=comment, item__state=KeyInsightItemState.IN_REVIEW
+        comment=comment, item__state__in=UNDECIDED_STATES
     ).exclude(item_id__in=keep).delete()
-    for answer in open_answers:
+    for answer in answers_to_save:
         KeyInsightCheck.objects.update_or_create(
             item_id=answer.item_id,
             comment=comment,
@@ -214,8 +245,8 @@ def sync_review_answers(comment, *, created: bool) -> None:
 
 
 def drop_answers_of_removed_review(comment) -> int:
-    """A removed review no longer answers points still in review."""
+    """A removed review no longer answers points that are not decided."""
     deleted, _ = KeyInsightCheck.objects.filter(
-        comment=comment, item__state=KeyInsightItemState.IN_REVIEW
+        comment=comment, item__state__in=UNDECIDED_STATES
     ).delete()
     return deleted

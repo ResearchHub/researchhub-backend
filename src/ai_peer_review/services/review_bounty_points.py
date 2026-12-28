@@ -277,8 +277,6 @@ def list_open_points_in_bounty_text(bounty_id: int) -> bool:
     if content_type not in (TIPTAP, QUILL_EDITOR):
         return False
     base = _without_points_list(content, content_type)
-    if base is None:
-        return False
     items = list(
         ProposalKeyInsightItem.objects.filter(
             bounty_id=bounty.id, state=KeyInsightItemState.IN_REVIEW
@@ -286,6 +284,10 @@ def list_open_points_in_bounty_text(bounty_id: int) -> bool:
         .select_related("key_insight__proposal_review")
         .order_by("order", "id")
     )
+    if base is None:
+        if not items:
+            return False
+        base = content
     data = {"comment_content_type": content_type, "comment_content_json": base}
     if items:
         add_points_to_bounty_text(

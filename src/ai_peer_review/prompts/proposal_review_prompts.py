@@ -17,8 +17,11 @@ def get_proposal_review_system_prompt() -> str:
     return _load_template("proposal_review_system.txt")
 
 
-def get_proposal_key_insights_system_prompt() -> str:
-    return _load_template("proposal_key_insights_system.txt")
+def get_proposal_key_insights_system_prompt(*, with_history: bool = False) -> str:
+    prompt = _load_template("proposal_key_insights_system.txt")
+    if with_history:
+        prompt += _load_template("proposal_key_insights_history.txt")
+    return prompt
 
 
 def get_key_insight_check_summary_system_prompt() -> str:

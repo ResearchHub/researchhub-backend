@@ -33,6 +33,7 @@ from ai_peer_review.services.review_bounty_points import (
     list_open_points_in_bounty_text,
     send_new_points_to_review,
 )
+from feed.serializers import RelatedWorkSerializer
 from purchase.models import Grant, GrantApplication, Purchase
 from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
@@ -45,6 +46,7 @@ from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
 )
+from review.models import Review
 from user.related_models.user_model import FOUNDATION_EMAIL
 from user.tests.helpers import (
     create_hub_editor,
@@ -721,6 +723,188 @@ class ResolvedInReviewTests(AnswersTestBase):
         # Assert
         self.assertEqual(decide.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(reopen.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class RemovedInReviewTests(AnswersTestBase):
+    def setUp(self):
+        super().setUp()
+        self.editor, _ = create_hub_editor("rir_editor", "rir_hub")
+
+    def _set_state(self, item, state):
+        self.client.force_authenticate(self.editor)
+        response = self.client.patch(
+            f"/api/ai_peer_review/key-insight-items/{item.id}/",
+            {"state": state},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    @ON
+    def test_the_bounty_text_follows_removed_and_restored_points(self):
+        # Arrange
+        bounty = self._open_bounty()
+        intro = "Reviewers are asked to check these points:"
+
+        # Act
+        self._set_state(self.one, "removed")
+        self._set_state(self.two, "removed")
+        without = json.dumps(
+            RhCommentModel.objects.get(pk=bounty.item_object_id).comment_content_json
+        )
+        self._set_state(self.one, "clear")
+        restored = json.dumps(
+            RhCommentModel.objects.get(pk=bounty.item_object_id).comment_content_json
+        )
+
+        # Assert
+        self.assertNotIn(intro, without)
+        self.assertIn("Please check.", restored)
+        self.assertIn(intro, restored)
+        self.assertIn("One", restored)
+        self.assertNotIn("Two", restored)
+
+    @ON
+    def test_a_deleted_review_does_not_answer_a_restored_point(self):
+        # Arrange
+        self._open_bounty()
+        comment_id = self._post_review(self.reviewer, self._full_review()).data["id"]
+        self._set_state(self.one, "removed")
+        comment = RhCommentModel.objects.get(pk=comment_id)
+        comment.is_removed = True
+        comment.save()
+
+        # Act
+        self._set_state(self.one, "clear")
+
+        # Assert
+        self.assertFalse(KeyInsightCheck.objects.exists())
+
+    @ON
+    def test_an_answer_edited_while_its_point_is_removed_is_saved(self):
+        # Arrange
+        self._open_bounty()
+        comment_id = self._post_review(self.reviewer, self._full_review()).data["id"]
+        self._set_state(self.one, "removed")
+        edited = doc(
+            block(self.one.id, "partly", "Only the first test is named."),
+            block(self.two.id, "disagree", "The sample is justified."),
+        )
+
+        # Act
+        self.client.force_authenticate(self.reviewer)
+        response = self.client.patch(
+            self._comments_url(comment_id),
+            {"comment_content_json": edited},
+            format="json",
+        )
+        self._set_state(self.one, "clear")
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        check = self.one.checks.get()
+        self.assertEqual(check.verdict, KeyInsightVerdict.PARTLY)
+        self.assertEqual(check.note, "Only the first test is named.")
+
+    @ON
+    @patch.object(tasks.summarize_awarded_answers, "delay")
+    def test_award_pays_the_reviewer_without_the_removed_point(self, _summaries):
+        # Arrange
+        bounty = self._open_bounty()
+        comment_id = self._post_review(self.reviewer, self._full_review()).data["id"]
+        self._set_state(self.one, "removed")
+
+        # Act
+        response = self._award(
+            bounty, comment_id, [{"item_id": self.two.id, "outcome": "confirmed"}]
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.one.refresh_from_db()
+        self.assertEqual(self.one.state, KeyInsightItemState.REMOVED)
+        self.assertEqual(self.one.checks.count(), 1)
+
+
+class StarReviewTests(AnswersTestBase):
+    def _star_review(self):
+        comment_id = self._post_review(
+            self.reviewer,
+            doc([{"type": "paragraph", "content": [{"type": "text", "text": "Ok"}]}]),
+        ).data["id"]
+        ud_id = self.post.unified_document_id
+        response = self.client.post(
+            f"/api/researchhub_unified_document/{ud_id}/review/",
+            {"score": 2, "content_type": "rhcommentmodel", "object_id": comment_id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        return Review.objects.get(object_id=comment_id)
+
+    def _ai_review(self, score):
+        comment = RhCommentModel.objects.get(
+            id=self._post_review(
+                self.foundation,
+                doc(
+                    [{"type": "paragraph", "content": [{"type": "text", "text": "AI"}]}]
+                ),
+            ).data["id"]
+        )
+        return Review.objects.create(
+            created_by=self.foundation,
+            content_type=ContentType.objects.get_for_model(RhCommentModel),
+            object_id=comment.id,
+            unified_document=self.post.unified_document,
+            score=score,
+            is_assessed=True,
+        )
+
+    @ON
+    def test_a_tipped_star_review_stays_out_of_the_average(self):
+        # Arrange
+        self._ai_review(4)
+        review = self._star_review()
+
+        # Act
+        Purchase.objects.create(
+            user=self.foundation,
+            content_type=review.content_type,
+            object_id=review.object_id,
+            purchase_type=Purchase.BOOST,
+            purchase_method=Purchase.OFF_CHAIN,
+            paid_status=Purchase.PAID,
+            amount=10,
+        )
+
+        # Assert
+        review.refresh_from_db()
+        self.assertTrue(review.is_assessed)
+        ud = self.post.unified_document
+        expected = {"avg": 4, "count": 2}
+        self.assertEqual(ud.get_review_details(), expected)
+        self.assertEqual(type(ud).get_review_details_by_id([ud.id]), {ud.id: expected})
+        self.assertEqual(RelatedWorkSerializer().get_review_metrics(ud), expected)
+
+    def test_with_the_setting_off_a_star_review_counts(self):
+        # Act
+        review = self._star_review()
+
+        # Assert
+        self.assertTrue(review.counts_in_score)
+
+    @ON
+    def test_a_star_review_cannot_be_awarded_while_points_are_in_review(self):
+        # Arrange
+        bounty = self._open_bounty()
+        review = self._star_review()
+        holding = bounty.escrow.amount_holding
+
+        # Act
+        response = self._award(bounty, review.object_id, [])
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        bounty.escrow.refresh_from_db()
+        self.assertEqual(bounty.escrow.amount_holding, holding)
 
 
 class NewPointsToReviewTests(AnswersTestBase):

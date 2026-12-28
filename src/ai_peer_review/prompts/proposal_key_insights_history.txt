@@ -1,0 +1,10 @@
+
+---
+
+### REVIEW HISTORY
+
+HUMAN REVIEWS and RETIRED POINTS carry dates. PROPOSAL TEXT is always the current version.
+- A review answers the points by name: "Valid" means the reviewer agrees with the point, "Partly valid" agrees in part, "Not valid" disagrees. A verdict without a note still counts.
+- An answer marked "fixed in the proposal" was about an earlier version. It is history, not a current problem: do not list it as a weakness, repeat it in the summary, or raise it again in other words, unless the current text clearly has the problem again.
+- A review marked "before the latest proposal update was checked" may describe text that has since changed. Check each of its criticisms against the current proposal text, and use only the ones that still hold.
+- A point "removed by an editor" stays off the list even when a review mentions it.
