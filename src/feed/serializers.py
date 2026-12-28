@@ -1619,67 +1619,6 @@ def serialize_feed_item(feed_item, item_content_type):
             return None
 
 
-class FundingFeedEntrySerializer(FeedEntrySerializer):
-    """Serializer for funding feed entries"""
-
-    is_nonprofit = serializers.SerializerMethodField()
-    nonprofit = serializers.SerializerMethodField()
-    associated_grants = serializers.SerializerMethodField()
-
-    class Meta:
-        model = FeedEntry
-        fields = FeedEntrySerializer.Meta.fields + [
-            "is_nonprofit",
-            "nonprofit",
-            "associated_grants",
-        ]
-
-    def get_nonprofit(self, obj):
-        return _serialize_feed_entry_nonprofit(obj)
-
-    def get_is_nonprofit(self, obj):
-        return self.get_nonprofit(obj) is not None
-
-    def get_associated_grants(self, obj):
-        if not obj.item or not hasattr(obj.item, "grant_applications"):
-            return []
-
-        associated_grants = []
-        for app in obj.item.grant_applications.all():
-            num_applicants = getattr(app.grant, "num_applicants", None)
-            if num_applicants is None:
-                num_applicants = app.grant.applications.with_approved_proposal().count()
-
-            associated_grants.append(
-                {
-                    "id": app.grant.id,
-                    "organization": app.grant.organization,
-                    "short_title": app.grant.short_title,
-                    "amount": str(app.grant.amount),
-                    "currency": app.grant.currency,
-                    "description": app.grant.description,
-                    "status": app.grant.status,
-                    "funding_mechanism": app.grant.funding_mechanism,
-                    "image": self._get_grant_image(app.grant),
-                    "num_applicants": num_applicants,
-                }
-            )
-        return associated_grants
-
-    @staticmethod
-    def _get_grant_image(grant):
-        post = grant.unified_document.posts.first()
-        return post.get_image_url() if post else None
-
-
-class GrantFeedEntrySerializer(FeedEntrySerializer):
-    """Serializer for grant feed entries"""
-
-    class Meta:
-        model = FeedEntry
-        fields = FeedEntrySerializer.Meta.fields
-
-
 MODERATOR_GRANT_FEED_ITEM_FIELDS = (
     "id",
     "status",
