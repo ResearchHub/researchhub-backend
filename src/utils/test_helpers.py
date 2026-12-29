@@ -1,7 +1,10 @@
 import secrets
 import string
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
+from django.db import connection, connections
 from django.test import TestCase, TransactionTestCase
 
 from user.models import User
@@ -82,3 +85,57 @@ class AWSMockTestCase(AWSMockMixin, TestCase):
 
 class AWSMockTransactionTestCase(AWSMockMixin, TransactionTestCase):
     """TransactionTestCase with AWS mocking. For tests needing on_commit hooks."""
+
+
+def run_concurrently(*callables, expected=(), timeout=30):
+    """
+    Run each callable in its own thread and database connection, started together.
+
+    Returns one outcome per callable, in order: what it returned, or what it
+    raised if that is one of the `expected` exception types. Anything else raised,
+    and any callable still running after `timeout` seconds, fails the test with an
+    exception group.
+
+    Needs a TransactionTestCase: other connections cannot see the uncommitted rows
+    of a TestCase.
+    """
+    start = threading.Barrier(len(callables), timeout=timeout)
+    backend_pids = [None] * len(callables)
+    outcomes = [None] * len(callables)
+    errors = []
+
+    def run(index, call):
+        try:
+            connection.ensure_connection()
+            backend_pids[index] = connection.connection.info.backend_pid
+            start.wait()
+            outcomes[index] = call()
+        except BaseException as error:
+            outcomes[index] = error
+            if not isinstance(error, expected):
+                errors.append(error)
+        finally:
+            connections.close_all()
+
+    threads = [
+        threading.Thread(target=run, args=item, daemon=True)
+        for item in enumerate(callables)
+    ]
+    deadline = time.monotonic() + timeout
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0, deadline - time.monotonic()))
+
+    stuck = [index for index, thread in enumerate(threads) if thread.is_alive()]
+    for index in stuck:
+        # Frees its locks, which would hang the flush that ends the test, and makes
+        # it raise from the query it was waiting on.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_terminate_backend(%s)", [backend_pids[index]])
+        threads[index].join(5)
+    if stuck:
+        errors.append(TimeoutError(f"Callables {stuck} did not finish in {timeout}s"))
+    if errors:
+        raise BaseExceptionGroup("Concurrent callables failed", errors)
+    return outcomes
