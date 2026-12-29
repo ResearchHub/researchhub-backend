@@ -8,7 +8,7 @@
 from django.db import migrations
 
 def add_support_fee_entry(apps, schema_editor):
-    
+
     SupportFee = apps.get_model("reputation", "SupportFee")
     SupportFee.objects.create(
         rh_pct=0.03,
