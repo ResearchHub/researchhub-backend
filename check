@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# The check command: every static gate, run the same way on a laptop and in CI.
+#
+#   ./check            run every step but tests
+#   ./check STEP...    run the named steps only
+#   ./check --list     list the steps
+#
+# Plain ./check needs only uv: no database and no local config.
+
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/src" || exit
+
+# `makemigrations --check` compares the models with the migration files. It also
+# looks for a database, only warns when there is none, and refuses some old
+# ones, so point it at a port where nothing listens. That warning is expected.
+no_database="CONFIG=1 APP_ENV=test DB_NAME=none DB_HOST=127.0.0.1 DB_PORT=1"
+
+# One step per line: its name, then its command, which runs in src/. Add a gate
+# by adding a line. CI runs the tests in a step of its own, with coverage and
+# the services they need, so they run here only when named. import-linter's cache
+# misses imports of a module that was added after it was written, hence --no-cache.
+steps=(
+  "format      uv run --frozen ruff format --check --diff"
+  "lint        uv run --frozen ruff check"
+  "migrations  $no_database uv run --frozen python manage.py makemigrations --check"
+  "imports     uv run --frozen python -m unittest utils.tests.test_import_rule && uv run --frozen lint-imports --no-logo --no-cache ../pyproject.toml"
+  "tests       uv run --frozen python manage.py test --keepdb"
+)
+
+names=""
+for step in "${steps[@]}"; do names+="${step%% *} "; done
+
+case "${1-}" in
+  "") wanted="${names/tests /}" ;;
+  --list) printf '%s\n' "${steps[@]}"; exit ;;
+  *) wanted="$*" ;;
+esac
+for name in $wanted; do
+  if [[ " $names" != *" $name "* ]]; then
+    echo "check: no step named '$name'; the steps are: $names" >&2
+    exit 2
+  fi
+done
+
+failed=""
+for step in "${steps[@]}"; do
+  read -r name command <<<"$step"
+  [[ " $wanted " == *" $name "* ]] || continue
+  printf '\n==> %s: %s\n' "$name" "$command"
+  start=$SECONDS
+  if eval "$command"; then
+    printf '==> %s passed in %ss\n' "$name" "$((SECONDS - start))"
+  else
+    printf '==> %s FAILED in %ss\n' "$name" "$((SECONDS - start))"
+    failed+=" $name"
+  fi
+done
+
+if [[ -n $failed ]]; then
+  printf '\ncheck failed:%s\n' "$failed" >&2
+  exit 1
+fi
+printf '\ncheck passed\n'
