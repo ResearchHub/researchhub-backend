@@ -9,6 +9,7 @@ from django.db.models import F, Sum
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
+from analytics.tasks import track_revenue_event
 from discussion.models import Vote
 from hub.models import Hub
 from hub.tests.helpers import create_hub
@@ -19,7 +20,7 @@ from reputation.constants.bounty import ASSESSMENT_PERIOD_DAYS
 from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
 from reputation.models import Bounty, BountyFee, BountySolution, Distribution, Escrow
-from reputation.tasks import check_open_bounties
+from reputation.tasks import check_open_bounties, create_contribution
 from researchhub_comment.tests.helpers import create_rh_comment
 from researchhub_document.related_models.constants.document_type import PREREGISTRATION
 from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
@@ -251,6 +252,41 @@ class BountyViewTests(APITestCase):
 
         self.assertEqual(create_bounty_res.status_code, 201)
         return create_bounty_res
+
+    @patch.object(create_contribution, "apply_async")
+    @patch.object(track_revenue_event, "apply_async")
+    def test_bounty_queues_its_tasks_only_if_it_commits(
+        self, queue_revenue, queue_contribution
+    ):
+        # Arrange
+        self._authenticate_bounty_manager()
+        payload = {
+            "amount": 100,
+            "item_content_type": self.comment._meta.model_name,
+            "item_object_id": self.comment.id,
+        }
+
+        # Act
+        with (
+            self.captureOnCommitCallbacks(execute=True),
+            patch.object(
+                ResearchhubUnifiedDocument,
+                "update_filters",
+                side_effect=RuntimeError("database down"),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            self.client.post("/api/bounty/", payload)
+        queued_by_rollback = queue_revenue.called or queue_contribution.called
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post("/api/bounty/", payload)
+
+        # Assert
+        self.assertFalse(queued_by_rollback)
+        self.assertEqual(response.status_code, 201)
+        queue_revenue.assert_called_once()
+        queue_contribution.assert_called_once()
+        self.assertEqual(queue_contribution.call_args.args[0][-1], response.data["id"])
 
     def test_user_can_create_larger_bounty(self):
         self._authenticate_bounty_manager()
