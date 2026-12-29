@@ -10,7 +10,8 @@ from user.models import User
 
 
 class FundraiseCreateSerializer(serializers.ModelSerializer):
-    goal_amount = serializers.DecimalField(max_digits=19, decimal_places=2)
+    # Fundraise.goal_amount stores nine digits before the decimal point.
+    goal_amount = serializers.DecimalField(max_digits=11, decimal_places=2)
     goal_currency = serializers.CharField(default=USD)
     unified_document_id = serializers.IntegerField(required=False, allow_null=True)
     post_id = serializers.IntegerField(required=False, allow_null=True)
