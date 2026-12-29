@@ -1,6 +1,7 @@
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
+import stripe
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.test import TestCase
@@ -19,6 +20,7 @@ from purchase.related_models.purchase_model import Purchase
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.related_models.rsc_purchase_fee import RscPurchaseFee
 from purchase.services.payment_service import PaymentService
+from purchase.tests.fake_stripe import stripe_object
 from reputation.related_models.bounty_fee import BountyFee
 from reputation.related_models.distribution import Distribution
 from researchhub_document.helpers import create_post
@@ -56,10 +58,11 @@ class PaymentServiceTest(TestCase):
         self, mock_stripe_session_create
     ):
         # Arrange
-        mock_stripe_session_create.return_value = {
-            "id": "sessionId2",
-            "url": "https://checkout.stripe.com/session/sessionId2",
-        }
+        mock_stripe_session_create.return_value = stripe_object(
+            stripe.checkout.Session,
+            id="sessionId2",
+            url="https://checkout.stripe.com/session/sessionId2",
+        )
 
         # Act
         result = self.service.create_checkout_session(
@@ -348,20 +351,23 @@ class PaymentServiceTest(TestCase):
 
     @patch("stripe.PaymentIntent.retrieve")
     def test_process_payment_intent_confirmation_idempotent(self, mock_stripe_retrieve):
-        mock_payment_intent = MagicMock()
-        mock_payment_intent.status = "succeeded"
-        mock_payment_intent.amount = 1000
-        mock_payment_intent.currency = "usd"
-        mock_payment_intent.id = "pi_idempotent_intent"
-        mock_payment_intent.metadata = {
-            "user_id": str(self.user.id),
-            "purpose": PaymentPurpose.RSC_PURCHASE,
-            "locked_rsc_amount": "100.0",
-        }
-        mock_stripe_retrieve.return_value = mock_payment_intent
+        # Arrange
+        mock_stripe_retrieve.return_value = stripe_object(
+            stripe.PaymentIntent,
+            id="pi_idempotent_intent",
+            status="succeeded",
+            amount=1000,
+            currency="usd",
+            metadata={
+                "user_id": str(self.user.id),
+                "purpose": PaymentPurpose.RSC_PURCHASE,
+                "locked_rsc_amount": "100.0",
+            },
+        )
 
         initial_balance_count = Balance.objects.filter(user=self.user).count()
 
+        # Act
         first_payment, _ = self.service.process_payment_intent_confirmation(
             "pi_idempotent_intent"
         )
@@ -372,6 +378,7 @@ class PaymentServiceTest(TestCase):
         )
         balance_count_after_second = Balance.objects.filter(user=self.user).count()
 
+        # Assert
         self.assertEqual(first_payment.id, second_payment.id)
         self.assertEqual(
             Payment.objects.filter(external_payment_id="pi_idempotent_intent").count(),
@@ -383,17 +390,18 @@ class PaymentServiceTest(TestCase):
     @patch("stripe.PaymentIntent.retrieve")
     def test_process_payment_intent_confirmation_success(self, mock_stripe_retrieve):
         # Arrange
-        mock_payment_intent = MagicMock()
-        mock_payment_intent.status = "succeeded"
-        mock_payment_intent.amount = 1000
-        mock_payment_intent.currency = "usd"
-        mock_payment_intent.id = "pi_123456"
-        mock_payment_intent.metadata = {
-            "user_id": str(self.user.id),
-            "purpose": PaymentPurpose.RSC_PURCHASE,
-            "locked_rsc_amount": "100.0",
-        }
-        mock_stripe_retrieve.return_value = mock_payment_intent
+        mock_stripe_retrieve.return_value = stripe_object(
+            stripe.PaymentIntent,
+            id="pi_123456",
+            status="succeeded",
+            amount=1000,
+            currency="usd",
+            metadata={
+                "user_id": str(self.user.id),
+                "purpose": PaymentPurpose.RSC_PURCHASE,
+                "locked_rsc_amount": "100.0",
+            },
+        )
 
         # Mock exchange rate and distributor
         with (
@@ -449,17 +457,18 @@ class PaymentServiceTest(TestCase):
         self, mock_stripe_retrieve
     ):
         # Arrange
-        mock_payment_intent = MagicMock()
-        mock_payment_intent.status = "succeeded"
-        mock_payment_intent.amount = 1000
-        mock_payment_intent.currency = "usd"
-        mock_payment_intent.id = "pi_123456"
-        mock_payment_intent.metadata = {
-            "user_id": str(self.user.id),
-            "purpose": PaymentPurpose.RSC_PURCHASE,
-            "locked_rsc_amount": "150.0",  # Specific RSC amount
-        }
-        mock_stripe_retrieve.return_value = mock_payment_intent
+        mock_stripe_retrieve.return_value = stripe_object(
+            stripe.PaymentIntent,
+            id="pi_123456",
+            status="succeeded",
+            amount=1000,
+            currency="usd",
+            metadata={
+                "user_id": str(self.user.id),
+                "purpose": PaymentPurpose.RSC_PURCHASE,
+                "locked_rsc_amount": "150.0",  # Specific RSC amount
+            },
+        )
 
         # Mock distributor and fee deduction
         with (
@@ -559,18 +568,19 @@ class PaymentServiceTest(TestCase):
         self, mock_stripe_retrieve
     ):
         # Arrange
-        mock_payment_intent = MagicMock()
-        mock_payment_intent.status = "succeeded"
-        mock_payment_intent.amount = 1079  # $10.79 with fees
-        mock_payment_intent.currency = "usd"
-        mock_payment_intent.id = "pi_balance_123"
-        mock_payment_intent.metadata = {
-            "user_id": str(self.user.id),
-            "purpose": PaymentPurpose.RSC_PURCHASE,
-            "locked_rsc_amount": "100.0",
-            "platform_fees_rsc": "2.0",
-        }
-        mock_stripe_retrieve.return_value = mock_payment_intent
+        mock_stripe_retrieve.return_value = stripe_object(
+            stripe.PaymentIntent,
+            id="pi_balance_123",
+            status="succeeded",
+            amount=1079,  # $10.79 with fees
+            currency="usd",
+            metadata={
+                "user_id": str(self.user.id),
+                "purpose": PaymentPurpose.RSC_PURCHASE,
+                "locked_rsc_amount": "100.0",
+                "platform_fees_rsc": "2.0",
+            },
+        )
 
         with (
             patch(
@@ -618,18 +628,19 @@ class PaymentServiceTest(TestCase):
     @patch("stripe.PaymentIntent.retrieve")
     def test_process_payment_intent_confirmation_with_fees(self, mock_stripe_retrieve):
         # Arrange - Test that fees are properly calculated and deducted
-        mock_payment_intent = MagicMock()
-        mock_payment_intent.status = "succeeded"
-        mock_payment_intent.amount = 1000  # $10.00
-        mock_payment_intent.currency = "usd"
-        mock_payment_intent.id = "pi_fees_123"
-        mock_payment_intent.metadata = {
-            "user_id": str(self.user.id),
-            "purpose": PaymentPurpose.RSC_PURCHASE,
-            "locked_rsc_amount": "100.0",
-            "platform_fees_rsc": "2.00",  # 2% of 100
-        }
-        mock_stripe_retrieve.return_value = mock_payment_intent
+        mock_stripe_retrieve.return_value = stripe_object(
+            stripe.PaymentIntent,
+            id="pi_fees_123",
+            status="succeeded",
+            amount=1000,  # $10.00
+            currency="usd",
+            metadata={
+                "user_id": str(self.user.id),
+                "purpose": PaymentPurpose.RSC_PURCHASE,
+                "locked_rsc_amount": "100.0",
+                "platform_fees_rsc": "2.00",  # 2% of 100
+            },
+        )
 
         # Mock distributor but NOT fee functions to test real fee flow
         with (
@@ -686,18 +697,19 @@ class PaymentServiceTest(TestCase):
         locked_rsc_amount = 100.0
         # Expected balance: 100 + 7% bounty fee = 107 (rsc_fee is deducted)
         expected_locked_balance = 107.0
-        mock_payment_intent = MagicMock()
-        mock_payment_intent.status = "succeeded"
-        mock_payment_intent.amount = 1000  # $10.00
-        mock_payment_intent.currency = "usd"
-        mock_payment_intent.id = "pi_integration_123"
-        mock_payment_intent.metadata = {
-            "user_id": str(self.user.id),
-            "purpose": PaymentPurpose.RSC_PURCHASE,
-            "locked_rsc_amount": str(locked_rsc_amount),
-            "platform_fees_rsc": "0.00",
-        }
-        mock_stripe_retrieve.return_value = mock_payment_intent
+        mock_stripe_retrieve.return_value = stripe_object(
+            stripe.PaymentIntent,
+            id="pi_integration_123",
+            status="succeeded",
+            amount=1000,  # $10.00
+            currency="usd",
+            metadata={
+                "user_id": str(self.user.id),
+                "purpose": PaymentPurpose.RSC_PURCHASE,
+                "locked_rsc_amount": str(locked_rsc_amount),
+                "platform_fees_rsc": "0.00",
+            },
+        )
 
         # Act - don't mock the Distributor so balance is actually created
         payment, fundraise_contribution = (
@@ -721,18 +733,19 @@ class PaymentServiceTest(TestCase):
         # Arrange: converting this gross credit to float rounds it down, which
         # would leave the purchased balance short of its exact fundraise cost.
         locked_rsc_amount = Decimal("10000000.00000004")
-        mock_payment_intent = MagicMock()
-        mock_payment_intent.status = "succeeded"
-        mock_payment_intent.amount = 1000
-        mock_payment_intent.currency = "usd"
-        mock_payment_intent.id = "pi_decimal_precision"
-        mock_payment_intent.metadata = {
-            "user_id": str(self.user.id),
-            "purpose": PaymentPurpose.RSC_PURCHASE,
-            "locked_rsc_amount": str(locked_rsc_amount),
-            "platform_fees_rsc": "0.00",
-        }
-        mock_stripe_retrieve.return_value = mock_payment_intent
+        mock_stripe_retrieve.return_value = stripe_object(
+            stripe.PaymentIntent,
+            id="pi_decimal_precision",
+            status="succeeded",
+            amount=1000,
+            currency="usd",
+            metadata={
+                "user_id": str(self.user.id),
+                "purpose": PaymentPurpose.RSC_PURCHASE,
+                "locked_rsc_amount": str(locked_rsc_amount),
+                "platform_fees_rsc": "0.00",
+            },
+        )
 
         # Act
         self.service.process_payment_intent_confirmation("pi_decimal_precision")
@@ -767,18 +780,19 @@ class PaymentServiceTest(TestCase):
         create_user(email="bank@researchhub.com")
 
         locked_rsc_amount = Decimal("100.0")
-        mock_payment_intent = MagicMock()
-        mock_payment_intent.status = "succeeded"
-        mock_payment_intent.amount = 1000
-        mock_payment_intent.currency = "usd"
-        mock_payment_intent.id = "pi_pool_contribution"
-        mock_payment_intent.metadata = {
-            "user_id": str(self.user.id),
-            "purpose": PaymentPurpose.RSC_PURCHASE,
-            "locked_rsc_amount": str(locked_rsc_amount),
-            "funding_pool_id": str(pool.id),
-        }
-        mock_stripe_retrieve.return_value = mock_payment_intent
+        mock_stripe_retrieve.return_value = stripe_object(
+            stripe.PaymentIntent,
+            id="pi_pool_contribution",
+            status="succeeded",
+            amount=1000,
+            currency="usd",
+            metadata={
+                "user_id": str(self.user.id),
+                "purpose": PaymentPurpose.RSC_PURCHASE,
+                "locked_rsc_amount": str(locked_rsc_amount),
+                "funding_pool_id": str(pool.id),
+            },
+        )
 
         # Act
         payment, contribution = self.service.process_payment_intent_confirmation(
@@ -893,18 +907,19 @@ class PaymentServiceTest(TestCase):
         platform_fee_rsc = Decimal("2.0")  # 2% of 100 RSC
         bounty_fee_rsc = Decimal("7.0")  # 7% of 100 RSC
 
-        mock_payment_intent = MagicMock()
-        mock_payment_intent.status = "succeeded"
-        mock_payment_intent.amount = 554  # $5.54 (includes fees on top)
-        mock_payment_intent.currency = "usd"
-        mock_payment_intent.id = "pi_full_amount_test"
-        mock_payment_intent.metadata = {
-            "user_id": str(self.user.id),
-            "purpose": PaymentPurpose.RSC_PURCHASE,
-            "locked_rsc_amount": str(requested_rsc_amount),
-            "platform_fees_rsc": str(platform_fee_rsc),
-        }
-        mock_stripe_retrieve.return_value = mock_payment_intent
+        mock_stripe_retrieve.return_value = stripe_object(
+            stripe.PaymentIntent,
+            id="pi_full_amount_test",
+            status="succeeded",
+            amount=554,  # $5.54 (includes fees on top)
+            currency="usd",
+            metadata={
+                "user_id": str(self.user.id),
+                "purpose": PaymentPurpose.RSC_PURCHASE,
+                "locked_rsc_amount": str(requested_rsc_amount),
+                "platform_fees_rsc": str(platform_fee_rsc),
+            },
+        )
 
         # Act
         self.service.process_payment_intent_confirmation("pi_full_amount_test")

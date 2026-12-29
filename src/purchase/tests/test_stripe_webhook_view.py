@@ -1,13 +1,17 @@
+import hashlib
+import hmac
 import json
+import time
 from unittest.mock import MagicMock, patch
 
 import stripe
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework import status
 
 from paper.related_models.paper_model import Paper
-from purchase.related_models.payment_model import Payment
+from purchase.related_models.payment_model import Payment, PaymentPurpose
+from purchase.tests.fake_stripe import stripe_object
 from user.related_models.user_model import User
 
 
@@ -15,6 +19,54 @@ class StripeWebhookTestCase(TestCase):
     def setUp(self):
         self.url = reverse("stripe_webhook")
         self.valid_signature = "valid-signature"
+
+    @override_settings(STRIPE_WEBHOOK_SIGNING_SECRET="whsec_placeholder")
+    def test_a_signed_checkout_event_records_its_payment(self):
+        """Nothing of Stripe's library is mocked: it verifies and parses the event."""
+        # Arrange: without a purpose, as checkouts for a paper are.
+        paper = Paper.objects.create()
+        user = User.objects.create()
+        payload = json.dumps(
+            {
+                "id": "evt_1",
+                "object": "event",
+                "type": "checkout.session.completed",
+                "data": {
+                    "object": {
+                        "id": "cs_1",
+                        "object": "checkout.session",
+                        "mode": "payment",
+                        "amount_total": 1000,
+                        "currency": "usd",
+                        "payment_intent": "pi_1",
+                        "metadata": {
+                            "paper_id": str(paper.id),
+                            "user_id": str(user.id),
+                        },
+                    },
+                },
+            }
+        )
+        timestamp = int(time.time())
+        signature = hmac.new(
+            b"whsec_placeholder", f"{timestamp}.{payload}".encode(), hashlib.sha256
+        ).hexdigest()
+
+        # Act
+        response = self.client.post(
+            self.url,
+            data=payload,
+            content_type="application/json",
+            headers={"Stripe-Signature": f"t={timestamp},v1={signature}"},
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        payment = Payment.objects.get()
+        self.assertEqual(payment.external_payment_id, "pi_1")
+        self.assertEqual(payment.purpose, PaymentPurpose.APC)
+        self.assertEqual(payment.object_id, paper.id)
+        self.assertEqual(payment.user, user)
 
     @patch("purchase.views.stripe_webhook_view.PaymentService")
     @patch("stripe.Webhook.construct_event")
@@ -51,7 +103,7 @@ class StripeWebhookTestCase(TestCase):
                 },
             },
         }
-        mock_construct_event.return_value = event_data
+        mock_construct_event.return_value = stripe_object(stripe.Event, **event_data)
 
         # Act
         response = self.client.post(
@@ -99,7 +151,7 @@ class StripeWebhookTestCase(TestCase):
                 },
             },
         }
-        mock_construct_event.return_value = event_data
+        mock_construct_event.return_value = stripe_object(stripe.Event, **event_data)
 
         # Act
         response = self.client.post(
@@ -197,7 +249,7 @@ class StripeWebhookTestCase(TestCase):
                 },
             },
         }
-        mock_construct_event.return_value = event_data
+        mock_construct_event.return_value = stripe_object(stripe.Event, **event_data)
 
         # Act
         response = self.client.post(
@@ -244,7 +296,7 @@ class StripeWebhookTestCase(TestCase):
                 },
             },
         }
-        mock_construct_event.return_value = event_data
+        mock_construct_event.return_value = stripe_object(stripe.Event, **event_data)
 
         # Act
         response = self.client.post(
@@ -292,7 +344,7 @@ class StripeWebhookTestCase(TestCase):
                 },
             },
         }
-        mock_construct_event.return_value = event_data
+        mock_construct_event.return_value = stripe_object(stripe.Event, **event_data)
 
         # Act
         response = self.client.post(
@@ -351,7 +403,7 @@ class StripeWebhookTestCase(TestCase):
                 },
             },
         }
-        mock_construct_event.return_value = event_data
+        mock_construct_event.return_value = stripe_object(stripe.Event, **event_data)
 
         # Act
         response = self.client.post(
