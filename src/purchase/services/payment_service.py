@@ -4,7 +4,7 @@ from typing import Any
 
 import stripe
 from django.contrib.contenttypes.models import ContentType
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from django.utils import timezone
 
 from paper.related_models.paper_model import Paper
@@ -50,22 +50,9 @@ class PaymentService:
         webhooks concurrently.
         """
         with transaction.atomic():
-            payment = (
-                Payment.objects.select_for_update()
-                .filter(external_payment_id=external_payment_id)
-                .first()
+            return Payment.objects.select_for_update().get_or_create(
+                external_payment_id=external_payment_id, defaults=defaults
             )
-            if payment:
-                return payment, False
-
-            try:
-                payment = Payment.objects.create(
-                    external_payment_id=external_payment_id, **defaults
-                )
-                return payment, True
-            except IntegrityError:
-                payment = Payment.objects.get(external_payment_id=external_payment_id)
-                return payment, False
 
     def create_checkout_session(
         self,
@@ -401,19 +388,16 @@ class PaymentService:
 
         If a fundraise_id or funding_pool_id is present in the payment intent metadata,
         the purchased RSC will be automatically contributed in a separate transaction.
+        Repeated calls contribute once, and make a contribution that failed before.
 
         Args:
             payment_intent_id: ID of the confirmed payment intent
 
         Returns:
-            Tuple of (Payment, Purchase or None). Purchase is returned if a
-            contribution was created, otherwise None. Both are None for a payment
+            Tuple of (Payment, Purchase or None). Purchase is the contribution made
+            from this payment, now or by an earlier call. Both are None for a payment
             intent this service did not create.
         """
-        # Import here to avoid circular imports
-        from purchase.services.funding_pool_service import FundingPoolService
-        from purchase.services.fundraise_service import FundraiseService
-
         try:
             payment_intent = stripe.PaymentIntent.retrieve(payment_intent_id)
 
@@ -450,24 +434,13 @@ class PaymentService:
 
             # Handle auto-contribution in a separate transaction
             # This ensures payment succeeds even if contribution fails
-            contribution = None
-            fundraise_id_str = metadata.get("fundraise_id")
-            funding_pool_id_str = metadata.get("funding_pool_id")
-
-            if fundraise_id_str:
-                contribution = self._process_fundraise_contribution(
-                    fundraise_id_str=fundraise_id_str,
-                    user_id=user_id,
-                    rsc_amount=rsc_amount,
-                    fundraise_service=FundraiseService(),
-                )
-            elif funding_pool_id_str:
-                contribution = self._process_funding_pool_contribution(
-                    funding_pool_id_str=funding_pool_id_str,
-                    user_id=user_id,
-                    rsc_amount=rsc_amount,
-                    funding_pool_service=FundingPoolService(),
-                )
+            contribution = self._contribute_once(
+                payment=payment,
+                user_id=user_id,
+                rsc_amount=rsc_amount,
+                fundraise_id_str=metadata.get("fundraise_id"),
+                funding_pool_id_str=metadata.get("funding_pool_id"),
+            )
 
             return payment, contribution
 
@@ -577,6 +550,58 @@ class PaymentService:
         )
 
         return payment, rsc_amount
+
+    @transaction.atomic
+    def _contribute_once(
+        self,
+        payment: Payment,
+        user_id: int,
+        rsc_amount: Decimal,
+        fundraise_id_str: str | None,
+        funding_pool_id_str: str | None,
+    ) -> Purchase | None:
+        """
+        Contribute the RSC a payment bought, unless that was already done.
+
+        The contribution is linked to its payment in the same transaction, so a
+        failed one leaves no link and is made by the next delivery.
+
+        Returns:
+            The payment's contribution, None if it has none
+        """
+        # Import here to avoid circular imports
+        from purchase.services.funding_pool_service import FundingPoolService
+        from purchase.services.fundraise_service import FundraiseService
+
+        # The lock makes a second delivery wait, then see the first's contribution.
+        Payment.objects.select_for_update().get(id=payment.id)
+        contribution = Purchase.objects.filter(payment=payment).first()
+        if contribution:
+            logger.info(
+                "Stripe payment %s already contributed, skipping contribution",
+                payment.external_payment_id,
+            )
+            return contribution
+
+        if fundraise_id_str:
+            contribution = self._process_fundraise_contribution(
+                fundraise_id_str=fundraise_id_str,
+                user_id=user_id,
+                rsc_amount=rsc_amount,
+                fundraise_service=FundraiseService(),
+            )
+        elif funding_pool_id_str:
+            contribution = self._process_funding_pool_contribution(
+                funding_pool_id_str=funding_pool_id_str,
+                user_id=user_id,
+                rsc_amount=rsc_amount,
+                funding_pool_service=FundingPoolService(),
+            )
+
+        if contribution:
+            # An update, as saving again would refresh the feed a second time.
+            Purchase.objects.filter(id=contribution.id).update(payment=payment)
+        return contribution
 
     def _process_fundraise_contribution(
         self,
