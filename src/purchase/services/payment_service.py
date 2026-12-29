@@ -116,7 +116,7 @@ class PaymentService:
                     "user_id": str(user_id),
                     "purpose": purpose,
                 },
-            )
+            ).to_dict()
 
             return {
                 "id": session.get("id"),
@@ -128,13 +128,13 @@ class PaymentService:
 
     @transaction.atomic
     def _process_rsc_purchase(
-        self, checkout_session: stripe.checkout.Session, user_id: int
+        self, checkout_session: dict[str, Any], user_id: int
     ) -> Payment:
         """
         Process an RSC purchase payment.
 
         Args:
-            checkout_session: Stripe checkout session object
+            checkout_session: Stripe checkout session, as a dict
             user_id: ID of the user making the purchase
 
         Returns:
@@ -188,7 +188,7 @@ class PaymentService:
         return payment
 
     def record_invoice_payment(
-        self, invoice: stripe.Invoice, user_id: int, purpose: str
+        self, invoice: dict[str, Any], user_id: int, purpose: str
     ) -> tuple[Payment, bool]:
         """
         Record the payment of a subscription's invoice.
@@ -216,7 +216,7 @@ class PaymentService:
 
     @transaction.atomic
     def _record_one_off_pass(
-        self, checkout_session: stripe.checkout.Session, user_id: int
+        self, checkout_session: dict[str, Any], user_id: int
     ) -> Payment:
         """
         Record a pass checkout from before passes were subscriptions, and tell it once.
@@ -246,13 +246,13 @@ class PaymentService:
         return payment
 
     def insert_payment_from_checkout_session(
-        self, checkout_session: stripe.checkout.Session
+        self, checkout_session: dict[str, Any]
     ) -> Payment:
         """
         Create a Payment record from a Stripe checkout session.
 
         Args:
-            checkout_session: Stripe checkout session object
+            checkout_session: Stripe checkout session, as a dict
 
         Returns:
             Created Payment instance
@@ -423,25 +423,22 @@ class PaymentService:
             # Stripe also reports the PaymentIntents behind Checkout and behind
             # subscription invoices. Those carry none of our metadata, and are
             # fulfilled by their own events.
-            if not payment_intent.metadata.get("user_id"):
+            metadata = payment_intent.metadata.to_dict()
+            if not metadata.get("user_id"):
                 logger.info(
                     "Payment intent %s is not one we created, skipping",
                     payment_intent_id,
                 )
                 return None, None
 
-            user_id = int(payment_intent.metadata.get("user_id"))
-            purpose = payment_intent.metadata.get(
-                "purpose", PaymentPurpose.RSC_PURCHASE
-            )
+            user_id = int(metadata.get("user_id"))
+            purpose = metadata.get("purpose", PaymentPurpose.RSC_PURCHASE)
 
             if purpose != PaymentPurpose.RSC_PURCHASE:
                 raise ValueError(f"Unexpected payment purpose: {purpose}")
 
             # Get the locked RSC amount from metadata
-            locked_rsc_amount = Decimal(
-                payment_intent.metadata.get("locked_rsc_amount", "0")
-            )
+            locked_rsc_amount = Decimal(metadata.get("locked_rsc_amount", "0"))
 
             # Process payment and credit balance in its own atomic transaction
             payment, rsc_amount = self._create_payment_and_credit_balance(
@@ -454,8 +451,8 @@ class PaymentService:
             # Handle auto-contribution in a separate transaction
             # This ensures payment succeeds even if contribution fails
             contribution = None
-            fundraise_id_str = payment_intent.metadata.get("fundraise_id")
-            funding_pool_id_str = payment_intent.metadata.get("funding_pool_id")
+            fundraise_id_str = metadata.get("fundraise_id")
+            funding_pool_id_str = metadata.get("funding_pool_id")
 
             if fundraise_id_str:
                 contribution = self._process_fundraise_contribution(

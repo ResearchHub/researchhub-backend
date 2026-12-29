@@ -65,6 +65,9 @@ class SubscriptionService:
     neither the webhook endpoint's own API version nor late, repeated or
     reordered events can leave a wrong state behind.
 
+    What Stripe returns is read through ``to_dict()``: from version 15 of its
+    library the objects themselves are not dicts, and have no ``get``.
+
     ``client`` is the ``stripe`` module; ``payment_service`` records payments.
     """
 
@@ -123,7 +126,7 @@ class SubscriptionService:
                 metadata=metadata,
                 # A session's own metadata is not copied to its subscription.
                 subscription_data={"metadata": metadata},
-            )
+            ).to_dict()
             return session.get("url")
 
     def create_portal_session(self, *, user, return_url: str) -> str | None:
@@ -136,7 +139,7 @@ class SubscriptionService:
             raise NoStripeCustomerError
         session = self._stripe.billing_portal.Session.create(
             customer=customer.external_customer_id, return_url=return_url
-        )
+        ).to_dict()
         return session.get("url")
 
     # -- webhooks --------------------------------------------------------------
@@ -156,7 +159,7 @@ class SubscriptionService:
             subscription = Subscription.objects.select_for_update().get(
                 external_subscription_id=subscription_id
             )
-            remote = self._stripe.Subscription.retrieve(subscription_id)
+            remote = self._stripe.Subscription.retrieve(subscription_id).to_dict()
             just_ended = subscription.ended_at is None and remote.get("ended_at")
             self._copy(remote, subscription)
             if just_ended:
@@ -172,7 +175,7 @@ class SubscriptionService:
         inside the transaction that records it. Returns ``None`` for an invoice
         that is not for one of our subscriptions, or is not paid.
         """
-        invoice = self._stripe.Invoice.retrieve(invoice_id)
+        invoice = self._stripe.Invoice.retrieve(invoice_id).to_dict()
         subscription_id = invoice.get("subscription")
         if not subscription_id or invoice.get("status") != "paid":
             logger.info("Invoice %s is not a paid subscription invoice", invoice_id)
@@ -305,7 +308,7 @@ class SubscriptionService:
     def _live_subscriptions(self, customer_id: str) -> list[Any]:
         found = self._stripe.Subscription.list(
             customer=customer_id, status="all", limit=100
-        )
+        ).to_dict()
         return [
             subscription
             for subscription in found["data"]
@@ -327,7 +330,7 @@ class SubscriptionService:
 
     def _create(self, subscription_id: str) -> bool:
         """Add the row of a subscription we sold; ``False`` when it is not one."""
-        remote = self._stripe.Subscription.retrieve(subscription_id)
+        remote = self._stripe.Subscription.retrieve(subscription_id).to_dict()
         metadata = remote.get("metadata") or {}
         purpose, user_id = metadata.get("purpose"), metadata.get("user_id")
         if purpose not in SUBSCRIPTION_PURPOSES or not str(user_id).isdecimal():
