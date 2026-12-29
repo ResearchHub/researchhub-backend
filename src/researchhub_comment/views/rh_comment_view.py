@@ -365,16 +365,19 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
             unified_document = rh_comment.unified_document
             self.add_upvote(user, rh_comment)
             self._create_mention_notifications_from_request(request, rh_comment.id)
-            create_contribution.apply_async(
-                (
-                    Contribution.COMMENTER,
-                    {"app_label": "researchhub_comment", "model": "rhcommentmodel"},
-                    request.user.id,
-                    unified_document.id,
-                    rh_comment.id,
+            transaction.on_commit(
+                lambda: create_contribution.apply_async(
+                    (
+                        Contribution.COMMENTER,
+                        {"app_label": "researchhub_comment", "model": "rhcommentmodel"},
+                        request.user.id,
+                        unified_document.id,
+                        rh_comment.id,
+                    ),
+                    priority=1,
+                    countdown=10,
                 ),
-                priority=1,
-                countdown=10,
+                robust=True,
             )
 
             context = self._get_retrieve_context()
@@ -451,16 +454,19 @@ class RhCommentViewSet(ReactionViewActionMixin, ModelViewSet):
             link_new_bounty_points(points, bounty, user)
             unified_document = bounty.unified_document
             unified_document.update_filter(SORT_DISCUSSED)
-            create_contribution.apply_async(
-                (
-                    Contribution.BOUNTY_CREATED,
-                    {"app_label": "reputation", "model": "bounty"},
-                    user.id,
-                    unified_document.id,
-                    bounty.id,
+            transaction.on_commit(
+                lambda: create_contribution.apply_async(
+                    (
+                        Contribution.BOUNTY_CREATED,
+                        {"app_label": "reputation", "model": "bounty"},
+                        user.id,
+                        unified_document.id,
+                        bounty.id,
+                    ),
+                    priority=1,
+                    countdown=10,
                 ),
-                priority=1,
-                countdown=10,
+                robust=True,
             )
 
             unified_document.update_filters(

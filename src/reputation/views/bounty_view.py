@@ -437,16 +437,19 @@ class BountyViewSet(viewsets.ModelViewSet):
                     "status",
                 ),
             )
-            create_contribution.apply_async(
-                (
-                    Contribution.BOUNTY_CREATED,
-                    {"app_label": "reputation", "model": "bounty"},
-                    user.id,
-                    unified_document.id,
-                    bounty.id,
+            transaction.on_commit(
+                lambda: create_contribution.apply_async(
+                    (
+                        Contribution.BOUNTY_CREATED,
+                        {"app_label": "reputation", "model": "bounty"},
+                        user.id,
+                        unified_document.id,
+                        bounty.id,
+                    ),
+                    priority=1,
+                    countdown=10,
                 ),
-                priority=1,
-                countdown=10,
+                robust=True,
             )
 
             unified_document.update_filters(
