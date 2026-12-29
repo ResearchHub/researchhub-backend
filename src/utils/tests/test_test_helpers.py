@@ -3,9 +3,16 @@ import unittest
 from unittest.mock import patch
 
 import boto3
-from django.test import TestCase
+from django.db import OperationalError, transaction
+from django.test import TestCase, TransactionTestCase
 
-from utils.test_helpers import AWSMockTestCase, generate_password
+from user.models import User
+from utils.test_helpers import (
+    AWSMockTestCase,
+    create_test_user,
+    generate_password,
+    run_concurrently,
+)
 
 
 class TestTestHelpers(TestCase):
@@ -22,6 +29,46 @@ class TestTestHelpers(TestCase):
         self.assertTrue(any(c.isalpha() for c in password))
         self.assertTrue(any(c.isdigit() for c in password))
         self.assertTrue(any(c in string.punctuation for c in password))
+
+
+class RunConcurrentlyTests(TransactionTestCase):
+    def test_only_expected_exceptions_are_returned(self):
+        # Arrange
+        expected, unexpected = ValueError("expected"), KeyError("unexpected")
+
+        def fail(error):
+            raise error
+
+        # Act
+        outcomes = run_concurrently(
+            lambda: "done", lambda: fail(expected), expected=ValueError
+        )
+        with self.assertRaises(ExceptionGroup) as caught:
+            run_concurrently(
+                lambda: fail(expected), lambda: fail(unexpected), expected=ValueError
+            )
+
+        # Assert
+        self.assertEqual(outcomes, ["done", expected])
+        self.assertEqual(caught.exception.exceptions, (unexpected,))
+
+    def test_a_callable_that_never_gets_its_lock_times_out(self):
+        # Arrange
+        user = create_test_user()
+
+        def lock_user():
+            with transaction.atomic():
+                User.objects.select_for_update().get(pk=user.pk)
+
+        # Act
+        with transaction.atomic(), self.assertRaises(ExceptionGroup) as caught:
+            User.objects.select_for_update().get(pk=user.pk)
+            run_concurrently(lock_user, timeout=0.5)
+
+        # Assert: the query it waited on, then the timeout.
+        waiting, timed_out = caught.exception.exceptions
+        self.assertIsInstance(waiting, OperationalError)
+        self.assertIsInstance(timed_out, TimeoutError)
 
 
 class AWSMockTestCaseTests(unittest.TestCase):
