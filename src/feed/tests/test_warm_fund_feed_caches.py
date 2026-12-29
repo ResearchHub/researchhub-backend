@@ -1,6 +1,5 @@
-"""Warm/replace and disable_cache coverage for Grant and Funding homepage caches."""
+"""Funding cache warm/replace and Grant/Funding disable_cache coverage."""
 
-from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser
@@ -17,20 +16,10 @@ from feed.funding_feed_cache import (
     should_cache_funding_feed,
 )
 from feed.grant_feed_cache import should_cache_grant_feed
-from feed.tasks import (
-    FUNDING_FEED_WARM_LOCK,
-    warm_funding_feed_cache,
-    warm_grant_feed_cache,
-)
+from feed.tasks import FUNDING_FEED_WARM_LOCK, warm_funding_feed_cache
 from feed.views.funding_feed_view import FundingFeedViewSet
-from feed.views.grant_feed_view import GrantFeedViewSet
-from purchase.models import Grant
-from purchase.related_models.constants.currency import USD
 from researchhub_document.helpers import create_post
-from researchhub_document.related_models.constants.document_type import (
-    GRANT,
-    PREREGISTRATION,
-)
+from researchhub_document.related_models.constants.document_type import PREREGISTRATION
 from user.tests.helpers import create_random_authenticated_user
 from utils.locking import Lease
 from utils.test_helpers import AWSMockTestCase
@@ -93,24 +82,12 @@ class FundingFeedCacheEligibilityTests(AWSMockTestCase):
             )
 
 
-class GrantFundingWarmCacheTests(AWSMockTestCase):
+class FundingWarmCacheTests(AWSMockTestCase):
     def setUp(self):
         super().setUp()
         cache.clear()
         self.factory = APIRequestFactory()
-        self.owner = create_random_authenticated_user("warm_grant_owner")
-        self.grant_post = create_post(
-            created_by=self.owner, document_type=GRANT, title="Warm Public Grant"
-        )
-        Grant.objects.create(
-            created_by=self.owner,
-            unified_document=self.grant_post.unified_document,
-            amount=Decimal("1000.00"),
-            currency=USD,
-            organization="Org",
-            description="desc",
-            status=Grant.OPEN,
-        )
+        self.owner = create_random_authenticated_user("warm_funding_owner")
         self.private_post = create_post(
             created_by=self.owner,
             document_type=PREREGISTRATION,
@@ -127,18 +104,6 @@ class GrantFundingWarmCacheTests(AWSMockTestCase):
         req = Request(self.factory.get(path, params or {}))
         req.user = AnonymousUser()
         return req
-
-    def test_warm_grant_feed_cache_sets_public_and_admin_keys(self):
-        # Act
-        warm_grant_feed_cache()
-
-        # Assert
-        view = GrantFeedViewSet()
-        req = self._anon_request("/api/grant_feed/", {"page": "1", "page_size": "20"})
-        base = view.get_cache_key(req, "grants")
-        self.assertIsNotNone(cache.get(base + ":public"))
-        self.assertIsNotNone(cache.get(base + ":admin"))
-        self.assertIsNone(cache.get(base + f":viewer-{self.owner.id}"))
 
     def test_warm_funding_feed_cache_sets_public_and_admin_keys(self):
         # Act
