@@ -137,17 +137,20 @@ class PurchaseViewSet(GenericViewSet, CreateModelMixin, ListModelMixin):
 
             # Track in Amplitude
             rh_fee_str = rh_fee.to_eng_string()
-            track_revenue_event.apply_async(
-                (
-                    user.id,
-                    "SUPPORT_FEE",
-                    rh_fee_str,
-                    None,
-                    "OFF_CHAIN",
-                    content_type.model,
-                    object_id,
+            transaction.on_commit(
+                lambda: track_revenue_event.apply_async(
+                    (
+                        user.id,
+                        "SUPPORT_FEE",
+                        rh_fee_str,
+                        None,
+                        "OFF_CHAIN",
+                        content_type.model,
+                        object_id,
+                    ),
+                    priority=1,
                 ),
-                priority=1,
+                robust=True,
             )
 
             purchase.rsc_usd_rate = RscExchangeRate.get_latest()
