@@ -4,20 +4,15 @@ This view displays grants in a feed format, showing funding opportunities
 and research grant postings.
 """
 
-from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
 from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.test import APIRequestFactory
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
 from ai_peer_review.models import ProposalReview
 from feed.cache_segment import (
-    FEED_CACHE_MAX_CACHED_PAGE,
-    FEED_CACHE_PAGE_SIZE,
     FEED_CACHE_TIMEOUT,
     apply_visibility_for_segment,
     get_feed_cache_segment,
@@ -27,11 +22,7 @@ from feed.feed_list_dto import (
     GrantFeedListEntrySerializer,
 )
 from feed.filters import FundOrderingFilter
-from feed.grant_feed_cache import (
-    GRANT_FEED_WARM_ORDERINGS,
-    GRANT_FEED_WARM_SEGMENTS,
-    should_cache_grant_feed,
-)
+from feed.grant_feed_cache import should_cache_grant_feed
 from feed.services.proposal_ranking_service import assessed_review_queryset
 from feed.views.feed_view_mixin import FeedViewMixin
 from feed.views.grant_cache_mixin import GrantCacheMixin
@@ -46,7 +37,6 @@ from purchase.services.funding_pool_contributors_service import (
 )
 from researchhub_document.related_models.constants.document_type import GRANT
 from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
-from user.models import User
 
 from .common import FeedPagination
 
@@ -248,93 +238,3 @@ class GrantFeedViewSet(GrantCacheMixin, FeedViewMixin, ReadOnlyModelViewSet):
             queryset = queryset.filter(created_by_id=created_by)
 
         return queryset
-
-    @classmethod
-    def build_page_payload(
-        cls,
-        page: int,
-        *,
-        ordering: str | None = None,
-        segment: str,
-        page_size: int = FEED_CACHE_PAGE_SIZE,
-    ) -> dict:
-        """Serialize one homepage discovery page for cache warm."""
-        params: dict[str, str] = {
-            "page": str(page),
-            "page_size": str(page_size),
-        }
-        if ordering:
-            params["ordering"] = ordering
-
-        factory = APIRequestFactory()
-        wsgi_request = factory.get(
-            "/api/grant_feed/",
-            params,
-            HTTP_HOST="researchhub.com",
-        )
-        request = Request(wsgi_request)
-        if segment == ":admin":
-            # Any mod/editor identity is fine.
-            request.user = User(id=0, moderator=True)
-        else:
-            request.user = AnonymousUser()
-
-        view = cls()
-        view.request = request
-        view.format_kwarg = None
-        view.action = "list"
-        view.kwargs = {}
-        view.headers = {}
-        view._feed_cache_segment = segment
-
-        queryset = view.filter_queryset(view.get_queryset())
-        page_items = view.paginate_queryset(queryset)
-        feed_entries = [
-            view.build_unsaved_feed_entry(
-                post, view._post_content_type, post.created_by, metrics={}
-            )
-            for post in page_items
-        ]
-        serializer = GrantFeedListEntrySerializer(
-            feed_entries,
-            many=True,
-            context=view.get_page_serializer_context(page_items),
-        )
-        return view.get_paginated_response(serializer.data).data
-
-    @classmethod
-    def warm_homepage_cache(cls) -> None:
-        """Replace ``:public`` / ``:admin`` homepage keys."""
-        warm_orderings: tuple[str | None, ...] = (None, *GRANT_FEED_WARM_ORDERINGS)
-        for segment in GRANT_FEED_WARM_SEGMENTS:
-            for ordering in warm_orderings:
-                for page in range(1, FEED_CACHE_MAX_CACHED_PAGE + 1):
-                    params: dict[str, str] = {
-                        "page": str(page),
-                        "page_size": str(FEED_CACHE_PAGE_SIZE),
-                    }
-                    if ordering:
-                        params["ordering"] = ordering
-                    factory = APIRequestFactory()
-                    req = Request(factory.get("/api/grant_feed/", params))
-                    req.user = AnonymousUser()
-                    view = cls()
-                    cache_key = view.get_cache_key(req, "grants") + segment
-                    payload = cls.build_page_payload(
-                        page,
-                        ordering=ordering,
-                        segment=segment,
-                        page_size=FEED_CACHE_PAGE_SIZE,
-                    )
-                    cache.set(cache_key, payload, timeout=FEED_CACHE_TIMEOUT)
-                    if not payload.get("results"):
-                        # Feed shrank: overwrite any stale higher-page payloads.
-                        for tail_page in range(
-                            page + 1, FEED_CACHE_MAX_CACHED_PAGE + 1
-                        ):
-                            params["page"] = str(tail_page)
-                            tail_req = Request(factory.get("/api/grant_feed/", params))
-                            tail_req.user = AnonymousUser()
-                            tail_key = view.get_cache_key(tail_req, "grants") + segment
-                            cache.set(tail_key, payload, timeout=FEED_CACHE_TIMEOUT)
-                        break

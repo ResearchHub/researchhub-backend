@@ -616,22 +616,6 @@ class GrantFeedViewTests(APITestCase):
         self.assertEqual(many_cards, few_cards + 4)
         self.assertEqual(many_card_queries, few_card_queries)
 
-    def test_cache_warm_pages_ship_pool_contributors(self):
-        # Arrange
-        pool = self._create_pool(self.open_grant)
-        funder = create_random_authenticated_user("grant_feed_warm_funder")
-        self._give_rsc_to_pool(pool, funder, 10)
-
-        # Act
-        payload = GrantFeedViewSet.build_page_payload(1, segment=":public")
-
-        # Assert
-        contributors = self._pool_in(payload["results"], self.open_grant)[
-            "contributors"
-        ]
-        self.assertEqual(contributors["total"], 1)
-        self.assertEqual(contributors["top"][0]["id"], funder.id)
-
     def test_grant_feed_entry_serializer_fields(self):
         """Test that grant feed entries include the expected fields"""
         self.client.force_authenticate(self.user)
@@ -1276,10 +1260,7 @@ class GrantFeedViewTests(APITestCase):
         self.assertIsNotNone(cache.get(_public_cache_key({"created_by": user1.id})))
 
         # Act
-        with (
-            patch("feed.tasks.warm_grant_feed_cache.delay"),
-            self.captureOnCommitCallbacks(execute=True),
-        ):
+        with self.captureOnCommitCallbacks(execute=True):
             GrantCacheMixin.invalidate_grant_feed_cache()
 
         # Assert - the keys the view builds now miss all cached entries
@@ -1392,7 +1373,6 @@ class GrantFeedViewTests(APITestCase):
 
         # Act + Assert — unrelated doc does not clear cache
         with (
-            patch("feed.tasks.warm_grant_feed_cache.delay"),
             patch("feed.tasks.warm_funding_feed_cache.delay"),
             self.captureOnCommitCallbacks(execute=True),
         ):
@@ -1401,7 +1381,6 @@ class GrantFeedViewTests(APITestCase):
 
         # Act + Assert — grant-linked doc clears cache
         with (
-            patch("feed.tasks.warm_grant_feed_cache.delay"),
             patch("feed.tasks.warm_funding_feed_cache.delay"),
             self.captureOnCommitCallbacks(execute=True),
         ):

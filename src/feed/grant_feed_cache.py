@@ -8,15 +8,7 @@ from __future__ import annotations
 
 from rest_framework.request import Request
 
-from feed.cache_segment import (
-    FEED_CACHE_SEGMENT_ADMIN,
-    FEED_CACHE_SEGMENT_PUBLIC,
-    is_cache_disabled,
-    is_cacheable_page,
-)
-
-GRANT_FEED_WARM_ORDERINGS = ("most_applicants", "newest", "amount_raised", "featured")
-GRANT_FEED_WARM_SEGMENTS = (FEED_CACHE_SEGMENT_PUBLIC, FEED_CACHE_SEGMENT_ADMIN)
+from feed.cache_segment import is_cache_disabled, is_cacheable_page
 
 
 def should_cache_grant_feed(request: Request) -> bool:
