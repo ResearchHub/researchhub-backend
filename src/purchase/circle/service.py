@@ -87,7 +87,8 @@ def process_circle_deposit(
     credited = False
 
     with transaction.atomic():
-        deposit, created = Deposit.objects.get_or_create(
+        # The lock makes a second webhook for this deposit wait, then see it paid.
+        deposit, created = Deposit.objects.select_for_update().get_or_create(
             circle_transaction_id=circle_transaction_id,
             defaults={
                 "user": user,
