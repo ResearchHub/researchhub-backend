@@ -19,11 +19,15 @@ class GrantSelectionError(Exception):
     """A grant selection the note's or the grant's state does not allow."""
 
 
-def selectable_grants(user):
-    """Grants ``user`` may select: live grants on a post they can see."""
-    visible_document_ids = ResearchhubPost.objects.visible_to(user).values(
-        "unified_document_id"
-    )
+def selectable_grants(user, *, privileged=True):
+    """Grants ``user`` may select: live grants on a post they can see.
+
+    ``privileged=False`` leaves out what only moderator and editor powers
+    reveal, as delegated OAuth access requires.
+    """
+    visible_document_ids = ResearchhubPost.objects.visible_to(
+        user, privileged=privileged
+    ).values("unified_document_id")
     return Grant.objects.filter(
         unified_document_id__in=visible_document_ids,
         unified_document__is_removed=False,

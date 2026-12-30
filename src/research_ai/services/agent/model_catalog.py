@@ -3,7 +3,7 @@
 The notebook assistant and proposal drafting accept a curated allowlist of
 provider-prefixed model refs (the registry's ``[<provider>:]<model id>``
 grammar), so request input can never route to an arbitrary model id. The
-picker lists six current models; older supported models remain valid for
+picker lists seven current models; older supported models remain valid for
 existing conversations and explicit model refs without appearing in that list.
 
 Claude models are served through Claude Platform for its first-party features
@@ -63,6 +63,11 @@ _CATALOG: tuple[ModelOption, ...] = (
         ref=f"{OPENROUTER}:openai/gpt-6.1-sol",
         label="GPT-6.1 Sol",
         description="OpenAI's model for complex analysis and agent workflows.",
+    ),
+    ModelOption(
+        ref=f"{OPENROUTER}:google/gemini-4-neon",
+        label="Gemini 4 Neon",
+        description="Google's fast, mid-priced model for agentic research work.",
     ),
     ModelOption(
         ref=f"{OPENROUTER}:x-ai/grok-4.7",

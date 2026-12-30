@@ -27,8 +27,19 @@ APP_ENV = os.environ.get("APP_ENV") or "development"
 DEVELOPMENT = "development" in APP_ENV
 PRODUCTION = "production" in APP_ENV
 STAGING = "staging" in APP_ENV
+# Enable polling only for the namespace used by import_partner_rfps.
+DONATE_GG_PARTNER_ORGANIZATION = os.getenv("DONATE_GG_PARTNER_ORGANIZATION", "")
+# Staging post IDs overlap production ones, so only production reads the
+# production API; every other environment reads Donate.gg staging.
+DONATE_GG_API_URL = (
+    "https://api.donate.gg/api/v2" if PRODUCTION else "https://api.donate.fun/api/v2"
+)
+DONATE_GG_API_KEY = os.getenv("DONATE_GG_API_KEY", "")
+# Signing secret (whsec_...) of this environment's Donate.gg webhook endpoint.
+DONATE_GG_WEBHOOK_SECRET = os.getenv("DONATE_GG_WEBHOOK_SECRET", "")
+
 CELERY_WORKER = os.environ.get("CELERY_WORKER", "false").strip().lower() == "true"
-ELASTIC_APM_OFF = os.environ.get("ELASTIC_APM_OFF", False)
+ELASTIC_APM_OFF = os.environ.get("ELASTIC_APM_OFF")
 
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,7 +54,7 @@ BRAINTRUST_PROJECT_NAME = os.environ.get("BRAINTRUST_PROJECT_NAME", "My Project"
 PYTHONPATH = "/var/app/current:$PYTHONPATH"
 DJANGO_SETTINGS_MODULE = "researchhub.settings"
 ELASTIC_BEANSTALK = APP_ENV in ["production", "staging"]
-USE_SILK = os.environ.get("USE_SILK", False)
+USE_SILK = os.environ.get("USE_SILK")
 CONFIG = os.environ.get("CONFIG")
 
 if CLOUD or CONFIG:
@@ -208,6 +219,7 @@ INSTALLED_APPS = [
     "rest_framework.authtoken",
     "dj_rest_auth",
     "dj_rest_auth.mfa",
+    "dj_rest_auth.passkeys",
     "dj_rest_auth.registration",
     "oauth2_provider",
     # Storage
@@ -367,10 +379,34 @@ AUTHENTICATION_BACKENDS = (
     "allauth.account.auth_backends.AuthenticationBackend",
 )
 
+if PRODUCTION:
+    PASSKEY_RP_ID = "researchhub.com"
+    PASSKEY_RP_ORIGINS = [
+        "https://researchhub.com",
+        "https://www.researchhub.com",
+    ]
+elif STAGING:
+    PASSKEY_RP_ID = "staging.researchhub.com"
+    PASSKEY_RP_ORIGINS = [
+        "https://staging.researchhub.com",
+        "https://www.staging.researchhub.com",
+        "https://experiment.staging.researchhub.com",
+        "https://www.experiment.staging.researchhub.com",
+    ]
+else:
+    PASSKEY_RP_ID = "localhost"
+    PASSKEY_RP_ORIGINS = [
+        "http://localhost:3000",
+        "https://localhost:3000",
+    ]
+
 REST_AUTH = {
     "REGISTER_SERIALIZER": "user.serializers.RegisterSerializer",
     "PASSWORD_RESET_SERIALIZER": "user.custom_allauth.CustomPasswordResetSerializer",
     "MFA_TOTP_ISSUER": "ResearchHub",
+    "PASSKEY_RP_ID": PASSKEY_RP_ID,
+    "PASSKEY_RP_NAME": "ResearchHub",
+    "PASSKEY_RP_ORIGINS": PASSKEY_RP_ORIGINS,
 }
 
 
@@ -432,6 +468,77 @@ ORCID_CLIENT_SECRET = os.environ.get(
 ORCID_REDIRECT_URL = os.environ.get(
     "ORCID_REDIRECT_URL", getattr(keys, "ORCID_REDIRECT_URL", "")
 )
+
+
+# OAuth 2.0 Authorization Server
+OAUTH_ENABLED = (
+    os.environ.get(
+        "OAUTH_ENABLED",
+        getattr(keys, "OAUTH_ENABLED", "false"),
+    ).lower()
+    == "true"
+)
+if PRODUCTION:
+    OAUTH_ISSUER = "https://api.researchhub.com"
+    OAUTH_MCP_RESOURCE = "https://mcp.researchhub.com/v1/mcp"
+    OAUTH_API_RESOURCE = "https://api.researchhub.com"
+elif STAGING:
+    OAUTH_ISSUER = "https://api.staging.researchhub.com"
+    OAUTH_MCP_RESOURCE = "https://mcp.staging.researchhub.com/v1/mcp"
+    OAUTH_API_RESOURCE = "https://api.staging.researchhub.com"
+else:
+    OAUTH_ISSUER = os.environ.get("OAUTH_ISSUER", "http://localhost:8000")
+    OAUTH_MCP_RESOURCE = os.environ.get(
+        "OAUTH_MCP_RESOURCE", "http://localhost:8080/v1/mcp"
+    )
+    OAUTH_API_RESOURCE = os.environ.get("OAUTH_API_RESOURCE", "http://localhost:8000")
+
+# The MCP server's confidential client, the only one allowed to exchange tokens
+OAUTH_MCP_CLIENT_ID = os.environ.get(
+    "OAUTH_MCP_CLIENT_ID", getattr(keys, "OAUTH_MCP_CLIENT_ID", "")
+)
+OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL = "oauth2_provider.AccessToken"
+
+OAUTH2_PROVIDER = {
+    "OIDC_ISS_ENDPOINT": OAUTH_ISSUER,
+    "SCOPES": {
+        "read": "Read your own and shared ResearchHub data",
+        "draft": "Create, read and edit your drafts in your ResearchHub workspace",
+    },
+    "DEFAULT_SCOPES": ["read"],
+    "OAUTH2_GRANT_TYPES_SUPPORTED": [
+        "authorization_code",
+        "refresh_token",
+    ],
+    "OAUTH2_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED": [
+        "none",
+        "client_secret_basic",
+    ],
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 60 * 60,  # 1 hour
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 180 * 24 * 60 * 60,  # 180 days
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,
+    # Let clients identify themselves through metadata at their client_id URL.
+    # See: https://django-oauth-toolkit.readthedocs.io/en/latest/cimd.html
+    "CIMD_ENABLED": True,
+    "CIMD_METADATA_FETCHER": "oauth.cimd.SupportedMetadataFetcher",
+    # Adds the token exchange grant for the MCP server:
+    "OAUTH2_SERVER_CLASS": "oauth.token_exchange.OAuthServer",
+    # No implicit grants allowed:
+    "COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT": True,
+    # No password grants allowed:
+    "COMPLIANT_BCP_RFC9700_PASSWORD_GRANT": True,
+    # S256 PKCE only:
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    # Bearer tokens only in headers:
+    "COMPLIANT_BCP_RFC9700_ACCESS_TOKEN_TRANSPORT": True,
+    # `iss` in authorization responses:
+    "COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS": True,
+    # Only hashes of tokens are stored:
+    "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
+    # Fail deploy checks if refresh token reuse protection is ever turned off:
+    "COMPLIANT_BCP_RFC9700_REFRESH_TOKEN": True,
+}
+
 # Database
 # https://docs.djangoproject.com/en/2.2/ref/settings/#databases
 
@@ -466,8 +573,8 @@ if ELASTIC_BEANSTALK and not CELERY_PREFORK_WORKER:
     # See: https://docs.djangoproject.com/en/5.1/ref/databases/#connection-pool
     # See psycopg3 connection pool docs:
     # https://www.psycopg.org/psycopg3/docs/api/pool.html
-    DB_POOL_MIN_SIZE = int(os.environ.get("DB_POOL_MIN_SIZE", 10))
-    DB_POOL_MAX_SIZE = int(os.environ.get("DB_POOL_MAX_SIZE", 50))
+    DB_POOL_MIN_SIZE = int(os.environ.get("DB_POOL_MIN_SIZE", "10"))
+    DB_POOL_MAX_SIZE = int(os.environ.get("DB_POOL_MAX_SIZE", "50"))
 
     DATABASES["default"].setdefault("OPTIONS", {})
     DATABASES["default"]["OPTIONS"]["pool"] = {
@@ -572,10 +679,33 @@ RESEARCH_AI_GENERATOR_PROVIDER = os.environ.get(
     "RESEARCH_AI_GENERATOR_PROVIDER", "claude_platform"
 )
 
+# For whom a background job, instead of an agent turn, refills a Scientist
+# Finder list after a filter change. "off" (default): nobody, and any other
+# value means off too. "privileged": the privileged Research AI tier only.
+# "extended": everyone who may change filters (the pass, a hand-granted tier,
+# or the privileged tier).
+RESEARCH_AI_RECRUITING_REFILL_JOB = os.environ.get(
+    "RESEARCH_AI_RECRUITING_REFILL_JOB", "off"
+).lower()
+
 AI_PEER_REVIEW_EXPERT_EMAIL = os.environ.get(
     "AI_PEER_REVIEW_EXPERT_EMAIL",
     getattr(keys, "AI_PEER_REVIEW_EXPERT_EMAIL", ""),
 )
+
+AI_REVIEW_SAVE_DELAY_SECONDS = int(
+    os.environ.get("AI_REVIEW_SAVE_DELAY_SECONDS", "900")
+)
+AI_KEY_INSIGHTS_DELAY_SECONDS = int(
+    os.environ.get("AI_KEY_INSIGHTS_DELAY_SECONDS", "120")
+)
+AI_REVIEW_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_REVIEW_DAILY_CAP_PER_PROPOSAL", "3")
+)
+AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL = int(
+    os.environ.get("AI_KEY_INSIGHTS_DAILY_CAP_PER_PROPOSAL", "5")
+)
+AI_REVIEW_EDITOR_FLOW = os.environ.get("AI_REVIEW_EDITOR_FLOW", "off")
 
 if not (CLOUD or TESTING) and os.environ.get("AWS_PROFILE") is None:
     # Set AWS profile for local development
@@ -987,3 +1117,6 @@ BLUESKY_PASSWORD = os.environ.get(
 
 # X (Twitter)
 X_BEARER_TOKEN = os.environ.get("X_BEARER_TOKEN", getattr(keys, "X_BEARER_TOKEN", ""))
+
+# xAI (Grok), for the prospect signals' search of X by meaning
+XAI_API_KEY = os.environ.get("XAI_API_KEY", getattr(keys, "XAI_API_KEY", ""))

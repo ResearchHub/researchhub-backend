@@ -1,10 +1,10 @@
-"""Warm/replace and disable_cache coverage for Grant and Funding homepage caches."""
+"""Funding cache warm/replace and Grant/Funding disable_cache coverage."""
 
-from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
+from django.test import TestCase
 from django.urls import reverse
 from rest_framework.request import Request
 from rest_framework.test import APIClient, APIRequestFactory
@@ -16,17 +16,12 @@ from feed.funding_feed_cache import (
     should_cache_funding_feed,
 )
 from feed.grant_feed_cache import should_cache_grant_feed
-from feed.tasks import warm_funding_feed_cache, warm_grant_feed_cache
+from feed.tasks import FUNDING_FEED_WARM_LOCK, warm_funding_feed_cache
 from feed.views.funding_feed_view import FundingFeedViewSet
-from feed.views.grant_feed_view import GrantFeedViewSet
-from purchase.models import Grant
-from purchase.related_models.constants.currency import USD
 from researchhub_document.helpers import create_post
-from researchhub_document.related_models.constants.document_type import (
-    GRANT,
-    PREREGISTRATION,
-)
+from researchhub_document.related_models.constants.document_type import PREREGISTRATION
 from user.tests.helpers import create_random_authenticated_user
+from utils.locking import Lease
 from utils.test_helpers import AWSMockTestCase
 
 
@@ -87,24 +82,12 @@ class FundingFeedCacheEligibilityTests(AWSMockTestCase):
             )
 
 
-class GrantFundingWarmCacheTests(AWSMockTestCase):
+class FundingWarmCacheTests(AWSMockTestCase):
     def setUp(self):
         super().setUp()
         cache.clear()
         self.factory = APIRequestFactory()
-        self.owner = create_random_authenticated_user("warm_grant_owner")
-        self.grant_post = create_post(
-            created_by=self.owner, document_type=GRANT, title="Warm Public Grant"
-        )
-        Grant.objects.create(
-            created_by=self.owner,
-            unified_document=self.grant_post.unified_document,
-            amount=Decimal("1000.00"),
-            currency=USD,
-            organization="Org",
-            description="desc",
-            status=Grant.OPEN,
-        )
+        self.owner = create_random_authenticated_user("warm_funding_owner")
         self.private_post = create_post(
             created_by=self.owner,
             document_type=PREREGISTRATION,
@@ -121,18 +104,6 @@ class GrantFundingWarmCacheTests(AWSMockTestCase):
         req = Request(self.factory.get(path, params or {}))
         req.user = AnonymousUser()
         return req
-
-    def test_warm_grant_feed_cache_sets_public_and_admin_keys(self):
-        # Act
-        warm_grant_feed_cache()
-
-        # Assert
-        view = GrantFeedViewSet()
-        req = self._anon_request("/api/grant_feed/", {"page": "1", "page_size": "20"})
-        base = view.get_cache_key(req, "grants")
-        self.assertIsNotNone(cache.get(base + ":public"))
-        self.assertIsNotNone(cache.get(base + ":admin"))
-        self.assertIsNone(cache.get(base + f":viewer-{self.owner.id}"))
 
     def test_warm_funding_feed_cache_sets_public_and_admin_keys(self):
         # Act
@@ -173,6 +144,68 @@ class GrantFundingWarmCacheTests(AWSMockTestCase):
     def test_shared_ttl_is_ten_minutes(self):
         # Assert
         self.assertEqual(FEED_CACHE_TIMEOUT, 60 * 10)
+
+
+class FundingFeedWarmLockTests(TestCase):
+    def setUp(self):
+        cache.clear()
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_run_started_during_another_run_is_skipped(self):
+        # Arrange
+        with patch.object(FundingFeedViewSet, "warm_homepage_cache") as warm:
+
+            def start_second_run(should_continue):
+                if warm.call_count == 1:
+                    warm_funding_feed_cache()
+                return True
+
+            warm.side_effect = start_second_run
+
+            # Act
+            warm_funding_feed_cache()
+
+        # Assert
+        warm.assert_called_once()
+
+    def test_run_proceeds_after_a_failed_run(self):
+        # Arrange
+        with patch.object(
+            FundingFeedViewSet,
+            "warm_homepage_cache",
+            side_effect=[RuntimeError("boom"), True],
+        ) as warm:
+            with self.assertRaises(RuntimeError):
+                warm_funding_feed_cache()
+
+            # Act
+            warm_funding_feed_cache()
+
+        # Assert
+        self.assertEqual(warm.call_count, 2)
+
+    def test_run_that_lost_its_lock_stops_and_keeps_the_new_lock(self):
+        # Arrange
+        successor = Lease(FUNDING_FEED_WARM_LOCK)
+
+        def expire_lock_and_let_successor_take_it(*args, **kwargs):
+            cache.delete(FUNDING_FEED_WARM_LOCK)
+            successor.acquire()
+            return {"results": [{}]}
+
+        with patch.object(
+            FundingFeedViewSet,
+            "build_page_payload",
+            side_effect=expire_lock_and_let_successor_take_it,
+        ) as build_page:
+            # Act
+            warm_funding_feed_cache()
+
+        # Assert
+        build_page.assert_called_once()
+        self.assertTrue(successor.renew())
 
 
 class GrantFundingDisableCacheTests(AWSMockTestCase):

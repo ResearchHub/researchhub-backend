@@ -6,12 +6,12 @@ from django.test import TestCase, override_settings
 from note.tests.helpers import create_note
 from research_ai.models import AgentConversation, AgentMessageScreening
 from research_ai.services.agent_persistence import AgentConversationService
-from research_ai.services.message_screening import MessageScreeningService
-from research_ai.services.message_screening.jev_client import (
+from research_ai.services.jev_client import (
     MODEL,
     Decision,
     DecisionError,
 )
+from research_ai.services.message_screening import MessageScreeningService
 from research_ai.services.message_screening.service import (
     MAX_MESSAGE_CHARS,
     QUESTIONS,
@@ -195,3 +195,26 @@ class MessageScreeningServiceTests(TestCase):
         # Assert
         self.assertFalse(rejected)
         self.assertFalse(AgentMessageScreening.objects.exists())
+
+    def test_asks_only_the_given_question_set_and_leaves_other_columns_null(self):
+        # Arrange
+        questions = {"off_purpose": QUESTIONS["off_purpose"]}
+        client = jev_client(off_purpose=0.85)
+        service = MessageScreeningService(client=client, questions=questions)
+
+        # Act
+        screening = service.screen(self.message)
+
+        # Assert
+        _state, asked = client.decide.call_args.args
+        self.assertEqual(asked, questions)
+        self.assertIsNone(screening.promotional)
+        self.assertEqual(screening.off_purpose, 0.85)
+        self.assertTrue(screening.flagged)
+
+    def test_refuses_a_question_set_with_no_column_to_store_it(self):
+        # Act / Assert
+        with self.assertRaises(ValueError):
+            MessageScreeningService(client=Mock(), questions={"spam": {}})
+        with self.assertRaises(ValueError):
+            MessageScreeningService(client=Mock(), questions={})

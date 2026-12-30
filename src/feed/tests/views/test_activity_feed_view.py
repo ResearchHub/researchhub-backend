@@ -18,6 +18,7 @@ from feed.models import FeedEntry
 from feed.serializers import (
     ACTIVITY_PARENT_COMMENT_FIELDS,
     RelatedWorkSerializer,
+    serialize_feed_item,
 )
 from organizations.models import NonprofitFundraiseLink, NonprofitOrg
 from paper.models import Paper
@@ -284,6 +285,75 @@ class ActivityFeedRelatedWorkTests(ActivityFeedBaseTests):
         self.assertIn("amount_raised", related_work["fundraise"])
         self.assertIn("start_date", related_work["fundraise"])
         self.assertIn("end_date", related_work["fundraise"])
+
+    def test_prereg_related_work_includes_award_funding_mechanism(self):
+        """A proposal applied to an award RFP exposes that mechanism."""
+        # Arrange
+        entry = self._proposal_entry_for_grant(Grant.AWARD, "award-feed")
+
+        # Act
+        related_work = self._get_entry(entry.id)["related_work"]
+
+        # Assert
+        self.assertEqual(related_work["funding_mechanism"], Grant.AWARD)
+        self.assertNotIn("grant", related_work)
+
+    def test_prereg_related_work_includes_funding_mechanism(self):
+        """A proposal applied to a funding RFP exposes that mechanism."""
+        # Arrange
+        entry = self._proposal_entry_for_grant(Grant.FUNDING, "funding-feed")
+
+        # Act
+        related_work = self._get_entry(entry.id)["related_work"]
+
+        # Assert
+        self.assertEqual(related_work["funding_mechanism"], Grant.FUNDING)
+
+    def test_prereg_related_work_omits_funding_mechanism_without_application(self):
+        """A proposal with no grant application leaves the mechanism off."""
+        # Act
+        related_work = self._get_entry(self.prereg_comment_entry.id)["related_work"]
+
+        # Assert
+        self.assertNotIn("funding_mechanism", related_work)
+
+    def _proposal_entry_for_grant(self, mechanism, suffix):
+        grant_doc = ResearchhubUnifiedDocument.objects.create(document_type=GRANT)
+        ResearchhubPost.objects.create(
+            title=f"RFP {suffix}",
+            created_by=self.user,
+            document_type=GRANT,
+            unified_document=grant_doc,
+        )
+        grant = Grant.objects.create(
+            created_by=self.user,
+            unified_document=grant_doc,
+            amount=1000,
+            currency="USD",
+            status=Grant.OPEN,
+            organization=f"Org {suffix}",
+            funding_mechanism=mechanism,
+        )
+        prereg_doc = ResearchhubUnifiedDocument.objects.create(
+            document_type=PREREGISTRATION,
+        )
+        prereg_post = ResearchhubPost.objects.create(
+            title=f"Proposal {suffix}",
+            created_by=self.user,
+            document_type=PREREGISTRATION,
+            unified_document=prereg_doc,
+        )
+        GrantApplication.objects.create(
+            grant=grant,
+            preregistration_post=prereg_post,
+            applicant=self.user,
+        )
+        return _make_feed_entry(
+            RhCommentModel,
+            object_id=20000 + grant.id,
+            unified_document=prereg_doc,
+            user=self.user,
+        )
 
     def test_related_work_includes_document_metrics(self):
         # Arrange
@@ -669,6 +739,50 @@ class ActivityFeedGrantFilterTests(AWSMockTestCase):
         resp = self.client.get(ACTIVITY_LIST_URL, {"grant_id": empty_grant.id})
         ids = {e["id"] for e in resp.data["results"]}
         self.assertEqual(ids, {grant_entry.id})
+
+
+class ActivityFeedDocumentFilterTests(ActivityFeedBaseTests):
+    """Test ?unified_document_id= filtering to one document's activity."""
+
+    def test_document_filter_returns_only_that_documents_entries(self):
+        # Arrange
+        comment_entry = _make_feed_entry(
+            RhCommentModel,
+            object_id=7777,
+            unified_document=self.prereg_doc,
+            user=self.user,
+        )
+
+        # Act
+        resp = self.client.get(
+            ACTIVITY_LIST_URL, {"unified_document_id": self.prereg_doc.id}
+        )
+
+        # Assert
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        ids = {e["id"] for e in resp.data["results"]}
+        self.assertEqual(ids, {self.prereg_entry.id, comment_entry.id})
+
+    def test_document_filter_invalid_id_returns_empty(self):
+        # Act
+        resp = self.client.get(ACTIVITY_LIST_URL, {"unified_document_id": "abc"})
+
+        # Assert
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["results"], [])
+
+    @patch("feed.views.activity_feed_view.cache")
+    def test_document_filter_skips_shared_cache(self, mock_cache):
+        # Act
+        resp = self.client.get(
+            ACTIVITY_LIST_URL,
+            {"unified_document_id": self.prereg_doc.id, "page": 1},
+        )
+
+        # Assert
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        mock_cache.get.assert_not_called()
+        mock_cache.set.assert_not_called()
 
 
 class ActivityFeedContentTypeFilterTests(ActivityFeedBaseTests):
@@ -1186,6 +1300,57 @@ def _make_comment_feed_entry(user, unified_document, target, comment_type):
     return comment, entry
 
 
+class ActivityFeedReviewThreadTests(ActivityFeedBaseTests):
+    """Replies anywhere under a peer review say so, as cards send them to Reviews."""
+
+    def _comment_entry(self, thread, comment_type, parent=None):
+        comment = RhCommentModel.objects.create(
+            comment_content_json={"ops": [{"insert": comment_type}]},
+            comment_type=comment_type,
+            created_by=self.user,
+            thread=thread,
+            parent=parent,
+        )
+        entry = _make_feed_entry(
+            RhCommentModel, comment.id, self.prereg_doc, user=self.user
+        )
+        ct = ContentType.objects.get_for_model(RhCommentModel)
+        entry.content = serialize_feed_item(comment, ct)
+        entry.save(update_fields=["content"])
+        return comment
+
+    def _thread(self, thread_type):
+        return RhCommentThreadModel.objects.create(
+            thread_type=thread_type,
+            content_type=ContentType.objects.get_for_model(ResearchhubPost),
+            object_id=self.prereg_post.id,
+            created_by=self.user,
+        )
+
+    def test_marks_deep_replies_under_a_review(self):
+        # Arrange
+        review_thread = self._thread(PEER_REVIEW)
+        review = self._comment_entry(review_thread, PEER_REVIEW)
+        reply = self._comment_entry(review_thread, GENERIC_COMMENT, parent=review)
+        deep = self._comment_entry(review_thread, GENERIC_COMMENT, parent=reply)
+        other = self._comment_entry(self._thread(GENERIC_COMMENT), GENERIC_COMMENT)
+
+        # Act
+        resp = self.client.get(ACTIVITY_LIST_URL, {"scope": "all"})
+
+        # Assert
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        by_id = {
+            r["content_object"].get("id"): r["content_object"]
+            for r in resp.data["results"]
+            if r["content_type"] == "RHCOMMENTMODEL"
+        }
+        self.assertTrue(by_id[reply.id].get("in_review_thread"))
+        self.assertTrue(by_id[deep.id].get("in_review_thread"))
+        self.assertNotIn("in_review_thread", by_id[review.id])
+        self.assertNotIn("in_review_thread", by_id[other.id])
+
+
 class ActivityFeedContentExclusionTests(AWSMockTestCase):
     """Paper activity is excluded; peer reviews are proposal-only."""
 
@@ -1517,6 +1682,20 @@ class ActivityFeedFinancialScopeTests(AWSMockTestCase):
             user=self.user,
         )
 
+        self.fully_funded_fundraise = Fundraise.objects.create(
+            unified_document=self.proposal_doc,
+            created_by=self.user,
+            goal_amount=Decimal("500.00"),
+            goal_currency="USD",
+            status=Fundraise.OPEN,
+        )
+        self.fully_funded_fundraise_entry = _make_feed_entry(
+            Fundraise,
+            self.fully_funded_fundraise.id,
+            self.proposal_doc,
+            user=self.user,
+        )
+
     def test_scope_financial_includes_rsc_and_usd_contributions(self):
         # Act
         resp = self.client.get(ACTIVITY_LIST_URL, {"scope": "financial"})
@@ -1529,6 +1708,15 @@ class ActivityFeedFinancialScopeTests(AWSMockTestCase):
         self.assertIn(self.pool_entry.id, ids)
         self.assertNotIn(self.unrelated_entry.id, ids)
         self.assertNotIn(self.boost_entry.id, ids)
+
+    def test_scope_financial_includes_fully_funded_fundraise_entries(self):
+        # Act
+        resp = self.client.get(ACTIVITY_LIST_URL, {"scope": "financial"})
+
+        # Assert
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        ids = {entry["id"] for entry in resp.data["results"]}
+        self.assertIn(self.fully_funded_fundraise_entry.id, ids)
 
     def test_scope_financial_includes_grant_post_entries(self):
         # Act
@@ -1586,15 +1774,6 @@ class UserActivityAuthTests(APITestCase):
         self.other = create_test_user("activity_other", email="other@example.com")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-
-    def test_requires_user_id(self):
-        """The user activity feed requires a user ID."""
-        # Act
-        resp = self.client.get(USER_ACTIVITY_URL)
-
-        # Assert
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("user_id", resp.data)
 
     def test_requires_authentication(self):
         """The user activity feed rejects anonymous requests."""
@@ -1734,6 +1913,21 @@ class UserActivityFeedTests(APITestCase):
             },
         )
         self.assertEqual(resp.data["count"], len(ids))
+
+    def test_defaults_to_the_requesting_user(self):
+        """Without a user ID, the feed returns the requesting user's activity."""
+        # Arrange
+        explicit = self.client.get(USER_ACTIVITY_URL, {"user_id": self.user.id})
+
+        # Act
+        resp = self.client.get(USER_ACTIVITY_URL)
+
+        # Assert
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            {entry["id"] for entry in resp.data["results"]},
+            {entry["id"] for entry in explicit.data["results"]},
+        )
 
     def test_hides_private_proposals_from_co_applicants(self):
         """The feed hides a co-applicant's private proposal."""

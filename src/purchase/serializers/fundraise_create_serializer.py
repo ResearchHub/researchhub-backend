@@ -10,7 +10,8 @@ from user.models import User
 
 
 class FundraiseCreateSerializer(serializers.ModelSerializer):
-    goal_amount = serializers.DecimalField(max_digits=19, decimal_places=2)
+    # Fundraise.goal_amount stores nine digits before the decimal point.
+    goal_amount = serializers.DecimalField(max_digits=11, decimal_places=2)
     goal_currency = serializers.CharField(default=USD)
     unified_document_id = serializers.IntegerField(required=False, allow_null=True)
     post_id = serializers.IntegerField(required=False, allow_null=True)
@@ -38,7 +39,11 @@ class FundraiseCreateSerializer(serializers.ModelSerializer):
         # Validate goal amount
         try:
             goal_amount = Decimal(data["goal_amount"])
-            if goal_amount <= 0:
+            # Award proposals may open with a goal of 0. Every other fundraise
+            # still requires a goal above 0.
+            if goal_amount < 0 or (
+                goal_amount == 0 and not self.context.get("allow_zero_goal")
+            ):
                 raise serializers.ValidationError("goal_amount must be greater than 0")
         except TypeError, ValueError, InvalidOperation:
             raise serializers.ValidationError("Invalid goal_amount")

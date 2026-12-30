@@ -35,10 +35,10 @@ import user.views
 from analytics.views import AmplitudeWebhookView
 from feed.views import (
     ActivityFeedViewSet,
+    FeaturedItemViewSet,
     FeedViewSet,
     FundingFeedViewSet,
     GrantFeedViewSet,
-    JournalFeedViewSet,
     JournalV2FeedViewSet,
     ModeratorFeedViewSet,
 )
@@ -48,6 +48,7 @@ from organizations.views import NonprofitFundraiseLinkViewSet, NonprofitOrgViewS
 from purchase.views import (
     CircleWebhookView,
     DepositAddressView,
+    DonateGgWebhookView,
     EndaomentCallbackView,
     EndaomentConnectView,
     EndaomentDisconnectView,
@@ -90,7 +91,6 @@ router.register(
 
 router.register(r"audit", user.views.AuditViewSet, basename="audit")
 
-router.register(r"leaderboard", user.views.LeaderboardViewSet, basename="leaderboard")
 
 router.register(
     r"payment/coinbase", purchase.views.CoinbaseViewSet, basename="coinbase"
@@ -101,6 +101,12 @@ router.register(
 )
 
 router.register(r"purchase", purchase.views.PurchaseViewSet, basename="purchase")
+
+router.register(
+    r"donate_gg_coin",
+    purchase.views.DonateGgCoinViewSet,
+    basename="donate_gg_coin",
+)
 
 router.register(r"endaoment", EndaomentViewSet, basename="endaoment")
 
@@ -138,6 +144,8 @@ router.register(r"note", note_views.NoteViewSet, basename="notes")
 
 router.register(r"note_content", note_views.NoteContentViewSet, basename="note_content")
 
+router.register(r"note_draft", note_views.NoteDraftViewSet, basename="note_draft")
+
 router.register(
     r"note_template", note_views.NoteTemplateViewSet, basename="note_template"
 )
@@ -169,6 +177,8 @@ router.register(
 
 router.register(r"fundraise", purchase.views.FundraiseViewSet, basename="fundraise")
 
+router.register(r"daf_grant", purchase.views.DafGrantViewSet, basename="daf_grant")
+
 router.register(r"funder", purchase.views.FunderViewSet, basename="funder")
 
 router.register(
@@ -187,7 +197,7 @@ router.register(r"funding_feed", FundingFeedViewSet, basename="funding_feed")
 
 router.register(r"grant_feed", GrantFeedViewSet, basename="grant_feed")
 
-router.register(r"journal_feed", JournalFeedViewSet, basename="journal_feed")
+router.register(r"featured_items", FeaturedItemViewSet, basename="featured_items")
 
 router.register(r"journal_v2_feed", JournalV2FeedViewSet, basename="journal_v2_feed")
 
@@ -209,6 +219,7 @@ urlpatterns = [
         EmailUnsubscribeView.as_view(),
         name="email_unsubscribe",
     ),
+    path("api/user/", include("user.urls")),
     re_path(r"^api/", include(router.urls)),
     # Nested routes for list items
     path(
@@ -294,6 +305,7 @@ urlpatterns = [
     re_path(r"api/auth/register/", include("dj_rest_auth.registration.urls")),
     re_path(r"api/auth/login/", MFALoginView.as_view(), name="rest_login"),
     re_path(r"api/auth/", include("dj_rest_auth.mfa.urls")),
+    path("api/auth/passkeys/", include("dj_rest_auth.passkeys.urls")),
     re_path(r"api/auth/logout/", LogoutView.as_view(), name="rest_logout"),
     re_path(
         r"api/auth/password-reset/$", PasswordResetView.as_view(), name="password-reset"
@@ -320,6 +332,8 @@ urlpatterns = [
         name="asset_upload",
     ),
     path("robots.txt", researchhub.views.robots_txt, name="robots_txt"),
+    # OAuth 2.0 authorization server
+    path("", include("oauth.urls")),
     #
     # Webhooks
     #
@@ -332,6 +346,11 @@ urlpatterns = [
         "webhooks/circle/",
         CircleWebhookView.as_view(),
         name="circle_webhook",
+    ),
+    path(
+        "webhooks/donate-gg/",
+        DonateGgWebhookView.as_view(),
+        name="donate_gg_webhook",
     ),
     path(
         "webhooks/persona/",

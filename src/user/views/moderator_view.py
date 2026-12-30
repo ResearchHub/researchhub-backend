@@ -1,7 +1,7 @@
 from rest_framework.decorators import action
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.viewsets import ModelViewSet
+from rest_framework.viewsets import ReadOnlyModelViewSet
 
 from user.filters import RiskScoreEventFilter
 from user.models import User
@@ -15,7 +15,7 @@ from user.services.risk_score_insights_service import (
 )
 
 
-class ModeratorView(ModelViewSet):
+class ModeratorView(ReadOnlyModelViewSet):
     queryset = User.objects.select_related(
         "userverification",
         "risk_score",
@@ -23,6 +23,11 @@ class ModeratorView(ModelViewSet):
     )
     serializer_class = ModeratorUserSerializer
     permission_classes = [UserIsEditor | IsModerator]
+
+    def get_permissions(self):
+        if self.action == "list":
+            return [IsModerator()]
+        return super().get_permissions()
 
     def get_serializer_context(self):
         context = super().get_serializer_context()

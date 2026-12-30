@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.utils import timezone
@@ -234,6 +235,55 @@ class UserViewsTests(APITestCase):
         self.assertTrue(user.is_staking_opted_in)
         self.assertEqual(user.staking_opted_in_date, original_opt_in_date)
 
+    def test_complete_onboarding_sets_flag(self):
+        # Arrange
+        user = create_random_authenticated_user("complete_onboarding")
+        self.assertFalse(user.has_completed_onboarding)
+        self.client.force_authenticate(user)
+
+        # Act
+        response = self.client.post("/api/user/complete_onboarding/")
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"has_completed_onboarding": True})
+        user.refresh_from_db()
+        self.assertTrue(user.has_completed_onboarding)
+
+    def test_complete_onboarding_can_be_called_again(self):
+        # Arrange
+        user = create_random_authenticated_user("complete_onboarding_twice")
+        self.client.force_authenticate(user)
+        self.client.post("/api/user/complete_onboarding/")
+
+        # Act
+        response = self.client.post("/api/user/complete_onboarding/")
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        self.assertTrue(user.has_completed_onboarding)
+
+    def test_complete_onboarding_only_changes_the_caller(self):
+        # Arrange
+        user = create_random_authenticated_user("complete_onboarding_caller")
+        other = create_random_authenticated_user("complete_onboarding_other")
+        self.client.force_authenticate(user)
+
+        # Act
+        self.client.post("/api/user/complete_onboarding/")
+
+        # Assert
+        other.refresh_from_db()
+        self.assertFalse(other.has_completed_onboarding)
+
+    def test_complete_onboarding_requires_sign_in(self):
+        # Act
+        response = self.client.post("/api/user/complete_onboarding/")
+
+        # Assert
+        self.assertEqual(response.status_code, 401)
+
 
 class UserModerationTests(APITestCase):
     def setUp(self):
@@ -294,3 +344,146 @@ class UserModerationTests(APITestCase):
         response = self.client.post(url, data)
 
         self.assertEqual(response.status_code, 404)
+
+    def _suspend_target_user(self):
+        self.target_user.is_active = False
+        self.target_user.is_suspended = True
+        self.target_user.probable_spammer = True
+        self.target_user.save()
+
+    @patch("user.views.user_views.handle_spam_user_task")
+    def test_censor_rejects_non_moderator(self, mock_task):
+        # Arrange
+        regular_user = create_random_default_user("regular_user")
+        self.client.force_authenticate(user=regular_user)
+
+        # Act
+        response = self.client.post(
+            "/api/user/censor/", {"authorId": self.target_user.author_profile.id}
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 403)
+        self.target_user.refresh_from_db()
+        self.assertFalse(self.target_user.is_suspended)
+        self.assertFalse(self.target_user.probable_spammer)
+        self.assertTrue(self.target_user.is_active)
+        mock_task.assert_not_called()
+
+    @patch("user.views.user_views.handle_spam_user_task")
+    def test_censor_rejects_hub_editor(self, mock_task):
+        # Arrange
+        self.client.force_authenticate(user=self.hub_editor)
+
+        # Act
+        response = self.client.post(
+            "/api/user/censor/", {"authorId": self.target_user.author_profile.id}
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 403)
+        self.target_user.refresh_from_db()
+        self.assertFalse(self.target_user.is_suspended)
+        mock_task.assert_not_called()
+
+    @patch("user.views.user_views.handle_spam_user_task")
+    def test_censor_rejects_anonymous(self, mock_task):
+        # Act
+        response = self.client.post(
+            "/api/user/censor/", {"authorId": self.target_user.author_profile.id}
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 401)
+        self.target_user.refresh_from_db()
+        self.assertFalse(self.target_user.is_suspended)
+        mock_task.assert_not_called()
+
+    @patch("user.views.user_views.handle_spam_user_task")
+    def test_censor_moderator_success(self, mock_task):
+        # Arrange
+        self.client.force_authenticate(user=self.moderator)
+
+        # Act
+        response = self.client.post(
+            "/api/user/censor/", {"authorId": self.target_user.author_profile.id}
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.target_user.refresh_from_db()
+        self.assertTrue(self.target_user.is_suspended)
+        self.assertTrue(self.target_user.probable_spammer)
+        self.assertFalse(self.target_user.is_active)
+        mock_task.assert_called_once_with(self.target_user.id, self.moderator)
+
+    def test_censor_invalid_author_id(self):
+        # Arrange
+        self.client.force_authenticate(user=self.moderator)
+        cases = [({}, 400), ({"authorId": -1}, 404), ({"authorId": "invalid"}, 404)]
+
+        for data, expected_status in cases:
+            with self.subTest(data=data):
+                # Act
+                response = self.client.post("/api/user/censor/", data)
+
+                # Assert
+                self.assertEqual(response.status_code, expected_status)
+
+    @patch("user.views.user_views.reinstate_user_task")
+    def test_reinstate_rejects_non_moderator(self, mock_task):
+        # Arrange
+        self._suspend_target_user()
+        regular_user = create_random_default_user("regular_user")
+        self.client.force_authenticate(user=regular_user)
+
+        # Act
+        response = self.client.post(
+            "/api/user/reinstate/", {"author_id": self.target_user.author_profile.id}
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 403)
+        self.target_user.refresh_from_db()
+        self.assertTrue(self.target_user.is_suspended)
+        self.assertTrue(self.target_user.probable_spammer)
+        self.assertFalse(self.target_user.is_active)
+        mock_task.assert_not_called()
+
+    @patch("user.views.user_views.reinstate_user_task")
+    def test_reinstate_moderator_success(self, mock_task):
+        # Arrange
+        self._suspend_target_user()
+        self.client.force_authenticate(user=self.moderator)
+
+        # Act
+        response = self.client.post(
+            "/api/user/reinstate/", {"author_id": self.target_user.author_profile.id}
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.target_user.refresh_from_db()
+        self.assertFalse(self.target_user.is_suspended)
+        self.assertFalse(self.target_user.probable_spammer)
+        self.assertTrue(self.target_user.is_active)
+        mock_task.assert_called_once_with(self.target_user.id)
+
+    def test_reinstate_invalid_author_id(self):
+        # Arrange
+        self.client.force_authenticate(user=self.moderator)
+        unclaimed_author = Author.objects.create(first_name="No", last_name="User")
+        cases = [
+            ({}, 400),
+            ({"author_id": -1}, 404),
+            ({"author_id": "invalid"}, 404),
+            ({"author_id": unclaimed_author.id}, 404),
+        ]
+
+        for data, expected_status in cases:
+            with self.subTest(data=data):
+                # Act
+                response = self.client.post("/api/user/reinstate/", data)
+
+                # Assert
+                self.assertEqual(response.status_code, expected_status)

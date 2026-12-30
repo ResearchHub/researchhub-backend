@@ -24,7 +24,8 @@ class OverviewMixin:
             .for_fundraises(fundraise_ids)
         )
         cents = (
-            UsdFundraiseContribution.objects.for_user(user_id)
+            UsdFundraiseContribution.objects.direct()
+            .for_user(user_id)
             .not_refunded()
             .for_fundraises(fundraise_ids)
             .sum_cents()
@@ -45,7 +46,8 @@ class OverviewMixin:
             .exclude_user(user_id)
         )
         cents = (
-            UsdFundraiseContribution.objects.not_refunded()
+            UsdFundraiseContribution.objects.direct()
+            .not_refunded()
             .for_fundraises(fundraise_ids)
             .exclude_user(user_id)
             .sum_cents()
@@ -114,14 +116,20 @@ class OverviewMixin:
         }
 
     def _user_pool_contributions_breakdown(self, user_id: int) -> dict:
-        """RSC totals the user contributed to grant/RFP funding pools."""
+        """RSC and DAF (USD) totals the user gave to grant/RFP funding pools."""
         rsc, snapshot = self._sum_rsc_with_snapshot(
             Purchase.objects.for_user(user_id).funding_pool_contributions()
+        )
+        cents = (
+            UsdFundraiseContribution.objects.for_user(user_id)
+            .pool_gifts()
+            .not_refunded()
+            .sum_cents()
         )
         return {
             "rsc": round(rsc, 2),
             "rsc_usd_snapshot": round(snapshot, 2),
-            "usd": 0.0,
+            "usd": round(cents / 100, 2),
         }
 
     @staticmethod
@@ -170,6 +178,20 @@ class OverviewMixin:
                 "rsc_usd_snapshot": round(snapshot, 2),
                 "usd": 0.0,
             }
+
+        usd_qs = (
+            UsdFundraiseContribution.objects.for_user(user_id)
+            .pool_gifts()
+            .not_refunded()
+            .values("funding_pool_id")
+            .annotate(total_cents=Coalesce(Sum("amount_cents"), 0))
+        )
+        for row in usd_qs:
+            entry = result.setdefault(
+                row["funding_pool_id"],
+                {"rsc": 0.0, "rsc_usd_snapshot": 0.0, "usd": 0.0},
+            )
+            entry["usd"] = round(row["total_cents"] / 100, 2)
         return result
 
     def _matched_contributions_breakdown(
@@ -217,7 +239,8 @@ class OverviewMixin:
         )
 
         usd_qs = (
-            UsdFundraiseContribution.objects.for_user(user_id)
+            UsdFundraiseContribution.objects.direct()
+            .for_user(user_id)
             .not_refunded()
             .for_fundraises(fundraise_ids)
             .values("fundraise_id")

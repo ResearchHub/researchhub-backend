@@ -21,11 +21,19 @@ note read access can be narrower than org membership -- private notes must
 not leak version activity to the rest of the org -- and because autosave
 emits every couple of seconds while someone types, which only clients
 actually viewing the note should receive.
+
+Writes that add no ``NoteContent`` (a rename, a Details change) instead tell
+the org-wide room through ``notify_note_updated``.
 """
+
+import logging
 
 from django.db import transaction
 
+from note.related_models.note_model import Note
 from notification.services import NotificationService
+
+logger = logging.getLogger(__name__)
 
 # Channel-layer message type; Channels routes it to the consumer handler of
 # the same name.
@@ -76,4 +84,21 @@ class NoteVersionEventPublisher:
         """Publish the version event through the shared notification transport."""
         NotificationService(channel_layer=self._channel_layer).send_channel_message(
             note_group(note_id), {"type": EVENT_TYPE, "data": data}
+        )
+
+
+def notify_note_updated(note: Note) -> None:
+    """Tell an open notebook about a Details write or a rename, neither of
+    which adds a NoteContent.
+
+    Best-effort: an ownerless note has no org room, and the write is committed.
+    """
+    if note.organization_id is None:
+        return
+    try:
+        note.notify_note_updated_title()
+    except Exception:  # noqa: BLE001 - the write is already saved
+        logger.warning(
+            "could not publish note update after a Details change or rename",
+            exc_info=True,
         )

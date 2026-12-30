@@ -1,0 +1,18 @@
+Design a square icon image for a scientific request for proposals on ResearchHub. Partner sites show it small, beside the request's name, as the logo of a fundraising campaign, and also crop it to a circle.
+
+The request's topic: "{topic}"
+The request's title: "{title}"
+
+Subject:
+- {motif}
+- One clear subject, centred, filling about two thirds of the square, so it reads at 48 pixels wide and survives a circular crop. Nothing important near the corners.
+
+Style:
+- {background} No busy textures, vignettes, frames or borders.
+- A restrained palette of your choosing that suits the topic, {palette}, with strong contrast between the subject and the background.
+- Clean, modern, premium, editorial; flat or softly shaded, not a photo.
+
+Rules:
+- No text of any kind: no letters, numbers, words, labels, captions or watermarks.
+- Never draw a logo, emblem, monogram, crest, flag or brand mark, and no real person's likeness.
+- Nothing gory, frightening or medical-graphic; suggest the topic rather than depict injuries, needles or body fluids.

@@ -115,7 +115,7 @@ class CircleWalletClient:
     def webhook_subscriptions_api(self):
         if self._webhook_subscriptions_api is None:
             # Ensure the SDK is initialized (sets up circle_utils.CONF_CLIENT)
-            self.api_client
+            _ = self.api_client
             self._webhook_subscriptions_api = WebhookSubscriptionsApi(
                 circle_utils.CONF_CLIENT
             )

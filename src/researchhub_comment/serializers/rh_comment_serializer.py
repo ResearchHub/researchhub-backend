@@ -18,6 +18,10 @@ from review.serializers.review_serializer import DynamicReviewSerializer
 from user.serializers import DynamicUserSerializer
 from utils.http import get_user_from_request
 
+# Replies nest this many levels under a serialized comment, matching the web
+# thread; deeper replies load on request through that reply's detail endpoint.
+MAX_REPLY_DEPTH = 5
+
 
 class RhCommentSerializer(GenericReactionSerializer):
     class Meta:
@@ -55,6 +59,7 @@ class DynamicRhCommentSerializer(
     thread = SerializerMethodField()
     children_count = SerializerMethodField()
     children = SerializerMethodField()
+    hidden_replies_count = SerializerMethodField()
     purchases = SerializerMethodField()
     bounties = SerializerMethodField()
     user_vote = SerializerMethodField()
@@ -67,7 +72,9 @@ class DynamicRhCommentSerializer(
 
     def get_parent(self, comment):
         context = self.context
-        _context_fields = context.get("rhc_dcs_get_parent", {})
+        _context_fields = context.get(
+            "rhc_dcs_get_parent", {"_include_fields": ("id",)}
+        )
 
         if not comment.parent:
             return None
@@ -110,6 +117,16 @@ class DynamicRhCommentSerializer(
     def get_children_count(self, comment):
         return comment.children_count
 
+    def _get_reply_depth(self) -> int:
+        """Returns how many levels below the serialized root this comment sits."""
+        return self.context.get("rhc_dcs_get_children_depth", 0)
+
+    def get_hidden_replies_count(self, comment: RhCommentModel) -> int:
+        """Counts the replies, at every level, that the depth cap leaves out."""
+        if self._get_reply_depth() < MAX_REPLY_DEPTH:
+            return 0
+        return comment.get_total_children_count()
+
     def get_children(self, comment):
         context = self.context
         # If the view key does not exist, ensure VIEWSET.get_serializer_context()
@@ -119,23 +136,16 @@ class DynamicRhCommentSerializer(
         _filter_fields = _context_fields.get("_filter_fields", {})
         _select_related_fields = _context_fields.get("_select_related_fields", [])
         _prefetch_related_fields = _context_fields.get("_prefetch_related_fields", [])
-        max_depth = context.get("rhc_dcs_get_children_max_depth", 3)
-        depth_key = f"rhc_dcs_get_children_{comment.thread.id}_depth"
-        relative_depth_key = f"relative_depth_{comment.id}"
-        depth_context = context.get(depth_key, None)
+        depth = self._get_reply_depth()
+        # A reply listed as its own page entry would repeat its subtree, which
+        # every ancestor on the page already nests.
+        is_listed_reply = (
+            depth == 0
+            and comment.parent_id is not None
+            and getattr(view, "action", None) == "list"
+        )
 
-        if not depth_context:
-            depth_context = {}
-            context[depth_key] = depth_context
-
-        parent = comment.parent
-        if relative_depth_key not in depth_context:
-            parent_key = f"relative_depth_{parent.id}" if parent else None
-            depth_context[relative_depth_key] = depth_context.get(parent_key, 0) + 1
-        else:
-            depth_context[relative_depth_key] += 1
-
-        if depth_context[relative_depth_key] >= max_depth:
+        if depth >= MAX_REPLY_DEPTH or is_listed_reply:
             return []
 
         if view:
@@ -148,7 +158,7 @@ class DynamicRhCommentSerializer(
                 *_prefetch_related_fields
             ),
             many=True,
-            context=context,
+            context={**context, "rhc_dcs_get_children_depth": depth + 1},
             **_context_fields,
         )
         return serializer.data

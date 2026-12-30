@@ -378,6 +378,7 @@ class TrackEventDecoratorTests(TestCase):
             {
                 "purchase_id": 1011,
                 "amount": "250.00",
+                "amount_currency": "RSC",
                 "content_type": "funding_pool",
                 "object_id": 808,
             },

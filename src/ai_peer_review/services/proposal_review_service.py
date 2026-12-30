@@ -1,4 +1,6 @@
+import hashlib
 import logging
+import re
 import time
 
 from django.db import transaction
@@ -44,6 +46,16 @@ def get_proposal_markdown(unified_document: ResearchhubUnifiedDocument) -> str:
     if md:
         return md
     return (post.renderable_text or post.title or "").strip()
+
+
+def proposal_input_hash(proposal_text: str) -> str:
+    """
+    Fingerprint of the proposal text a run reads. Runs of spaces and line
+    breaks count as one space, so re-pasting or reformatting the same text
+    does not trigger a run; any change of words does.
+    """
+    normalized = re.sub(r"\s+", " ", proposal_text).strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def reset_proposal_review_for_rerun(review: ProposalReview) -> None:
@@ -157,6 +169,7 @@ def _run_proposal_review(review_id: int) -> None:
         review.result_data = review_dict
         review.llm_model = llm.model_id
         review.processing_time = elapsed
+        review.last_input_hash = proposal_input_hash(proposal_text)
         review.progress = 100
         review.current_step = "Complete"
         review.save()
@@ -170,9 +183,9 @@ def _run_proposal_review(review_id: int) -> None:
         else:
 
             def _enqueue_key_insights(ud_id=review.unified_document_id):
-                from ai_peer_review.tasks import auto_run_proposal_key_insights_for_ud
+                from ai_peer_review.tasks import schedule_key_insights_for_ud
 
-                auto_run_proposal_key_insights_for_ud.delay(ud_id, force=True)
+                schedule_key_insights_for_ud(ud_id)
 
             transaction.on_commit(_enqueue_key_insights)
         FundingCacheMixin.invalidate_funding_feed_cache()

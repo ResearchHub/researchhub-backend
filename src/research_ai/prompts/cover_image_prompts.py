@@ -81,6 +81,28 @@ class CoverImagePrompts:
         "organization appears only as its name in plain type."
     )
 
+    # The square icon has no text, so it needs a subject the topic suggests.
+    SQUARE_MOTIFS = (
+        "A single bold, simple illustration of an object or creature that "
+        "stands for the topic.",
+        "A single bold abstract form inspired by the topic.",
+        "A minimal, iconic line illustration that suggests the topic.",
+        "A few large, simple geometric shapes arranged to suggest the topic.",
+    )
+    SQUARE_PALETTES = (
+        "dark and deep, with a light subject",
+        "light and airy, with a dark subject",
+        "built around one bold, saturated hue",
+        "of warm, earthy tones",
+        "of cool, muted tones",
+        "of two strongly contrasting hues",
+    )
+    SQUARE_BACKGROUNDS = (
+        "A flat, plain background.",
+        "A background of one very soft, barely visible gradient.",
+        "A flat background with one large, faint circle behind the subject.",
+    )
+
     @staticmethod
     def format_usd_compact(amount: Decimal) -> str:
         """``23000`` -> ``"$23K"``, ``1500000`` -> ``"$1.5M"``, ``900`` -> ``"$900"``"""
@@ -147,4 +169,24 @@ class CoverImagePrompts:
             # With a logo, the palette is chosen to suit it instead.
             palette="" if has_logo else f", {rng.choice(cls.PALETTES)}",
             logo_rule=cls.LOGO_RULE if has_logo else cls.NO_LOGO_RULE,
+        )
+
+    @classmethod
+    def build_square(
+        cls,
+        *,
+        title: str,
+        topic: str = "",
+        rng: random.Random | None = None,
+    ) -> str:
+        """The prompt for a square, text-free icon of an RFP, for partner sites
+        that show one beside its name, its art direction picked with ``rng``."""
+        rng = rng or random.Random()
+        title = cls.quoted(title)
+        return load_template("cover_image_square.txt").format(
+            topic=cls.quoted(topic) or title,
+            title=title,
+            motif=rng.choice(cls.SQUARE_MOTIFS),
+            background=rng.choice(cls.SQUARE_BACKGROUNDS),
+            palette=rng.choice(cls.SQUARE_PALETTES),
         )

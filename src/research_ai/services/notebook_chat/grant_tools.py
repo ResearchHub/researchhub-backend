@@ -8,11 +8,11 @@ from note.services.grant_selection_service import (
     select_grant,
     selectable_grants,
 )
+from note.services.note_events import notify_note_updated
 from purchase.models import Grant
 from purchase.services.grant_search_service import GrantSearchService
 from research_ai.constants import BASE_FRONTEND_URL
 from research_ai.services.agent import Tool, Toolset
-from research_ai.services.note_tools import notify_note_updated
 from researchhub_document.related_models.constants.document_type import PREREGISTRATION
 
 logger = logging.getLogger(__name__)
@@ -505,4 +505,4 @@ class SelectedRFPToolset:
             )
         except Note.DoesNotExist:
             return None
-        return note if note.permissions.has_user(self._user) else None
+        return note if note.is_readable_by(self._user) else None

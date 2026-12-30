@@ -1,11 +1,14 @@
+import io
 import json
 import time
 from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.contenttypes.models import ContentType
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from PIL import Image
 from rest_framework.test import APIClient
 
 from purchase.models import Balance
@@ -13,10 +16,12 @@ from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from reputation.distributions import Distribution as Dist
 from reputation.distributor import Distributor
 from reputation.models import Distribution, Withdrawal
-from user.models import UserVerification
+from user.models import Organization, UserVerification
 from user.serializers import (
+    AuthorEditableSerializer,
     AuthorSerializer,
     DynamicUserSerializer,
+    OrganizationSerializer,
     UserEditableSerializer,
     UserSerializer,
 )
@@ -66,6 +71,165 @@ class UserSerializersTests(TestCase):
 
         # Assert
         self.assertFalse(serializer.data["is_verified"])
+
+    def test_dynamic_serializer_ships_only_included_fields_in_order(self):
+        # Act
+        data = DynamicUserSerializer(
+            self.user, _include_fields=("last_name", "id", "first_name")
+        ).data
+
+        # Assert
+        self.assertEqual(list(data), ["id", "first_name", "last_name"])
+        self.assertEqual(data["first_name"], self.user.public_first_name)
+
+    def test_dynamic_serializer_excludes_from_included_fields(self):
+        # Act
+        data = DynamicUserSerializer(
+            self.user,
+            _include_fields=("id", "first_name"),
+            _exclude_fields=("first_name",),
+        ).data
+
+        # Assert
+        self.assertEqual(list(data), ["id"])
+
+
+def _image_upload(image_format, name="blob", content_type="image/png"):
+    buffer = io.BytesIO()
+    Image.new("RGB", (1, 1)).save(buffer, format=image_format)
+    return SimpleUploadedFile(name, buffer.getvalue(), content_type=content_type)
+
+
+class AuthorEditableSerializerProfileImageTests(TestCase):
+    def setUp(self):
+        self.author = create_user().author_profile
+
+    def _validate(self, profile_image):
+        serializer = AuthorEditableSerializer(
+            self.author, data={"profile_image": profile_image}, partial=True
+        )
+        return serializer.is_valid(), serializer
+
+    def test_accepts_supported_formats_named_and_typed_by_content(self):
+        cases = [
+            ("PNG", ".png", "image/png"),
+            ("JPEG", ".jpg", "image/jpeg"),
+            ("GIF", ".gif", "image/gif"),
+            ("WEBP", ".webp", "image/webp"),
+        ]
+        for image_format, extension, content_type in cases:
+            with self.subTest(image_format=image_format):
+                # Arrange
+                upload = _image_upload(
+                    image_format, name="spam.html", content_type="text/html"
+                )
+
+                # Act
+                is_valid, serializer = self._validate(upload)
+
+                # Assert
+                self.assertTrue(is_valid, serializer.errors)
+                profile_image = serializer.validated_data["profile_image"]
+                self.assertTrue(profile_image.name.endswith(extension))
+                self.assertEqual(profile_image.content_type, content_type)
+                self.assertEqual(profile_image.tell(), 0)
+
+    def test_accepts_multi_picture_jpeg_as_jpeg(self):
+        # Arrange
+        buffer = io.BytesIO()
+        frames = [Image.new("RGB", (1, 1), color) for color in ("red", "blue")]
+        frames[0].save(buffer, format="MPO", save_all=True, append_images=frames[1:])
+        upload = SimpleUploadedFile(
+            "photo.jpg", buffer.getvalue(), content_type="image/jpeg"
+        )
+
+        # Act
+        is_valid, serializer = self._validate(upload)
+
+        # Assert
+        self.assertTrue(is_valid, serializer.errors)
+        profile_image = serializer.validated_data["profile_image"]
+        self.assertTrue(profile_image.name.endswith(".jpg"))
+        self.assertEqual(profile_image.content_type, "image/jpeg")
+
+    def test_rejects_html_disguised_as_image(self):
+        # Arrange
+        upload = SimpleUploadedFile(
+            "avatar.png", b"<html><body>spam</body></html>", content_type="image/png"
+        )
+
+        # Act
+        is_valid, serializer = self._validate(upload)
+
+        # Assert
+        self.assertFalse(is_valid)
+        self.assertIn("profile_image", serializer.errors)
+
+    def test_rejects_unsupported_image_format(self):
+        # Arrange
+        upload = _image_upload("BMP", name="avatar.bmp", content_type="image/bmp")
+
+        # Act
+        is_valid, serializer = self._validate(upload)
+
+        # Assert
+        self.assertFalse(is_valid)
+        self.assertIn("profile_image", serializer.errors)
+
+    def test_accepts_null_to_clear_profile_image(self):
+        # Act
+        is_valid, serializer = self._validate(None)
+
+        # Assert
+        self.assertTrue(is_valid, serializer.errors)
+        self.assertIsNone(serializer.validated_data["profile_image"])
+
+
+class OrganizationSerializerCoverImageTests(TestCase):
+    def setUp(self):
+        self.organization = Organization.objects.create(
+            name="Test Org", slug="test-org-cover-image"
+        )
+
+    def _validate(self, cover_image):
+        serializer = OrganizationSerializer(
+            self.organization, data={"cover_image": cover_image}, partial=True
+        )
+        return serializer.is_valid(), serializer
+
+    def test_accepts_image_named_and_typed_by_content(self):
+        # Arrange
+        upload = _image_upload("PNG", name="spam.html", content_type="text/html")
+
+        # Act
+        is_valid, serializer = self._validate(upload)
+
+        # Assert
+        self.assertTrue(is_valid, serializer.errors)
+        cover_image = serializer.validated_data["cover_image"]
+        self.assertTrue(cover_image.name.endswith(".png"))
+        self.assertEqual(cover_image.content_type, "image/png")
+
+    def test_rejects_html_disguised_as_image(self):
+        # Arrange
+        upload = SimpleUploadedFile(
+            "cover.png", b"<html><body>spam</body></html>", content_type="image/png"
+        )
+
+        # Act
+        is_valid, serializer = self._validate(upload)
+
+        # Assert
+        self.assertFalse(is_valid)
+        self.assertIn("cover_image", serializer.errors)
+
+    def test_accepts_null_to_clear_cover_image(self):
+        # Act
+        is_valid, serializer = self._validate(None)
+
+        # Assert
+        self.assertTrue(is_valid, serializer.errors)
+        self.assertIsNone(serializer.validated_data["cover_image"])
 
 
 class UserBalancesSerializerTests(TestCase):

@@ -73,6 +73,12 @@ class Note(DefaultModel):
     def __str__(self):
         return f"Id: {self.id}, Title: {self.title}"
 
+    def is_readable_by(self, user) -> bool:
+        """Permission holders, plus moderators and hub editors."""
+        if self.permissions.has_user(user):
+            return True
+        return user.is_moderator_or_editor()
+
     @property
     def ordered_authors(self) -> list[Author]:
         """Return credited authors in byline order, excluding removed ones."""
@@ -194,10 +200,12 @@ class NoteContent(models.Model):
     CREATED_VIA_EDITOR = "editor"
     CREATED_VIA_AGENT = "agent"
     CREATED_VIA_SYSTEM = "system"
+    CREATED_VIA_MCP = "mcp"
     CREATED_VIA_CHOICES = [
         (CREATED_VIA_EDITOR, CREATED_VIA_EDITOR),
         (CREATED_VIA_AGENT, CREATED_VIA_AGENT),
         (CREATED_VIA_SYSTEM, CREATED_VIA_SYSTEM),
+        (CREATED_VIA_MCP, CREATED_VIA_MCP),
     ]
 
     created_date = models.DateTimeField(auto_now_add=True)

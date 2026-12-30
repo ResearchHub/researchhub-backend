@@ -44,18 +44,27 @@ class ReviewAssessedOnPurchaseSignalTests(TestCase):
         self.review.refresh_from_db()
         self.assertTrue(self.review.is_assessed)
 
-    @patch("ai_peer_review.tasks.auto_run_proposal_key_insights_for_ud.delay")
-    def test_foundation_purchase_enqueues_key_insights_with_force_true(self, mock_ki):
+    @patch("ai_peer_review.tasks.schedule_key_insights_for_ud")
+    def test_foundation_purchase_schedules_key_insights(self, mock_ki):
         with self.captureOnCommitCallbacks(execute=True):
             self._create_purchase(self.foundation)
-        mock_ki.assert_called_once_with(
-            self.paper.unified_document_id,
-            force=True,
-        )
+        mock_ki.assert_called_once_with(self.paper.unified_document_id)
 
     def test_non_foundation_purchase_does_not_mark_assessed(self):
         other = create_random_default_user("tipper")
         self._create_purchase(other)
+        self.review.refresh_from_db()
+        self.assertFalse(self.review.is_assessed)
+
+    def test_fallback_account_purchase_does_not_mark_assessed(self):
+        # Arrange
+        bank = create_user(email="bank@researchhub.com")
+        self.foundation.delete()
+
+        # Act
+        self._create_purchase(bank)
+
+        # Assert
         self.review.refresh_from_db()
         self.assertFalse(self.review.is_assessed)
 
@@ -128,15 +137,12 @@ class ReviewAssessedOnBountyAwardSignalTests(TestCase):
         self.review.refresh_from_db()
         self.assertTrue(self.review.is_assessed)
 
-    @patch("ai_peer_review.tasks.auto_run_proposal_key_insights_for_ud.delay")
-    def test_bounty_award_enqueues_key_insights_with_force_true(self, mock_ki):
+    @patch("ai_peer_review.tasks.schedule_key_insights_for_ud")
+    def test_bounty_award_schedules_key_insights(self, mock_ki):
         solution = self._create_solution()
         with self.captureOnCommitCallbacks(execute=True):
             solution.award(amount=100)
-        mock_ki.assert_called_once_with(
-            self.paper.unified_document_id,
-            force=True,
-        )
+        mock_ki.assert_called_once_with(self.paper.unified_document_id)
 
     def test_submitted_solution_does_not_mark_assessed(self):
         self._create_solution()

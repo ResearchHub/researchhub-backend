@@ -1,7 +1,7 @@
 from typing import Any, NamedTuple
 
 from django.contrib.contenttypes.models import ContentType
-from django.db.models import Count, QuerySet
+from django.db.models import Count, Prefetch, QuerySet
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.request import Request
@@ -13,7 +13,7 @@ from feed.serializers import ModeratorFeedEntrySerializer
 from feed.views.common import FeedPagination as BaseFeedPagination
 from feed.views.feed_view_mixin import FeedViewMixin
 from paper.related_models.paper_model import Paper
-from purchase.models import Grant
+from purchase.models import FundingPool, Grant
 from researchhub_document.related_models.constants.document_type import (
     DISCUSSION,
     PREREGISTRATION,
@@ -156,9 +156,12 @@ class ModeratorFeedViewSet(FeedViewMixin, GenericViewSet):
                     "created_by",
                     "created_by__author_profile",
                     "unified_document",
-                    "funding_pool",
                 )
                 .prefetch_related(
+                    Prefetch(
+                        "funding_pool",
+                        queryset=FundingPool.objects.with_daf_totals(),
+                    ),
                     "contacts",
                     "contacts__author_profile",
                     "unified_document__posts",

@@ -86,9 +86,8 @@ def get_token_config(token, network="ethereum"):
 
 def get_token_address_choices():
     choices = []
-    for token in TOKENS:
-        for network in TOKENS[token]:
-            config = TOKENS[token][network]
+    for networks in TOKENS.values():
+        for network, config in networks.items():
             choices.append(
                 (config["contract_address"], f"{config['name']} address ({network})")
             )

@@ -1,13 +1,15 @@
 import json
+from functools import partial
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from rest_framework import status
 
 from purchase.models import Wallet
 from reputation.models import Deposit
+from utils.test_helpers import run_concurrently
 
 User = get_user_model()
 
@@ -582,6 +584,45 @@ def _make_outbound_payload(
         "timestamp": "2026-01-01T00:01:00.000Z",
         "version": 2,
     }
+
+
+class TestCircleWebhookConcurrency(TransactionTestCase):
+    @patch("purchase.views.circle_webhook_view.dispatch_sweep")
+    @patch("purchase.views.circle_webhook_view.is_rsc_token", return_value=True)
+    @patch(
+        "purchase.views.circle_webhook_view.verify_webhook_signature", return_value=True
+    )
+    def test_simultaneous_completed_webhooks_credit_once(
+        self, _mock_verify, _mock_is_rsc_token, mock_dispatch
+    ):
+        # Arrange
+        user = User.objects.create_user(username="depositor")
+        Wallet.objects.create(
+            user=user,
+            circle_base_wallet_id="circle-wallet-base-abc",
+            wallet_type=Wallet.WALLET_TYPE_CIRCLE,
+        )
+
+        def post(state):
+            return Client().post(
+                reverse("circle_webhook"),
+                data=json.dumps(_make_payload(state=state)),
+                content_type="application/json",
+                headers={
+                    "X-Circle-Signature": "valid-sig",
+                    "X-Circle-Key-Id": "key-001",
+                },
+            )
+
+        post("INITIATED")
+
+        # Act
+        responses = run_concurrently(*[partial(post, "COMPLETED")] * 2)
+
+        # Assert
+        self.assertEqual([response.status_code for response in responses], [200, 200])
+        self.assertEqual(user.get_balance(), 100)
+        mock_dispatch.assert_called_once()
 
 
 class TestCircleOutboundWebhook(TestCase):

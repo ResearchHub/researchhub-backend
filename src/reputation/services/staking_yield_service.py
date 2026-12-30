@@ -16,6 +16,7 @@ from reputation.distributions import create_staking_yield_distribution
 from reputation.distributor import Distributor
 from reputation.related_models.staking_global_snapshot import StakingGlobalSnapshot
 from reputation.related_models.staking_user_snapshot import StakingUserSnapshot
+from reputation.related_models.staking_yield_prepayment import StakingYieldPrepayment
 from reputation.related_models.staking_yield_record import StakingYieldRecord
 from reputation.services.rsc_supply_service import RscSupplyService
 
@@ -349,15 +350,20 @@ class StakingYieldService:
         return raw.quantize(QUANTIZE_8, rounding=ROUND_DOWN)
 
     @staticmethod
-    def create_yield_distribution(user, accrual):
+    def create_yield_distribution(user, accrual, amount=None):
         """Create a locked STAKING_YIELD distribution for the given accrual.
 
-        Returns the Distribution record, or None if yield is zero.
+        `amount` defaults to the accrual's full yield; pass the part not
+        covered by a prepayment to pay only that.
+
+        Returns the Distribution record, or None if the amount is zero.
         """
-        if accrual.yield_amount <= 0:
+        if amount is None:
+            amount = accrual.yield_amount
+        if amount <= 0:
             return None
 
-        distribution = create_staking_yield_distribution(accrual.yield_amount)
+        distribution = create_staking_yield_distribution(amount)
         distributor = Distributor(
             distribution,
             user,
@@ -367,6 +373,32 @@ class StakingYieldService:
         )
         record = distributor.distribute_locked_balance()
         return record
+
+    @staticmethod
+    def apply_prepayment(user, yield_record):
+        """Cover as much of the record's yield as the user's prepayment allows.
+
+        Must run inside the transaction that saves `yield_record`, so the
+        drawdown and the record commit or roll back together. Sets
+        `prepayment` and `prepaid_amount` on the record (unsaved) and returns
+        the amount still to be paid as a distribution.
+        """
+        prepayment = (
+            StakingYieldPrepayment.objects.select_for_update()
+            .filter(user=user, remaining_amount__gt=0)
+            .order_by("created_date", "id")
+            .first()
+        )
+        if prepayment is None:
+            return yield_record.yield_amount
+
+        covered = min(prepayment.remaining_amount, yield_record.yield_amount)
+        prepayment.remaining_amount -= covered
+        prepayment.save(update_fields=["remaining_amount", "updated_date"])
+
+        yield_record.prepayment = prepayment
+        yield_record.prepaid_amount = covered
+        return yield_record.yield_amount - covered
 
     @staticmethod
     def create_daily_snapshots(accrual_date):
@@ -512,8 +544,11 @@ class StakingYieldService:
                     },
                 )
 
-                if yield_record.distribution_id is not None:
-                    continue  # already paid
+                if (
+                    yield_record.distribution_id is not None
+                    or yield_record.prepayment_id is not None
+                ):
+                    continue  # already paid, or covered by a prepayment
 
                 yield_record.yield_amount = daily_yield
 
@@ -521,8 +556,9 @@ class StakingYieldService:
                     yield_record.save()
                     continue
 
+                amount_due = StakingYieldService.apply_prepayment(user, yield_record)
                 record = StakingYieldService.create_yield_distribution(
-                    user, yield_record
+                    user, yield_record, amount=amount_due
                 )
                 if record:
                     yield_record.distribution = record

@@ -1,13 +1,13 @@
 from django.contrib.contenttypes.models import ContentType
-from django.core.paginator import Paginator
+from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
 from django.db.models import Count
 from django.db.models.query_utils import Q
 from django.utils.dateparse import parse_datetime
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from hub.models import Hub
+from hub.permissions import IsModerator
 from reputation.models import Contribution
 from researchhub_access_group.constants import (
     ASSISTANT_EDITOR,
@@ -43,10 +43,28 @@ def resolve_timeframe_for_contribution(start_date, end_date, query_key=None):
     return date_frame
 
 
+MAX_ACTIVE_CONTRIBUTOR_USER_IDS = 50
+
+
 @api_view(http_method_names=["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsModerator])
 def get_hub_active_contributors(request):
-    user_ids = request.GET.get("userIds", "").split(",")
+    try:
+        user_ids = [
+            int(user_id)
+            for user_id in request.GET.get("userIds", "").split(",")
+            if user_id.strip()
+        ]
+    except ValueError:
+        return Response({"detail": "userIds must be integers."}, status=400)
+    if len(user_ids) > MAX_ACTIVE_CONTRIBUTOR_USER_IDS:
+        return Response(
+            {
+                "detail": f"At most {MAX_ACTIVE_CONTRIBUTOR_USER_IDS} userIds "
+                "are allowed."
+            },
+            status=400,
+        )
     start_date = request.GET.get("startDate", None)
     end_date = request.GET.get("endDate", None)
 
@@ -61,7 +79,9 @@ def get_hub_active_contributors(request):
     current_active_contributors = {}
     previous_active_contributors = {}
     for user_id in user_ids:
-        user = User.objects.get(id=user_id)
+        user = User.objects.filter(id=user_id).first()
+        if user is None:
+            continue
 
         hub_content_type = ContentType.objects.get_for_model(Hub)
         target_permissions = user.permissions.filter(
@@ -116,7 +136,7 @@ def get_hub_active_contributors(request):
 
 
 @api_view(http_method_names=["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsModerator])
 def get_editors_by_contributions(request):
     editor_qs = User.objects.filter(
         permissions__isnull=False,
@@ -186,7 +206,10 @@ def get_editors_by_contributions(request):
         10,  # page size
     )
     curr_page_number = request.GET.get("page") or 1
-    curr_pagation = paginator.page(curr_page_number)
+    try:
+        curr_pagation = paginator.page(curr_page_number)
+    except EmptyPage, PageNotAnInteger:
+        return Response({"detail": "Invalid page."}, status=404)
 
     return Response(
         {

@@ -44,6 +44,23 @@ class AgentConversationService:
     def add_human_message(
         self, conversation: AgentConversation, content: str
     ) -> AgentConversationMessage:
+        return self._add_message(
+            conversation, AgentConversationMessage.Role.USER, content
+        )
+
+    def add_assistant_message(
+        self, conversation: AgentConversation, content: str
+    ) -> AgentConversationMessage:
+        """Add a reply the server wrote: no execution made it, and no turn's
+        context holds it."""
+        return self._add_message(
+            conversation, AgentConversationMessage.Role.ASSISTANT, content
+        )
+
+    @staticmethod
+    def _add_message(
+        conversation: AgentConversation, role: str, content: str
+    ) -> AgentConversationMessage:
         with transaction.atomic():
             locked = AgentConversation.objects.select_for_update().get(
                 id=conversation.id
@@ -51,7 +68,7 @@ class AgentConversationService:
             message = AgentConversationMessage.objects.create(
                 conversation=locked,
                 sequence=locked.next_chat_sequence,
-                role=AgentConversationMessage.Role.USER,
+                role=role,
                 content=content,
             )
             locked.next_chat_sequence += 1

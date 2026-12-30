@@ -46,7 +46,7 @@ class DynamicReviewSerializer(
         from researchhub_document.serializers import DynamicUnifiedDocumentSerializer
 
         context = self.context
-        _context_fields = context.get("rev_drs_get_created_by", {})
+        _context_fields = context.get("rev_drs_get_unified_document", {})
         serializer = DynamicUnifiedDocumentSerializer(
             obj.unified_document, context=context, **_context_fields
         )

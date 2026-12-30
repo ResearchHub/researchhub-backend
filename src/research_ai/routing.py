@@ -11,4 +11,8 @@ websocket_urlpatterns = [
         r"ws/assistant/chats/(?P<conversation_id>[0-9]+)/$",
         consumers.AssistantChatConsumer.as_asgi(),
     ),
+    re_path(
+        r"ws/recruiting/chats/(?P<conversation_id>[0-9]+)/$",
+        consumers.RecruitingChatConsumer.as_asgi(),
+    ),
 ]

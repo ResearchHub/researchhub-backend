@@ -18,6 +18,10 @@ from user.serializers import DynamicUserSerializer, UserSerializer
 
 logger = logging.getLogger(__name__)
 
+# Set in the serializer context while a unified document's documents are being
+# embedded, so a nested unified document can tell it is inside that payload.
+EMBEDDING_DOCUMENTS_CONTEXT_KEY = "_doc_duds_embedding_documents"
+
 
 class ResearchhubUnifiedDocumentSerializer(ModelSerializer):
     class Meta:
@@ -110,8 +114,22 @@ class DynamicUnifiedDocumentSerializer(DynamicModelFieldSerializer):
         return []
 
     def get_documents(self, unified_doc):
+        """Embed the document's posts or paper, one level deep.
+
+        The embedded serializers share this context, and several of their
+        fields lead back here: a post's own ``unified_document``, and the
+        unified document of each of its reviews and bounties. With no context
+        entry narrowing those fields the serializers call each other until the
+        interpreter runs out of stack. So a call made while another one is
+        embedding documents returns only their ids.
+        """
         context = self.context
-        _context_fields = context.get("doc_duds_get_documents", {})
+        is_nested = context.get(EMBEDDING_DOCUMENTS_CONTEXT_KEY, False)
+        if is_nested:
+            _context_fields = {"_include_fields": ["id"]}
+        else:
+            _context_fields = context.get("doc_duds_get_documents", {})
+            context[EMBEDDING_DOCUMENTS_CONTEXT_KEY] = True
         doc_type = unified_doc.document_type
         try:
             if doc_type in RESEARCHHUB_POST_DOCUMENT_TYPES:
@@ -129,6 +147,9 @@ class DynamicUnifiedDocumentSerializer(DynamicModelFieldSerializer):
                 "Failed to serialize documents for unified document %s", unified_doc.id
             )
             return None
+        finally:
+            if not is_nested:
+                context.pop(EMBEDDING_DOCUMENTS_CONTEXT_KEY, None)
 
     def get_document_filter(self, unified_doc):
         from researchhub_document.serializers import DynamicDocumentFilterSerializer

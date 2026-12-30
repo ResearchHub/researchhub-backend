@@ -110,3 +110,52 @@ class ModeratorTests(TestCase):
         rows = response.data.get("results", response.data)
         self.assertTrue(rows)
         self.assertNotIn("research_ai_tier", rows[0])
+
+
+class ModeratorViewWriteLockTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.target = create_user(email="victim@example.com")
+
+    def test_nobody_can_write_users_through_moderator_view(self):
+        # Arrange
+        editor, _ = create_hub_editor("modview_writer", "Editor Hub")
+        moderator = create_user(email="mod_writer@example.com", moderator=True)
+        url = f"/api/moderator/{self.target.id}/"
+
+        for actor in (editor, moderator):
+            with self.subTest(actor=actor.email):
+                self.client.force_authenticate(user=actor)
+
+                # Act
+                responses = [
+                    self.client.patch(url, {"email": "attacker@example.com"}),
+                    self.client.put(url, {"email": "attacker@example.com"}),
+                    self.client.delete(url),
+                    self.client.post("/api/moderator/", {"email": "new@example.com"}),
+                ]
+
+                # Assert
+                for response in responses:
+                    self.assertEqual(
+                        response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED
+                    )
+
+        self.target.refresh_from_db()
+        self.assertEqual(self.target.email, "victim@example.com")
+        self.assertFalse(self.target.is_removed)
+
+    def test_only_moderators_can_list_users(self):
+        # Arrange
+        editor, _ = create_hub_editor("modview_lister", "Editor Hub")
+        moderator = create_user(email="mod_lister@example.com", moderator=True)
+
+        # Act
+        self.client.force_authenticate(user=editor)
+        editor_response = self.client.get("/api/moderator/")
+        self.client.force_authenticate(user=moderator)
+        moderator_response = self.client.get("/api/moderator/")
+
+        # Assert
+        self.assertEqual(editor_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(moderator_response.status_code, status.HTTP_200_OK)

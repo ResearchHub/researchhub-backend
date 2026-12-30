@@ -94,6 +94,7 @@ class AvailableModelsTests(SimpleTestCase):
         expected = {
             "claude_platform:claude-opus-5-5": ("adaptive",),
             "openrouter:openai/gpt-6.1-sol": ("adaptive",),
+            "openrouter:google/gemini-4-neon": ("adaptive",),
             "openrouter:x-ai/grok-4.7": ("adaptive",),
             "openrouter:meta/muse-spark-1.3": ("adaptive",),
             "openrouter:xiaomi/mimo-v2.6-pro": ("adaptive", "disabled"),
@@ -174,6 +175,7 @@ class AvailableModelsTests(SimpleTestCase):
             [
                 "claude_platform:claude-opus-5-5",
                 "openrouter:openai/gpt-6.1-sol",
+                "openrouter:google/gemini-4-neon",
                 "openrouter:x-ai/grok-4.7",
                 "openrouter:meta/muse-spark-1.3",
                 "openrouter:moonshotai/kimi-k3.1-pro",

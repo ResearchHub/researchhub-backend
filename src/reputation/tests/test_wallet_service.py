@@ -415,12 +415,13 @@ class TestWalletService(TestCase):
         # Mock invalid API response
         invalid_response = Mock()
         invalid_response.json.return_value = {"result": "invalid_hex"}
+        self.mock_requests_get.side_effect = None
         self.mock_requests_get.return_value = invalid_response
 
         amount = Decimal("100.0")
 
         # Act & Assert
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             WalletService._burn_tokens_from_hot_wallet(amount, "BASE")
         mock_logger.exception.assert_called()
 

@@ -194,7 +194,7 @@ class FundingPoolServiceTests(TestCase):
             )
         self.assertEqual(str(ctx.exception), "Funding pool is not open")
 
-    def test_create_contribution_rejects_usd(self):
+    def test_create_contribution_rejects_usd_without_fund(self):
         # Arrange
         contributor = create_random_authenticated_user("usd_pool_contributor")
 
@@ -203,7 +203,9 @@ class FundingPoolServiceTests(TestCase):
             self.service.create_contribution(
                 contributor, self.pool, Decimal(100), currency="USD"
             )
-        self.assertIn("Only RSC", str(ctx.exception))
+        self.assertEqual(
+            str(ctx.exception), "origin_fund_id is required for USD contributions"
+        )
 
     def test_distribute_to_open_proposal_fundraise(self):
         # Arrange

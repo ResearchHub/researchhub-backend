@@ -265,7 +265,7 @@ class ReferralMetricsService:
             user_data = {
                 "user_id": signup.referred.id,
                 "username": signup.referred.username,
-                "full_name": signup.referred.full_name(),
+                "full_name": signup.referred.public_full_name,
                 "author_id": self._get_author_id(signup.referred),
                 "profile_image": self._get_user_profile_image(signup.referred),
                 "signup_date": signup.signup_date,
@@ -352,7 +352,7 @@ class ReferralMetricsService:
             referrer_details = {
                 "user_id": referrer.id,
                 "username": referrer.username,
-                "full_name": referrer.full_name(),
+                "full_name": referrer.public_full_name,
                 "author_id": self._get_author_id(referrer),
                 "profile_image": self._get_user_profile_image(referrer),
                 "signup_date": referral_signup.signup_date,  # when user was referred

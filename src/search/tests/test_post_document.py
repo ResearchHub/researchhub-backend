@@ -92,6 +92,25 @@ class PostDocumentTests(TestCase):
             [second.full_name, first.full_name],
         )
 
+    def test_suggestion_phrases_use_the_creators_profile_name(self):
+        """The signup name must not make a post findable by search."""
+        # Arrange
+        self.user.first_name = "Signup"
+        self.user.last_name = "Name"
+        self.user.save(update_fields=["first_name", "last_name"])
+        author = self.user.author_profile
+        author.first_name = "Public"
+        author.last_name = "Alias"
+        author.save(update_fields=["first_name", "last_name"])
+        post = self._create_post("Named Post")
+
+        # Act
+        phrases = self.document.prepare_suggestion_phrases(post)["input"]
+
+        # Assert
+        self.assertIn("Public Alias", phrases)
+        self.assertNotIn("Signup Name", phrases)
+
     def test_should_index_object_excludes_private_unified_document(self):
         post = self._create_post("Private Post")
         post.unified_document.is_public = False

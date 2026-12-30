@@ -7,13 +7,13 @@ requires-python = ">=3.14,<3.15"
 authors = [{ name = "ResearchHub", email = "dev@researchhub.com" }]
 dependencies = [
     "anthropic[aws]>=0.120.0",
-    "arxiv>=1.4.8,<2.0.0",
+    "arxiv>=1.4.8,<5.0.0",
     "atproto>=0.0.70",
     "authlib>=1.9.1,<2.0.0",
     "beautifulsoup4==4.12.2",
     "bm25s>=0.3.11,<0.4",
     "boto3>=1.43.38,<2",
-    "braintrust==0.39.0",
+    "braintrust==0.58.0",
     "cdp-sdk==1.44.0",
     "celery-redbeat>=2.4.2,<3",
     "celery==5.6.3",
@@ -21,7 +21,7 @@ dependencies = [
     "channels>=4.1.0,<5.0.0",
     "circle-developer-controlled-wallets>=9.2.0,<10.0.0",
     "cloudscraper>=1.2.60,<2.0.0",
-    "dj-rest-auth[with-mfa,with-social]>=7.0.2,<8.0.0",
+    "dj-rest-auth[with-mfa,with-passkeys,with-social]>=7.3.2,<8.0.0",
     "django-allauth>=65.19.5,<66",
     "django-celery-results==2.6.0",
     "django-cors-headers>=4.9.0,<5",
@@ -36,20 +36,20 @@ dependencies = [
     "django-silk>=5.6.0,<6",
     "django-simple-history>=3.13.0,<4",
     "django-storages==1.14.6",
-    "django==6.1.2",
+    "django==6.1.4",
     "djangorestframework==3.18.3",
     "elastic-apm>=6.26.2,<7",
     "flower>=2.2.0,<3",
     "httpx>=0.28.1,<1",
     "humanize>=4.12.2,<5.0.0",
-    "jiter==0.13.0",
+    "jiter==0.21.0",
     "lxml>=6.0.1",
     "mailchimp-marketing>=3.0.72,<4.0.0",
     "mammoth>=1.13.0,<2",
     "markdownify>=1.2.3,<2",
     "openai>=1.45.0",
-    "opensearch-py==3.0.0",
-    "pillow>=12.3.0",
+    "opensearch-py==3.2.0",
+    "pillow>=13.0.0",
     "prosemirror>=0.6.1,<0.7",
     "psycopg[binary,pool]>=3.3.6,<4.0.0",
     "pyjwt>=2.15.1,<3",
@@ -99,7 +99,10 @@ extend-exclude = ["*/migrations/*"]
 [tool.ruff.lint]
 extend-select = [
     "B006",  # mutable-argument-default
+    "B008",  # function-call-in-default-argument
     "B009",  # get-attr-with-constant
+    "B017",  # assert-raises-exception
+    "B018",  # useless-expression
     "C4",    # flake8-comprehensions
     "DJ003", # django-locals-in-render-function
     "DJ006", # django-exclude-with-model-form
@@ -110,13 +113,24 @@ extend-select = [
     "FURB",  # refurb
     "G201",  # logging-exc-info
     "I",     # isort
+    "LOG001",# direct-logger-instantiation
+    "LOG014",# exc-info-outside-except-handler
+    "LOG015",# root-logger-call
     "N",     # pep8-naming
     "PERF",  # flake8-perf
     "PIE",   # flake8-pie
+    "PLC0206",# dict-index-missing-items
+    "PLR0402",# manual-from-import
+    "PLR1711",# useless-return
+    "PLW1508",# invalid-envvar-default
+    "PLW1510",# subprocess-run-without-check
+    "PYI055",# unnecessary-type-union
+    "RET501",# unnecessary-return-none
     "RSE",   # flake8-raise
     "RUF010",# explicit-f-string-type-conversion
     "RUF013",# implicit-optional
     "RUF022",# unsorted-dunder-all
+    "RUF046",# unnecessary-cast-to-int
     "RUF059",# unused-unpacked-variable
     "S113",  # flake8-bandit: request-without-timeout
     "SIM",   # flake8-simplify
@@ -128,8 +142,11 @@ extend-select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# Ignore security issues in tests:
-"**/tests/**/test*.py" = ["S"]
+# Ignore rules for tests
+"**/tests/**/test*.py" = [
+    "B017", # assert-raises-exception
+    "S",    # security issues
+]
 # Allow `print`s in management commands:
 "**/management/commands/*.py" = ["T20"]
 

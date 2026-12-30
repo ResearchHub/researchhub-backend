@@ -21,6 +21,10 @@ class CoverImageGeneration(DefaultModel):
         PREREGISTRATION = "PREREGISTRATION"
         GRANT = "GRANT"
 
+    class Shape(models.TextChoices):
+        BANNER = "BANNER"
+        SQUARE = "SQUARE"
+
     created_by = models.ForeignKey(
         "user.User",
         on_delete=models.CASCADE,
@@ -35,6 +39,15 @@ class CoverImageGeneration(DefaultModel):
         db_comment="The draft the covers are for; its cover logo is placed in them.",
     )
     document_type = models.CharField(max_length=32, choices=DocumentType.choices)
+    shape = models.CharField(
+        max_length=16,
+        choices=Shape.choices,
+        default=Shape.BANNER,
+        db_comment=(
+            "BANNER is the wide cover with its text drawn in; SQUARE is a "
+            "text-free icon that partner sites show beside an RFP's name."
+        ),
+    )
     title = models.TextField()
     subtitle = models.TextField(blank=True, default="")
     organization = models.CharField(max_length=200, blank=True, default="")

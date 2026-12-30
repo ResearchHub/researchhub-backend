@@ -99,6 +99,58 @@ def _as_submitted_work(work: Work) -> dict:
 
 
 class RunProfileAgentTests(SimpleTestCase):
+    def test_selected_records_pin_lookup_and_resolution(self):
+        # Arrange
+        work = _work()
+        client = _oa_client_returning(work)
+        provider = _scripted_provider(
+            [
+                ("get_author_works", {"openalex_author_id": "A999"}),
+                (
+                    "submit_profile",
+                    {
+                        "resolution": {"openalex_author_id": "A999"},
+                        "works": [_as_submitted_work(work)],
+                        "capabilities": [
+                            {
+                                "name": "Imaging",
+                                "kind": "technique",
+                                "evidence": [work.source_url],
+                            },
+                            {
+                                "name": "Invalid",
+                                "kind": "dataset",
+                                "evidence": ["fake"],
+                            },
+                        ],
+                    },
+                ),
+            ]
+        )
+        # Act
+        result = run_profile_agent(
+            None,
+            selected_authors=[
+                {"openalex_author_id": "A123", "display_name": "Lee"},
+                {"openalex_author_id": "A456", "display_name": "L. Lee", "orcid": "X"},
+            ],
+            provider=provider,
+            oa_client=client,
+        )
+        # Assert
+        # One OpenAlex OR filter lists works from both records.
+        self.assertEqual(
+            client.get_works.call_args.kwargs["openalex_author_id"], "A123|A456"
+        )
+        resolution = result["resolution"]
+        self.assertEqual(resolution["openalex_author_id"], "A123")
+        self.assertEqual(resolution["openalex_author_ids"], ["A123", "A456"])
+        self.assertEqual(
+            (resolution["display_name"], resolution["orcid"]), ("Lee", "X")
+        )
+        self.assertEqual(result["works"][0]["title"], work.title)
+        self.assertEqual([c["name"] for c in result["capabilities"]], ["Imaging"])
+
     def test_builds_profile_from_grounded_works(self):
         # Arrange: the model lists works, then submits one copied verbatim.
         work = _work()

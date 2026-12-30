@@ -160,6 +160,13 @@ class ReferralMetricsAPITest(TestCase):
 
     def test_get_network_details(self):
         """Test getting detailed network information."""
+        # The referrer sees the referred user's profile name, not the signup name.
+        self.referred_user1.first_name = "Signup"
+        self.referred_user1.save(update_fields=["first_name"])
+        author = self.referred_user1.author_profile
+        author.first_name = "Public"
+        author.last_name = "Alias"
+        author.save(update_fields=["first_name", "last_name"])
         self.client.force_authenticate(user=self.referrer)
 
         url = reverse("referral:referral-metrics-network-details")
@@ -189,7 +196,7 @@ class ReferralMetricsAPITest(TestCase):
         self.assertIn("full_name", user1_data)
         self.assertIn("author_id", user1_data)
         self.assertIn("profile_image", user1_data)
-        self.assertEqual(user1_data["full_name"], self.referred_user1.full_name())
+        self.assertEqual(user1_data["full_name"], "Public Alias")
         # Author profile may exist or not depending on test database state
         self.assertTrue("author_id" in user1_data)
         self.assertIsNone(user1_data["profile_image"])  # No profile image set in test

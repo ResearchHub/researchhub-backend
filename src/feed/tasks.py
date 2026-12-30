@@ -24,6 +24,8 @@ from user.related_models.author_model import Author
 
 logger = logging.getLogger(__name__)
 
+FUNDING_FEED_WARM_LOCK = lock.name("warm_funding_feed_cache")
+
 
 # Default content types for hot score refresh
 def _get_default_content_types():
@@ -45,15 +47,23 @@ def create_feed_entry(
     item_content_type = ContentType.objects.get(id=item_content_type_id)
 
     # Get the actual model instances
-    item = item_content_type.get_object_for_this_type(id=item_id)
+    if item_content_type.model_class() is ResearchhubPost:
+        item = ResearchhubPost.objects.select_related(
+            "unified_document__document_filter"
+        ).get(pk=item_id)
+    else:
+        item = item_content_type.get_object_for_this_type(id=item_id)
     user = User.objects.get(id=user_id) if user_id else None
 
     unified_document = _get_unified_document(item, item_content_type)
 
     # Suppress feed entries for items attached to a private unified document.
     # Covers posts, comments, bounties, and fundraise contributions in one place.
-    if unified_document is not None and not unified_document.is_public:
-        return None
+    if unified_document is not None:
+        if not unified_document.is_public:
+            return None
+        if unified_document.is_rfp_excluded_from_feed:
+            return None
 
     # Changelogs are listed on the changelog page only, never in feeds.
     if unified_document is not None and unified_document.document_type == CHANGELOG:
@@ -82,6 +92,8 @@ def create_feed_entry(
     action_date = item.created_date
     if item_content_type.model == "fundingactivity":
         action_date = item.activity_date
+    elif item_content_type.model == "fundraise":
+        action_date = item.updated_date
     elif (
         action == FeedEntry.PUBLISH
         and item_content_type.model == "paper"
@@ -226,7 +238,7 @@ def _get_unified_document(
         ResearchhubUnifiedDocument or None if item type isnot supported.
     """
     match item_content_type.model:
-        case "bounty" | "paper" | "researchhubpost":
+        case "bounty" | "paper" | "researchhubpost" | "fundraise":
             doc = item.unified_document
         case "rhcommentmodel":
             doc = item.thread.unified_document
@@ -252,7 +264,10 @@ def _get_unified_document(
                 except Fundraise.DoesNotExist:
                     doc = None
         case "usdfundraisecontribution":
-            doc = item.fundraise.unified_document
+            if item.funding_pool_id is not None:
+                doc = getattr(item.funding_pool.grant, "unified_document", None)
+            else:
+                doc = item.fundraise.unified_document
         case "fundingactivity":
             doc = item.unified_document
         case _:
@@ -471,26 +486,23 @@ def warm_activity_feed_cache():
 
 
 @app.task
-def warm_grant_feed_cache():
-    """Replace Grant homepage ``:public`` / ``:admin`` keys."""
-    from feed.views.grant_feed_view import GrantFeedViewSet
-
-    start = time.time()
-    GrantFeedViewSet.warm_homepage_cache()
-    logger.info(
-        "Warmed grant feed cache pages in %.2fs",
-        time.time() - start,
-    )
-
-
-@app.task
 def warm_funding_feed_cache():
     """Replace Funding homepage ``:public`` / ``:admin`` keys."""
     from feed.views.funding_feed_view import FundingFeedViewSet
 
-    start = time.time()
-    FundingFeedViewSet.warm_homepage_cache()
-    logger.info(
-        "Warmed funding feed cache pages in %.2fs",
-        time.time() - start,
-    )
+    lease = lock.Lease(FUNDING_FEED_WARM_LOCK, timeout=60)
+    if not lease.acquire():
+        logger.info("Funding feed cache warm already running, skipping")
+        return
+
+    try:
+        start = time.time()
+        if not FundingFeedViewSet.warm_homepage_cache(should_continue=lease.renew):
+            logger.warning("Funding feed cache warm lost its lock, stopping")
+            return
+        logger.info(
+            "Warmed funding feed cache pages in %.2fs",
+            time.time() - start,
+        )
+    finally:
+        lease.release()

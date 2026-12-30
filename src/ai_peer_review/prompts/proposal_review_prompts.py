@@ -17,8 +17,15 @@ def get_proposal_review_system_prompt() -> str:
     return _load_template("proposal_review_system.txt")
 
 
-def get_proposal_key_insights_system_prompt() -> str:
-    return _load_template("proposal_key_insights_system.txt")
+def get_proposal_key_insights_system_prompt(*, with_history: bool = False) -> str:
+    prompt = _load_template("proposal_key_insights_system.txt")
+    if with_history:
+        prompt += _load_template("proposal_key_insights_history.txt")
+    return prompt
+
+
+def get_key_insight_check_summary_system_prompt() -> str:
+    return _load_template("key_insight_check_summary_system.txt")
 
 
 def build_proposal_key_insights_user_prompt(
@@ -26,10 +33,13 @@ def build_proposal_key_insights_user_prompt(
     rfp_context: str | None = None,
     ai_review_summary: str = "",
     human_reviews_text: str = "",
+    current_points_text: str = "",
+    retired_points_text: str = "",
+    proposal_changes_text: str = "",
 ) -> str:
     """
     User message for the key-insights pass: proposal, RFP, AI review
-    summary, and human review text.
+    summary, human review text, and the points already on the page.
     """
     rfp = ""
     if rfp_context and rfp_context.strip():
@@ -52,7 +62,19 @@ def build_proposal_key_insights_user_prompt(
     text = (proposal_text or "").strip()
     if len(text) > 120000:
         text = text[:120000] + _TRUNCATED_FOR_LENGTH_SUFFIX
-    return f"PROPOSAL TEXT:\n{text}{rfp}{ai}{human}"
+    current = ""
+    if current_points_text and current_points_text.strip():
+        current = f"\n\nCURRENT POINTS:\n{current_points_text.strip()[:12000]}\n"
+    retired = ""
+    if retired_points_text and retired_points_text.strip():
+        retired = f"\n\nRETIRED POINTS:\n{retired_points_text.strip()[:6000]}\n"
+    changes = ""
+    if proposal_changes_text and proposal_changes_text.strip():
+        changes = (
+            "\n\nPROPOSAL CHANGES SINCE THE LAST CHECK:\n"
+            f"{proposal_changes_text.strip()}\n"
+        )
+    return f"PROPOSAL TEXT:\n{text}{rfp}{ai}{human}{current}{retired}{changes}"
 
 
 def get_openai_web_context_system_prompt() -> str:

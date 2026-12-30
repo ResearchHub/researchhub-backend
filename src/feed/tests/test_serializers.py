@@ -1,11 +1,12 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import PropertyMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.files.storage import FileSystemStorage, default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import SimpleTestCase
 
 from ai_peer_review.models import (
     KeyInsightItemType,
@@ -19,9 +20,8 @@ from feed.serializers import (
     CommentSerializer,
     ContentObjectSerializer,
     FeedEntrySerializer,
-    FundingFeedEntrySerializer,
+    FundraiseCompletedContentSerializer,
     FundraiseContributionContentSerializer,
-    GrantFeedEntrySerializer,
     PaperSerializer,
     PostSerializer,
     SimpleReviewSerializer,
@@ -31,7 +31,6 @@ from feed.views.feed_view_mixin import FeedViewMixin
 from hub.models import Hub
 from hub.serializers import SimpleHubSerializer
 from hub.tests.helpers import create_hub
-from organizations.models import NonprofitFundraiseLink, NonprofitOrg
 from paper.models import Figure, Paper
 from paper.tests.helpers import create_paper
 from purchase.models import (
@@ -42,7 +41,7 @@ from purchase.models import (
     Purchase,
     UsdFundraiseContribution,
 )
-from purchase.related_models.constants.currency import USD
+from purchase.related_models.constants.currency import RSC, USD
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from reputation.models import Bounty, Escrow
 from researchhub_access_group.models import Permission
@@ -52,7 +51,6 @@ from researchhub_comment.related_models.rh_comment_model import RhCommentModel
 from researchhub_comment.related_models.rh_comment_thread_model import (
     RhCommentThreadModel,
 )
-from researchhub_comment.tests.helpers import create_rh_comment
 from researchhub_document.related_models.constants import document_type
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
@@ -1024,6 +1022,7 @@ class PostSerializerTests(AWSMockTestCase):
         )
         prereg_post = ResearchhubPost.objects.create(
             title="Proposal",
+            slug="proposal",
             created_by=applicant,
             document_type=document_type.PREREGISTRATION,
             unified_document=prereg_doc,
@@ -1057,6 +1056,7 @@ class PostSerializerTests(AWSMockTestCase):
         data = PostSerializer(grant_post, context=context).data
         app = data["grant"]["applications"][0]
         self.assertEqual(app["preregistration_post_id"], prereg_post.id)
+        self.assertEqual(app["preregistration_post_slug"], "proposal")
         self.assertIsNotNone(app["key_insight"])
         self.assertEqual(app["key_insight"]["tldr"], "Summary line.")
         self.assertEqual(len(app["key_insight"]["items"]), 1)
@@ -1567,8 +1567,6 @@ class FeedEntrySerializerTests(AWSMockTestCase):
     def setUp(self):
         super().setUp()
         self.user = create_random_default_user("feed_creator")
-
-        return None
 
     def test_serializes_paper_feed_entry_with_unified_document_id(self):
         """Test that paper feed entries include unified_document_id in content_object"""
@@ -2389,291 +2387,6 @@ class FeedEntrySerializerTests(AWSMockTestCase):
         self.assertEqual(content_object["journal"]["slug"], "ARXIV")
 
 
-class FundingFeedEntrySerializerTests(AWSMockTestCase):
-    """Test cases for the FundingFeedEntrySerializer"""
-
-    def setUp(self):
-        super().setUp()
-        self.user = create_random_default_user("funding_feed_user")
-
-    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.usd_to_rsc")
-    def test_funding_feed_entry_serializer(self, mock_usd_to_rsc):
-        """Test the FundingFeedEntrySerializer with and without nonprofit links"""
-        # Mock the exchange rate conversion to avoid database dependency
-        mock_usd_to_rsc.return_value = 200.0
-
-        # Create a post for fundraising
-        unified_doc = ResearchhubUnifiedDocument.objects.create(
-            document_type=document_type.PREREGISTRATION,
-        )
-
-        post = ResearchhubPost.objects.create(
-            title="Fundraising Post",
-            created_by=self.user,
-            document_type=document_type.PREREGISTRATION,
-            renderable_text="This is a fundraising post",
-            unified_document=unified_doc,
-        )
-
-        # Create a fundraise without nonprofit links
-        fundraise = Fundraise.objects.create(
-            unified_document=unified_doc,
-            created_by=self.user,
-            goal_amount=Decimal("100.00"),
-            goal_currency="USD",
-            status=Fundraise.OPEN,
-        )
-
-        # Create a feed entry for this fundraise
-        feed_entry = FeedEntry.objects.create(
-            content_type=ContentType.objects.get_for_model(ResearchhubPost),
-            object_id=post.id,
-            user=self.user,
-            action="PUBLISH",
-            action_date=post.created_date,
-            unified_document=unified_doc,
-        )
-
-        # Test serialization without nonprofit links
-        serializer = FundingFeedEntrySerializer(feed_entry)
-        data = serializer.data
-
-        # Verify basic feed entry fields
-        self.assertIn("id", data)
-        self.assertIn("content_type", data)
-        self.assertEqual(data["content_type"], "RESEARCHHUBPOST")
-
-        # Verify is_nonprofit is False and nonprofit is None (no nonprofit links)
-        self.assertIn("is_nonprofit", data)
-        self.assertFalse(data["is_nonprofit"])
-        self.assertIn("nonprofit", data)
-        self.assertIsNone(data["nonprofit"])
-
-        # Create a nonprofit organization and link it to the fundraise
-        nonprofit = NonprofitOrg.objects.create(
-            name="Test Nonprofit",
-            ein="12-3456789",
-            endaoment_org_id="endaoment-123",
-        )
-        NonprofitFundraiseLink.objects.create(fundraise=fundraise, nonprofit=nonprofit)
-
-        # Re-serialize and verify is_nonprofit is True and nonprofit object is returned
-        serializer = FundingFeedEntrySerializer(feed_entry)
-        data = serializer.data
-        self.assertTrue(data["is_nonprofit"])
-        self.assertIsNotNone(data["nonprofit"])
-        self.assertEqual(data["nonprofit"]["id"], nonprofit.id)
-        self.assertEqual(data["nonprofit"]["name"], "Test Nonprofit")
-        self.assertEqual(data["nonprofit"]["ein"], "12-3456789")
-        self.assertEqual(data["nonprofit"]["endaoment_org_id"], "endaoment-123")
-
-    def test_non_fundraise_feed_entry_has_no_associated_grants(self):
-        """A discussion post feed entry should have an empty associated_grants list."""
-        unified_doc = ResearchhubUnifiedDocument.objects.create(
-            document_type=document_type.DISCUSSION,
-        )
-        post = ResearchhubPost.objects.create(
-            title="Discussion Post",
-            created_by=self.user,
-            document_type=document_type.DISCUSSION,
-            renderable_text="Not a preregistration",
-            unified_document=unified_doc,
-        )
-
-        feed_entry = FeedEntry.objects.create(
-            content_type=ContentType.objects.get_for_model(ResearchhubPost),
-            object_id=post.id,
-            user=self.user,
-            action="PUBLISH",
-            action_date=post.created_date,
-            unified_document=unified_doc,
-        )
-
-        serializer = FundingFeedEntrySerializer(feed_entry)
-        self.assertEqual(serializer.data["associated_grants"], [])
-
-    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.usd_to_rsc")
-    def test_fundraise_with_application_has_associated_grants(self, mock_usd_to_rsc):
-        """Preregistration with a grant application should list the grant."""
-        mock_usd_to_rsc.return_value = 200.0
-
-        unified_doc = ResearchhubUnifiedDocument.objects.create(
-            document_type=PREREGISTRATION,
-        )
-        post = ResearchhubPost.objects.create(
-            title="Funded Preregistration",
-            created_by=self.user,
-            document_type=PREREGISTRATION,
-            renderable_text="Has a grant application",
-            unified_document=unified_doc,
-        )
-        Fundraise.objects.create(
-            unified_document=unified_doc,
-            created_by=self.user,
-            goal_amount=Decimal("500.00"),
-            goal_currency=USD,
-            status=Fundraise.OPEN,
-        )
-
-        grant_doc = ResearchhubUnifiedDocument.objects.create(document_type=GRANT)
-        grant = Grant.objects.create(
-            created_by=self.user,
-            unified_document=grant_doc,
-            amount=Decimal("10000.00"),
-            currency=USD,
-            organization="Test Foundation",
-            short_title="Test Grant",
-            description="A test grant",
-            status=Grant.OPEN,
-        )
-        GrantApplication.objects.create(
-            grant=grant, preregistration_post=post, applicant=self.user
-        )
-
-        feed_entry = FeedEntry.objects.create(
-            content_type=ContentType.objects.get_for_model(ResearchhubPost),
-            object_id=post.id,
-            user=self.user,
-            action="PUBLISH",
-            action_date=post.created_date,
-            unified_document=unified_doc,
-        )
-
-        serializer = FundingFeedEntrySerializer(feed_entry)
-        grants = serializer.data["associated_grants"]
-
-        self.assertEqual(len(grants), 1)
-        self.assertEqual(grants[0]["id"], grant.id)
-        self.assertEqual(grants[0]["organization"], "Test Foundation")
-        self.assertEqual(grants[0]["short_title"], "Test Grant")
-        self.assertEqual(grants[0]["amount"], "10000.00")
-        self.assertEqual(grants[0]["currency"], USD)
-        self.assertEqual(grants[0]["status"], Grant.OPEN)
-        self.assertIsNone(grants[0]["image"])
-        self.assertEqual(grants[0]["num_applicants"], 1)
-
-    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.usd_to_rsc")
-    def test_fundraise_without_application_has_no_associated_grants(
-        self, mock_usd_to_rsc
-    ):
-        """A preregistration with a fundraise but no grant application returns empty."""
-        mock_usd_to_rsc.return_value = 200.0
-
-        unified_doc = ResearchhubUnifiedDocument.objects.create(
-            document_type=PREREGISTRATION,
-        )
-        post = ResearchhubPost.objects.create(
-            title="Unfunded Preregistration",
-            created_by=self.user,
-            document_type=PREREGISTRATION,
-            renderable_text="No grant application",
-            unified_document=unified_doc,
-        )
-        Fundraise.objects.create(
-            unified_document=unified_doc,
-            created_by=self.user,
-            goal_amount=Decimal("500.00"),
-            goal_currency=USD,
-            status=Fundraise.OPEN,
-        )
-
-        feed_entry = FeedEntry.objects.create(
-            content_type=ContentType.objects.get_for_model(ResearchhubPost),
-            object_id=post.id,
-            user=self.user,
-            action="PUBLISH",
-            action_date=post.created_date,
-            unified_document=unified_doc,
-        )
-
-        serializer = FundingFeedEntrySerializer(feed_entry)
-        self.assertEqual(serializer.data["associated_grants"], [])
-
-    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.rsc_to_usd")
-    @patch("purchase.related_models.rsc_exchange_rate_model.RscExchangeRate.usd_to_rsc")
-    def test_grant_application_fundraise_includes_reviews(
-        self, mock_usd_to_rsc, mock_rsc_to_usd
-    ):
-        """
-        Reviews on a preregistration appear in its fundraise within a grant's
-        applications.
-        """
-        mock_usd_to_rsc.return_value = 200.0
-        mock_rsc_to_usd.return_value = 0.005
-
-        # Arrange
-        grant_doc = ResearchhubUnifiedDocument.objects.create(document_type=GRANT)
-        grant_post = ResearchhubPost.objects.create(
-            title="Test Grant Post",
-            created_by=self.user,
-            document_type=GRANT,
-            renderable_text="Grant post",
-            unified_document=grant_doc,
-        )
-        grant = Grant.objects.create(
-            created_by=self.user,
-            unified_document=grant_doc,
-            amount=Decimal("10000.00"),
-            currency=USD,
-            organization="Test Foundation",
-            short_title="Test Grant",
-            description="A test grant",
-            status=Grant.OPEN,
-        )
-        prereg_doc = ResearchhubUnifiedDocument.objects.create(
-            document_type=PREREGISTRATION
-        )
-        prereg_post = ResearchhubPost.objects.create(
-            title="Preregistration With Review",
-            created_by=self.user,
-            document_type=PREREGISTRATION,
-            renderable_text="Prereg post",
-            unified_document=prereg_doc,
-        )
-        Fundraise.objects.create(
-            created_by=self.user,
-            unified_document=prereg_doc,
-            goal_amount=Decimal("5000.00"),
-            goal_currency=USD,
-            status=Fundraise.OPEN,
-        )
-        GrantApplication.objects.create(
-            grant=grant, preregistration_post=prereg_post, applicant=self.user
-        )
-        comment = create_rh_comment(post=prereg_post, created_by=self.user)
-        Review.objects.create(
-            created_by=self.user,
-            content_type=ContentType.objects.get_for_model(comment),
-            object_id=comment.id,
-            unified_document=prereg_doc,
-            score=8,
-        )
-        feed_entry = FeedEntry.objects.create(
-            content_type=ContentType.objects.get_for_model(ResearchhubPost),
-            object_id=grant_post.id,
-            user=self.user,
-            action="PUBLISH",
-            action_date=grant_post.created_date,
-            unified_document=grant_doc,
-        )
-
-        # Act
-        data = GrantFeedEntrySerializer(feed_entry).data
-
-        # Assert
-        grant_data = data["content_object"]["grant"]
-        application = next(
-            app
-            for app in grant_data["applications"]
-            if app["preregistration_post_id"] == prereg_post.id
-        )
-        reviews = application["fundraise"]["reviews"]
-        self.assertEqual(len(reviews), 1)
-        self.assertEqual(reviews[0]["score"], 8.0)
-        self.assertFalse(reviews[0]["is_assessed"])
-        self.assertIsNotNone(reviews[0]["author"])
-
-
 class FundraiseContributionContentSerializerTests(AWSMockTestCase):
     """
     Test cases for the FundraiseContributionContentSerializer.
@@ -2804,3 +2517,43 @@ class FundraiseContributionContentSerializerTests(AWSMockTestCase):
         self.assertEqual(data["proposal_title"], "Test Grant RFP")
         self.assertEqual(data["proposal_slug"], grant_post.slug)
         self.assertEqual(data["unified_document_id"], grant_doc.id)
+
+
+class FundraiseCompletedContentSerializerAmountTests(SimpleTestCase):
+    def test_usd_amount_is_none_when_exchange_rate_unavailable(self):
+        """A missing RSC exchange rate must not break the feed item."""
+        # Arrange
+        fundraise = MagicMock()
+
+        def get_amount_raised(currency):
+            if currency == USD:
+                raise AttributeError("'NoneType' object has no attribute 'rate'")
+            return 42.0
+
+        fundraise.get_amount_raised.side_effect = get_amount_raised
+        serializer = FundraiseCompletedContentSerializer()
+
+        # Act
+        amount = serializer.get_amount_raised(fundraise)
+
+        # Assert
+        self.assertEqual(amount, {"usd": None, "rsc": 42.0})
+
+    def test_rsc_amount_is_none_when_exchange_rate_unavailable(self):
+        """Existing RSC fallback still applies when the USD amount is available."""
+        # Arrange
+        fundraise = MagicMock()
+
+        def get_amount_raised(currency):
+            if currency == RSC:
+                raise AttributeError("'NoneType' object has no attribute 'rate'")
+            return 10.0
+
+        fundraise.get_amount_raised.side_effect = get_amount_raised
+        serializer = FundraiseCompletedContentSerializer()
+
+        # Act
+        amount = serializer.get_amount_raised(fundraise)
+
+        # Assert
+        self.assertEqual(amount, {"usd": 10.0, "rsc": None})

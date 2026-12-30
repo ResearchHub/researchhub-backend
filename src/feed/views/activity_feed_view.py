@@ -12,6 +12,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.settings import api_settings
 from rest_framework.test import APIRequestFactory
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
@@ -37,8 +38,9 @@ from feed.services.feed_entry_visibility_service import FeedEntryVisibilityServi
 from feed.services.user_activity_service import UserActivityService
 from feed.views.common import FeedPagination
 from feed.views.feed_view_mixin import FeedViewMixin
+from oauth.authentication import DelegatedTokenAuthentication, is_delegated
 from paper.related_models.paper_model import Paper
-from purchase.models import Fundraise
+from purchase.models import FundingPool, Fundraise
 from purchase.related_models.grant_application_model import GrantApplication
 from purchase.related_models.grant_model import Grant
 from purchase.related_models.purchase_model import Purchase
@@ -96,11 +98,15 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
       - scope: "grants" returns all activity across every grant and
         every preregistration that applied to any grant.
         "peer_reviews" returns only peer review comments.
+        "comments" returns every other comment: discussion comments, replies,
+        author updates and answers.
         "financial" returns fundraise / funding-pool contribution activity
-        (RSC and USD contributions), approved grant post
-        feed entries, bounty payouts, and review tips.
+        (RSC and USD contributions), fully funded proposals, approved grant
+        post feed entries, bounty payouts, and review tips.
       - document_type: PREREGISTRATION, GRANT, etc.
       - grant_id: all activity on a grant and its applied preregistrations
+      - unified_document_id: all activity on one document, e.g. a proposal's
+        comments, peer reviews, updates and contributions
       - content_type: RHCOMMENTMODEL, RESEARCHHUBPOST, PAPER, etc.
       - comment_type: AUTHOR_UPDATE, REVIEW, PEER_REVIEW, etc. Repeat the param
         to allow several, e.g. ?comment_type=AUTHOR_UPDATE&comment_type=REVIEW
@@ -250,18 +256,24 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
         url_path="user_activity",
         url_name="user-activity",
         permission_classes=[IsAuthenticated],
+        authentication_classes=[
+            *api_settings.DEFAULT_AUTHENTICATION_CLASSES,
+            DelegatedTokenAuthentication.with_scopes("read"),
+        ],
         pagination_class=CountedFeedPagination,
     )
     def list_user_activity(self, request: Request) -> Response:
         """Return activity on documents the requested user is involved with.
 
-        Requires ``user_id``. Only that user, a moderator, or a hub editor may
-        read it.
+        ``user_id`` defaults to the requesting user. Only that user, a moderator,
+        or a hub editor may read it.
+        Note: Delegated OAuth tokens only read their own user's activity.
         """
         query_serializer = UserActivityQuerySerializer(data=request.query_params)
         query_serializer.is_valid(raise_exception=True)
-        user_id = query_serializer.validated_data["user_id"]
-        if user_id != request.user.id and not request.user.is_moderator_or_editor():
+        user_id = query_serializer.validated_data.get("user_id", request.user.id)
+        privileged = request.user.is_moderator_or_editor() and not is_delegated(request)
+        if user_id != request.user.id and not privileged:
             raise PermissionDenied("Cannot view another user's activity.")
 
         document_ids = UserActivityService().get_involved_document_ids(user_id)
@@ -325,12 +337,23 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
                             queryset=ResearchhubPostAuthor.objects.select_related(
                                 "author__user__userverification"
                             ),
-                        )
+                        ),
+                        Prefetch(
+                            "grant_applications",
+                            queryset=GrantApplication.objects.select_related(
+                                "grant"
+                            ).order_by("id"),
+                        ),
                     ),
                 ),
                 Prefetch(
                     "unified_document__grants",
-                    queryset=Grant.objects.select_related("funding_pool").annotate(
+                    queryset=Grant.objects.prefetch_related(
+                        Prefetch(
+                            "funding_pool",
+                            queryset=FundingPool.objects.with_daf_totals(),
+                        )
+                    ).annotate(
                         num_applicants=Count("applications", distinct=True),
                     ),
                 ),
@@ -356,6 +379,10 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
             .order_by("-action_date")
         )
         queryset = exclude_hidden_feed_entries(queryset)
+        queryset = queryset.exclude(
+            unified_document__document_type=GRANT,
+            unified_document__document_filter__is_excluded_in_feed=True,
+        )
 
         # Exclude paper publications
         paper_ct = ContentType.objects.get_for_model(Paper)
@@ -375,15 +402,23 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
 
         scope = self.request.query_params.get("scope", "").lower()
         grant_id = self.request.query_params.get("grant_id")
+        unified_document_id = self.request.query_params.get("unified_document_id")
 
-        # Unscoped list is a shared cached public page. Scoped, grant, and
-        # non-list requests are per-requester so grant owners can see
-        # private applications.
-        is_discovery = self.action == "list" and not scope and not grant_id
+        # Unscoped list is a shared cached public page. Scoped, grant,
+        # document, and non-list requests are per-requester so grant owners
+        # can see private applications.
+        is_discovery = (
+            self.action == "list"
+            and not scope
+            and not grant_id
+            and not unified_document_id
+        )
         visible_posts = (
             ResearchhubPost.objects.publicly_visible()
             if is_discovery
-            else ResearchhubPost.objects.visible_to(self.request.user)
+            else ResearchhubPost.objects.visible_to(
+                self.request.user, privileged=not is_delegated(self.request)
+            )
         )
         if self.action == "list_author_activity":
             # That feed narrows to one author's entries, so testing each row
@@ -405,10 +440,17 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
         if grant_id:
             queryset = self._filter_by_grant(queryset, grant_id)
 
+        if unified_document_id:
+            if not unified_document_id.isdigit():
+                return queryset.none()
+            queryset = queryset.filter(unified_document_id=unified_document_id)
+
         if scope == "grants" and not grant_id:
             queryset = self._filter_all_grants(queryset)
         elif scope == "peer_reviews":
             queryset = self._filter_peer_reviews(queryset)
+        elif scope == "comments":
+            queryset = self._filter_comments(queryset)
         elif scope == "financial":
             queryset = self._filter_financial_activities(queryset)
         elif not grant_id:
@@ -575,15 +617,26 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
         )
 
     @staticmethod
+    def _filter_comments(queryset):
+        """Return feed entries for comments that are not peer reviews."""
+        comment_ct = ContentType.objects.get_for_model(RhCommentModel)
+
+        return queryset.filter(
+            Q(content_type=comment_ct) & ~Q(_match_peer_review_on_entry())
+        )
+
+    @staticmethod
     def _filter_financial_activities(queryset):
         """
         Return feed entries for fundraise / funding-pool contributions,
-        grant post publications, bounty payouts, and review tips.
+        fully funded proposals, grant post publications, bounty payouts,
+        and review tips.
         """
         purchase_type = ContentType.objects.get_for_model(Purchase)
         usd_contribution_type = ContentType.objects.get_for_model(
             UsdFundraiseContribution
         )
+        fundraise_ct = ContentType.objects.get_for_model(Fundraise)
         post_ct = ContentType.objects.get_for_model(ResearchhubPost)
         fa_ct = ContentType.objects.get_for_model(FundingActivity)
         contribution_purchase_ids = Purchase.objects.filter(
@@ -606,6 +659,7 @@ class ActivityFeedViewSet(FeedViewMixin, ReadOnlyModelViewSet):
                 object_id__in=contribution_purchase_ids,
             )
             | Q(content_type=usd_contribution_type)
+            | Q(content_type=fundraise_ct)
             | Q(
                 content_type=post_ct,
                 unified_document__document_type=GRANT,

@@ -21,6 +21,19 @@ class StakingYieldRecord(DefaultModel):
         blank=True,
         related_name="staking_yield_record",
     )
+    # Set when some or all of this day's yield was covered by a prepayment
+    # instead of a distribution. `prepaid_amount` is the covered portion;
+    # any rest is paid through `distribution`.
+    prepayment = models.ForeignKey(
+        "reputation.StakingYieldPrepayment",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="covered_yield_records",
+    )
+    prepaid_amount = models.DecimalField(
+        max_digits=19, decimal_places=8, default=Decimal(0)
+    )
 
     class Meta:
         app_label = "reputation"

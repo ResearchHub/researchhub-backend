@@ -24,8 +24,10 @@ from note.models import Note, NoteContent, parse_note_json
 from note.serializers import (
     DynamicNoteSerializer,
     NoteContentSerializer,
+    NoteHistoryEntrySerializer,
     NoteSerializer,
 )
+from note.services.note_history_service import note_history
 from researchhub.pagination import MediumPageLimitPagination
 from researchhub.settings import TESTING
 from researchhub_access_group.constants import (
@@ -53,6 +55,9 @@ from utils.prosemirror import BLOCK_EDITOR, parse_document
 
 logger = logging.getLogger(__name__)
 
+# Actions that only read a note: moderators and hub editors may open any note.
+READ_ACTIONS = frozenset({"retrieve", "versions"})
+
 # Draft values a published note no longer owns; its post does. `title` stays out
 # so a published note can still be renamed.
 DRAFT_FIELDS = frozenset(
@@ -76,12 +81,16 @@ class NoteViewSet(ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
+        notes = self.queryset.filter(
+            Q(created_by=user)
+            | Q(organization__permissions__user=user)
+            | Q(unified_document__permissions__user=user)
+        )
+        if self.action in READ_ACTIONS and user.is_moderator_or_editor():
+            notes = notes | self.queryset
+        # distinct() is required: the permission joins duplicate rows.
         return (
-            self.queryset.filter(
-                Q(created_by=user)
-                | Q(organization__permissions__user=user)
-                | Q(unified_document__permissions__user=user)
-            )
+            notes.distinct()
             .select_related(
                 "grant_settings",
                 "post",
@@ -97,8 +106,26 @@ class NoteViewSet(ModelViewSet):
                 # The selected grant's image lives on its post.
                 "selected_grant__unified_document__posts",
             )
-            .distinct()
             .order_by("-created_date")
+        )
+
+    def check_object_permissions(self, request, obj):
+        if self.action in READ_ACTIONS and request.user.is_moderator_or_editor():
+            return
+        super().check_object_permissions(request, obj)
+
+    @action(detail=True, methods=["get"])
+    def versions(self, request, pk=None):
+        """The note's version history, newest first, without content.
+
+        Bursts of editor autosaves fold into one entry (see
+        ``note_history``); each entry's ``id`` is a version readable at
+        ``note_content/<id>/``.
+        """
+        note = self.get_object()
+        entries = NoteHistoryEntrySerializer(note_history(note), many=True)
+        return Response(
+            {"latest_version": note.latest_version_id, "results": entries.data}
         )
 
     @action(detail=False, methods=["get"], permission_classes=[IsAuthenticated])
@@ -131,6 +158,7 @@ class NoteViewSet(ModelViewSet):
                 "document_type",
                 "id",
                 "organization",
+                "preview_img",
                 "title",
                 "updated_date",
             ],
@@ -526,8 +554,13 @@ class NoteContentViewSet(
         obj = get_object_or_404(queryset, **filter_kwargs)
 
         if request_method != "POST":
-            self.check_object_permissions(self.request, obj.note)
-        else:
+            note = obj.note
+            editor_opening_note = (
+                self.action == "retrieve" and self.request.user.is_moderator_or_editor()
+            )
+            if not editor_opening_note:
+                self.check_object_permissions(self.request, note)
+        elif not self.request.user.is_moderator_or_editor():
             self.check_object_permissions(self.request, obj)
 
         return obj

@@ -110,7 +110,8 @@ class FundingImpactService:
             .sum()
         )
         matched_cents = (
-            UsdFundraiseContribution.objects.not_refunded()
+            UsdFundraiseContribution.objects.direct()
+            .not_refunded()
             .for_fundraises(funded_ids)
             .exclude_user(user.id)
             .sum_cents()
@@ -146,7 +147,8 @@ class FundingImpactService:
         )
 
         usd_amounts = dict(
-            UsdFundraiseContribution.objects.for_user(user.id)
+            UsdFundraiseContribution.objects.direct()
+            .for_user(user.id)
             .not_refunded()
             .for_fundraises(fundraise_ids)
             .values("fundraise_id")
@@ -183,7 +185,8 @@ class FundingImpactService:
         )
 
         usd_monthly = (
-            UsdFundraiseContribution.objects.not_refunded()
+            UsdFundraiseContribution.objects.direct()
+            .not_refunded()
             .for_fundraises(fundraise_ids)
             .filter(created_date__gte=cutoff)
             .annotate(month=TruncMonth("created_date"))

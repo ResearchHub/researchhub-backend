@@ -16,6 +16,8 @@ from discussion.permissions import CensorDiscussion as CensorDiscussionPermissio
 from discussion.permissions import EditorCensorDiscussion
 from discussion.permissions import Vote as VotePermission
 from discussion.serializers import FlagSerializer, VoteSerializer
+from discussion.services.flag_service import create_flag
+from feed.activity_feed_cache import schedule_activity_feed_cache_warm
 from feed.views.grant_cache_mixin import GrantCacheMixin
 from paper.models import Paper
 from purchase.models import RscExchangeRate
@@ -126,6 +128,7 @@ class ReactionViewActionMixin:
 
         with transaction.atomic():
             censor(item)
+            schedule_activity_feed_cache_warm()
             return Response(
                 self.get_serializer(instance=item, _include_fields=("id",)).data,
                 status=200,
@@ -220,32 +223,14 @@ class ReactionViewActionMixin:
     def add_upvote(self, user, obj):
         vote = create_vote(user, obj, Vote.UPVOTE)
         obj.score += 1
-        obj.save()
+        save_vote_score(obj)
         return vote
 
     def add_downvote(self, user, obj):
         vote = create_vote(user, obj, Vote.DOWNVOTE)
         obj.score -= 1
-        obj.save()
+        save_vote_score(obj)
         return vote
-
-
-def create_flag(user, item, reason, reason_choice, reason_memo=None):
-    with transaction.atomic():
-        data = {
-            "created_by": user.id,
-            "object_id": item.id,
-            "content_type": get_content_type_for_model(item).id,
-            "reason": reason or reason_choice,
-            "reason_choice": reason_choice or reason,
-            # Default to empty string to match model default and avoid nulls
-            "reason_memo": reason_memo or "",
-        }
-        serializer = FlagSerializer(data=data)
-        serializer.is_valid(raise_exception=True)
-        flag = serializer.save()
-        flag.hubs.add(*item.unified_document.hubs.all())
-        return flag, serializer.data
 
 
 def find_vote(user, item, vote_type) -> bool:
@@ -425,6 +410,17 @@ def create_automated_bounty(item):
             item.save(update_fields=["automated_bounty_created"])
 
 
+def save_vote_score(item):
+    """
+    Save a vote's change to the item's score, and nothing else.
+
+    A full save would also move `updated_date` (auto_now), which the web reads
+    as "edited", and would write back every other column from the copy loaded
+    before the vote.
+    """
+    item.save(update_fields=["score"])
+
+
 def update_or_create_vote(request, user, item, vote_type):
     """UPDATE VOTE"""
     vote = retrieve_vote(user, item)
@@ -438,7 +434,7 @@ def update_or_create_vote(request, user, item, vote_type):
     previous_vote_type = vote.vote_type if vote else Vote.NEUTRAL
     item.score += vote_scores[vote_type] - vote_scores[previous_vote_type]
 
-    item.save()
+    save_vote_score(item)
 
     try:
         # If we're in the biorxiv review hub, we want all papers with 10 upvotes

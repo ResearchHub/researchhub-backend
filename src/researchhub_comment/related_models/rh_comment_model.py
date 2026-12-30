@@ -13,6 +13,7 @@ from django.db.models import (
     Index,
     IntegerField,
     JSONField,
+    Q,
     TextField,
     When,
 )
@@ -34,6 +35,7 @@ from researchhub_comment.related_models.rh_comment_thread_model import (
 )
 from researchhub_comment.tasks import celery_create_comment_content_src
 from researchhub_document.related_models.constants.document_type import PREREGISTRATION
+from user.constants.risk_score_constants import TRUSTED_THRESHOLD
 from user.related_models.user_verification_model import UserVerification
 from utils.models import DefaultAuthenticatedModel, SoftDeletableModel
 
@@ -282,17 +284,21 @@ class RhCommentModel(
     def annotate_weighted_score(cls, qs):
         """Annotate a comment queryset with ``weighted_score``.
 
-        Formula: weighted_score = 5 * (is_verified) + 2 * (score)
+        Formula: weighted_score = 5 * (is_trusted) + 2 * (score)
+
+        An author counts as trusted when they are verified or their risk score
+        is at or above the trusted threshold.
         """
-        is_verified = Case(
+        is_trusted = Case(
             When(
-                created_by__userverification__status=UserVerification.Status.APPROVED,
+                Q(created_by__userverification__status=UserVerification.Status.APPROVED)
+                | Q(created_by__risk_score__score__gte=TRUSTED_THRESHOLD),
                 then=1,
             ),
             default=0,
             output_field=IntegerField(),
         )
-        return qs.annotate(weighted_score=5 * is_verified + 2 * F("score"))
+        return qs.annotate(weighted_score=5 * is_trusted + 2 * F("score"))
 
     @classmethod
     def create_from_data(cls, data):

@@ -89,6 +89,60 @@ class CoverImageServiceTests(TestCase):
         self.assertEqual(generation.created_by, self.user)
         self.enqueue.assert_called_once_with(generation.id)
 
+    def test_batch_cover_does_not_check_or_charge_the_user_budget(self):
+        # Arrange
+        with patch(
+            "research_ai.services.cover_image_service.check_spend_admission",
+            side_effect=UsageLimitExceededError("Budget exhausted"),
+        ) as admission:
+            # Act
+            generation = self.service.generate_for_batch(
+                user=self.user, document_type="GRANT", title="An imported RFP"
+            )
+
+        # Assert
+        self.assertEqual(generation.status, CoverImageGeneration.Status.COMPLETED)
+        self.assertTrue(generation.image_key)
+        admission.assert_not_called()
+        self.assertFalse(LLMUsageEvent.objects.exists())
+        self.enqueue.assert_not_called()
+
+    def test_batch_square_is_a_text_free_one_to_one_image_for_the_note(self):
+        # Arrange
+        note = self._note()
+
+        # Act
+        generation = self.service.generate_for_batch(
+            user=self.user,
+            document_type="GRANT",
+            title="Thorium Reactors: The Nuclear Fuel That Time Forgot",
+            subtitle="Thorium Reactors",
+            shape=CoverImageGeneration.Shape.SQUARE,
+            note=note,
+        )
+
+        # Assert
+        self.assertEqual(generation.status, CoverImageGeneration.Status.COMPLETED)
+        self.assertEqual(generation.note_id, note.id)
+        self.assertTrue(generation.image_key.endswith("/square.jpg"))
+        call = self.client.generate.call_args.kwargs
+        self.assertEqual(call["aspect_ratio"], "1:1")
+        self.assertIn('topic: "Thorium Reactors"', call["prompt"])
+        self.assertIn("No text of any kind", call["prompt"])
+
+    def test_banner_keeps_the_wide_ratio(self):
+        # Arrange
+        generation = self._generation()
+
+        # Act
+        self.service.run(generation.id)
+
+        # Assert
+        self.assertEqual(self.client.generate.call_args.kwargs["aspect_ratio"], "21:9")
+        self.assertIn(
+            "REQUEST FOR PROPOSALS", self.client.generate.call_args.kwargs["prompt"]
+        )
+
     @override_settings(OPENROUTER_API_KEY="")
     def test_start_queues_the_request_without_an_api_key(self):
         # Arrange

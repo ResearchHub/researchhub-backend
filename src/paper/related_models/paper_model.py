@@ -52,9 +52,18 @@ JOURNAL_PAPER_IDS = frozenset(
         11083586,
         11091641,
         11110920,
+        11176182,
         11311553,
         11322872,
         11322873,
+        11382705,
+        11382706,
+        11382707,
+        11382708,
+        11382709,
+        11382710,
+        11382712,
+        11382713,
     }
 )
 
@@ -125,7 +134,6 @@ class Paper(AbstractGenericReactionModel):
     discussion_count = models.IntegerField(default=0, db_index=True)
 
     citations = models.IntegerField(default=0)
-    open_alex_raw_json = models.JSONField(null=True, blank=True)
     automated_bounty_created = models.BooleanField(default=False)
 
     authors = models.ManyToManyField(
@@ -193,13 +201,6 @@ class Paper(AbstractGenericReactionModel):
     pdf_license = models.CharField(max_length=255, default=None, null=True, blank=True)
     pdf_license_url = models.URLField(
         max_length=1024, default=None, null=True, blank=True
-    )
-    csl_item = JSONField(
-        default=None,
-        null=True,
-        blank=True,
-        help_text="bibliographic metadata as a single "
-        "Citation Styles Language JSON item.",
     )
     external_metadata = JSONField(null=True, blank=True)
 

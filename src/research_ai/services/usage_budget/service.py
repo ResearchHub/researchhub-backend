@@ -17,6 +17,7 @@ from research_ai.models import (
     Expert,
     LLMUsageEvent,
     ProposalDraft,
+    RecruitingPass,
 )
 from research_ai.services.agent.errors import BudgetExceededError
 from research_ai.services.agent.model_capabilities import EFFORT_LEVELS
@@ -143,6 +144,7 @@ def resolve_ai_tier(user) -> TierPolicy:
     if getattr(user, "pk", None) and (
         Expert.objects.filter(registered_user=user).exists()
         or has_manual_invited_grant(user)
+        or RecruitingPass.objects.filter(user=user).active().exists()
     ):
         return policies["invited"]
     return policies["default"]
@@ -427,10 +429,12 @@ def record(
     )
 
 
-def ensure_budget_available(user) -> str:
+def ensure_budget_available(user, *, spend_only: bool = False) -> str:
     """Between-call guard used by budget-aware modern agent-loop recorders.
 
-    Returns the tier the call was checked under, read from a reloaded user.
+    ``spend_only`` checks only the dollar budgets, for a feature whose usage
+    takes no turns, matching ``check_spend_admission``. Returns the tier the
+    call was checked under, read from a reloaded user.
     """
     user_id = getattr(user, "pk", None)
     if user_id is not None:
@@ -446,6 +450,6 @@ def ensure_budget_available(user) -> str:
     if not policy.is_budgeted or not BUDGETS_ENFORCED:
         return policy.name
     status = budget_status(user)
-    if status.exhausted:
+    if status.spend_exhausted if spend_only else status.exhausted:
         raise BudgetExceededError("Daily Research AI usage limit exceeded")
     return policy.name

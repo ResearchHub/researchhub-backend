@@ -93,7 +93,11 @@ class NotebookStreamBuffer:
         publisher,
         is_active=None,
         clock=time.monotonic,
+        hide_thinking: bool = False,
     ):
+        # A workflow may keep the model's reasoning from the browser (a
+        # recruiting chat whose list is partly hidden from its owner).
+        self.hide_thinking = hide_thinking
         self.conversation_id = conversation_id
         self.execution_id = execution_id
         self.store = store
@@ -118,6 +122,8 @@ class NotebookStreamBuffer:
             return
         if isinstance(event, StreamReset):
             self.restart(iteration)
+            return
+        if self.hide_thinking and isinstance(event, ThinkingStreamDelta):
             return
         item_type, maximum = self._event_shape(event)
         if item_type is None:
@@ -145,18 +151,7 @@ class NotebookStreamBuffer:
             return
         item["text"] += fragment
 
-        pending = self.pending.get(item_id)
-        if pending is None:
-            pending = {
-                "id": item_id,
-                "type": item_type,
-                "delta": "",
-                "at": item["at"],
-            }
-            if item_type == ITEM_TOOL_DRAFT:
-                pending["tool"] = item["tool"]
-                pending["label"] = item["label"]
-            self.pending[item_id] = pending
+        pending = self._pending_for(item_id, item_type, item)
         pending["delta"] += fragment
         self.pending_chars += len(fragment)
 
@@ -170,6 +165,22 @@ class NotebookStreamBuffer:
             or self.pending_chars >= STREAM_FLUSH_CHARS
         ):
             self.flush(now=now)
+
+    def _pending_for(self, item_id: str, item_type: str, item: dict) -> dict:
+        """The unflushed delta for ``item``, opened on its first fragment."""
+        pending = self.pending.get(item_id)
+        if pending is None:
+            pending = {
+                "id": item_id,
+                "type": item_type,
+                "delta": "",
+                "at": item["at"],
+            }
+            if item_type == ITEM_TOOL_DRAFT:
+                pending["tool"] = item["tool"]
+                pending["label"] = item["label"]
+            self.pending[item_id] = pending
+        return pending
 
     def _new_item(self, item_id: str, item_type: str, event) -> dict:
         item = {

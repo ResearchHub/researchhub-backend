@@ -20,6 +20,34 @@ def build_assistant_chat_system_prompt() -> str:
     )
 
 
+def build_profile_notice(author_ids: list[str] | None) -> str:
+    """Only the account preference at submission can establish a selection."""
+    if author_ids:
+        records = (
+            f"OpenAlex author {author_ids[0]}"
+            if len(author_ids) == 1
+            else "OpenAlex author records "
+            + ", ".join(author_ids)
+            + " (one person whose works OpenAlex split across records)"
+        )
+        return (
+            f"\n\nThe user selected {records} for personalization. This overrides "
+            "earlier identities in chat. Use get_researcher_profile and these IDs "
+            "for their works. This selection does not verify authorship. If you "
+            "find another record that lists their papers, offer it with "
+            "suggest_openalex_records. If they say a selected record is not "
+            "theirs, offer its removal with propose_openalex_removal; only "
+            "their click changes the records."
+        )
+    return (
+        "\n\nNo OpenAlex author is selected. Ignore prior profile selections in "
+        "history. Check get_researcher_profile before identifying the user by "
+        "ORCID or by name and affiliation. Once you identify their OpenAlex "
+        "records, offer them with suggest_openalex_records so the user can "
+        "link them; only their click saves the records."
+    )
+
+
 def build_created_notes_notice(notes: Iterable) -> str | None:
     """The notice naming the notes a conversation has created; ``None`` for none."""
     listed = "; ".join(

@@ -71,6 +71,9 @@ class Author(SoftDeletableModel):
         max_length=255, default=None, null=True, blank=True
     )
     claimed = models.BooleanField(default=True, null=True, blank=True)
+    # Whether visitors to the profile see what this author gave to proposals
+    # and RFPs. The author always sees it on their own profile.
+    is_funding_given_public = models.BooleanField(default=True)
     country_code = models.CharField(
         blank=True,
         null=True,

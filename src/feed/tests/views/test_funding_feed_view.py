@@ -4,6 +4,8 @@ from unittest.mock import MagicMock, patch
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -20,7 +22,16 @@ from purchase.related_models.grant_application_model import GrantApplication
 from purchase.related_models.grant_model import Grant
 from purchase.related_models.purchase_model import Purchase
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
+from purchase.related_models.usd_fundraise_contribution_model import (
+    UsdFundraiseContribution,
+)
 from reputation.models import Escrow
+from researchhub_comment.constants.rh_comment_content_types import QUILL_EDITOR
+from researchhub_comment.constants.rh_comment_thread_types import (
+    GENERIC_COMMENT,
+    PEER_REVIEW,
+)
+from researchhub_comment.models import RhCommentModel, RhCommentThreadModel
 from researchhub_document.related_models.constants.document_type import (
     GRANT,
     PREREGISTRATION,
@@ -29,6 +40,7 @@ from researchhub_document.related_models.researchhub_post_model import Researchh
 from researchhub_document.related_models.researchhub_unified_document_model import (
     ResearchhubUnifiedDocument,
 )
+from review.models import Review
 from utils.test_helpers import AWSMockTestCase
 
 User = get_user_model()
@@ -1724,7 +1736,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test best sorting (default - no ordering param for funding feeds)
         request = factory.get("/")
@@ -1768,7 +1782,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test comma-separated values - should take first field
         request = factory.get("/?ordering=upvotes,created_date")
@@ -1780,7 +1796,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
         # Test whitespace handling
         request = factory.get("/?ordering= upvotes ")
@@ -1792,7 +1810,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             mock_filter.return_value = mock_queryset
             mock_upvotes.return_value = mock_queryset
             filter_instance.filter_queryset(drf_request, mock_queryset, mock_view)
-            mock_upvotes.assert_called_once_with(mock_queryset)
+            mock_upvotes.assert_called_once_with(
+                mock_queryset, filter_instance._get_model_config(mock_view)
+            )
 
     def test_ordering_validation_integration(self):
         """Test ordering validation through the actual API endpoint."""
@@ -1861,20 +1881,80 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(high), result_ids.index(low))
 
-    def test_best_sorting_orders_closed_by_date(self):
-        """Test best sorting: closed items sorted by date descending"""
-        old = self._create_fundraise_post(
-            "Old",
-            1000,
-            Fundraise.COMPLETED,
-            timezone.now() - timezone.timedelta(days=5),
+    def test_best_sorting_sinks_old_money_and_spotlights_new(self):
+        """Test best sorting: old money loses weight, new posts get a spotlight"""
+        # Arrange: at 3 USD/RSC. Old: $3,000 raised in a fundraise that started
+        # 200 days ago and was extended (90-day money half-life): 2.2. Recent:
+        # $600 in a 30-day fundraise 10 days in (15-day half-life): 3.7. New:
+        # nothing raised, but the +8 launch spotlight.
+        now = timezone.now()
+        old_big = self._create_fundraise_post(
+            "Old big", 1000, Fundraise.OPEN, now - timezone.timedelta(days=200)
         )
-        new = self._create_fundraise_post("New", 100, Fundraise.COMPLETED)
+        Fundraise.objects.filter(unified_document__posts__id=old_big).update(
+            start_date=now - timezone.timedelta(days=200),
+            end_date=now + timezone.timedelta(days=20),
+        )
+        recent_small = self._create_fundraise_post(
+            "Recent small", 200, Fundraise.OPEN, now - timezone.timedelta(days=10)
+        )
+        Fundraise.objects.filter(unified_document__posts__id=recent_small).update(
+            start_date=now - timezone.timedelta(days=10),
+            end_date=now + timezone.timedelta(days=20),
+        )
+        new_unfunded = self._create_fundraise_post("New", 0, Fundraise.OPEN)
 
+        # Act
         response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
-        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
 
-        self.assertLess(result_ids.index(new), result_ids.index(old))
+        # Assert
+        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
+        self.assertLess(result_ids.index(new_unfunded), result_ids.index(recent_small))
+        self.assertLess(result_ids.index(recent_small), result_ids.index(old_big))
+
+    def test_best_sorting_puts_expired_open_fundraise_after_live_ones(self):
+        """Test best sorting: OPEN past its end date ranks with the closed ones"""
+        # Arrange
+        expired = self._create_fundraise_post("Expired", 1000, Fundraise.OPEN)
+        Fundraise.objects.filter(unified_document__posts__id=expired).update(
+            end_date=timezone.now() - timezone.timedelta(days=1)
+        )
+        live = self._create_fundraise_post("Live", 10, Fundraise.OPEN)
+
+        # Act
+        response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
+
+        # Assert
+        results = response.data["results"]
+        result_ids = [r["content_object"]["id"] for r in results]
+        self.assertLess(result_ids.index(live), result_ids.index(expired))
+
+    def test_best_sorting_orders_closed_by_end_date(self):
+        """Test best sorting: closed items sorted by when they ended, not amount"""
+        # Arrange
+        now = timezone.now()
+        older_large = self._create_fundraise_post(
+            "Older large", 1000, Fundraise.COMPLETED, now - timezone.timedelta(days=5)
+        )
+        recent_small = self._create_fundraise_post(
+            "Recent small", 100, Fundraise.COMPLETED, now - timezone.timedelta(days=10)
+        )
+        Fundraise.objects.filter(unified_document__posts__id=older_large).update(
+            end_date=now - timezone.timedelta(days=4),
+            updated_date=now - timezone.timedelta(days=3),
+        )
+        # Completed early yesterday; planned end date still in the future
+        Fundraise.objects.filter(unified_document__posts__id=recent_small).update(
+            end_date=now + timezone.timedelta(days=20),
+            updated_date=now - timezone.timedelta(days=1),
+        )
+
+        # Act
+        response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
+
+        # Assert
+        result_ids = [r["content_object"]["id"] for r in response.data["results"]]
+        self.assertLess(result_ids.index(recent_small), result_ids.index(older_large))
 
     def test_best_sorting_orders_shows_closed_after_open(self):
         """Test best sorting: all open items appear before closed items"""
@@ -1886,9 +1966,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         self.assertLess(result_ids.index(open_item), result_ids.index(closed_item))
 
-    def test_best_sorting_ignores_historical_fundraises(self):
+    def test_best_sorting_counts_all_fundraises_raised(self):
         """
-        Test best sorting: only counts open fundraise amount, not historical closed
+        Test best sorting: amount raised includes closed fundraises on the same doc
         """
         # Post with $10k closed + $50 open
         doc = ResearchhubUnifiedDocument.objects.create(document_type=PREREGISTRATION)
@@ -1935,9 +2015,9 @@ class FundingFeedViewSetTests(AWSMockTestCase):
         response = self.client.get(reverse("funding_feed-list"), {"ordering": "best"})
         result_ids = [r["content_object"]["id"] for r in response.data["results"]]
 
-        # $500 open should rank higher than $50 open (ignoring $10k closed)
+        # $10k closed + $50 open outranks $500 open: both are open, all RSC counts
         self.assertLess(
-            result_ids.index(post_current), result_ids.index(post_historical.id)
+            result_ids.index(post_historical.id), result_ids.index(post_current)
         )
 
     def test_upvotes_sorting_fallback_to_score_when_no_document_filter(self):
@@ -2015,8 +2095,8 @@ class FundingFeedViewSetTests(AWSMockTestCase):
             "Post with score=50 should appear before post with score=10",
         )
 
-    def test_best_sorting_uses_amount_raised_when_grant_id_passed(self):
-        """Test that 'best' sorting uses amount raised when grant_id is passed."""
+    def test_best_sorting_with_grant_id_orders_by_amount_raised(self):
+        """Test that 'best' with grant_id ranks open proposals by amount raised."""
         # Arrange
         grant = Grant.objects.create(
             created_by=self.user,
@@ -2135,3 +2215,204 @@ class FundingFeedViewSetTests(AWSMockTestCase):
 
         # Assert
         self.assertEqual(len(response.data["results"]), 0)
+
+
+class FundingFeedPageCostTests(AWSMockTestCase):
+    """A page the shared cache does not hold is serialized on every request, so
+    its cost must not grow with the number of cards on it."""
+
+    UNCACHED_CLOSED_PAGE = {
+        "content_type": "PREREGISTRATION",
+        "fundraise_status": "CLOSED",
+        "ordering": "newest",
+    }
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        RscExchangeRate.objects.create(
+            price_source=COIN_GECKO, rate=0.5, real_rate=0.5, target_currency=USD
+        )
+        cls.funder = cls._user("funder")
+        cls.reviewer = cls._user("reviewer")
+        cls.contributors = [cls._user(f"contributor{i}") for i in range(3)]
+        grant_document = ResearchhubUnifiedDocument.objects.create(document_type=GRANT)
+        ResearchhubPost.objects.create(
+            title="RFP",
+            created_by=cls.funder,
+            document_type=GRANT,
+            unified_document=grant_document,
+            slug="rfp",
+        )
+        cls.grant = Grant.objects.create(
+            created_by=cls.funder,
+            unified_document=grant_document,
+            amount=1000,
+            currency=USD,
+            organization="Org",
+            description="RFP",
+            status=Grant.OPEN,
+        )
+
+    @staticmethod
+    def _user(username):
+        return User.objects.create_user(username=username, password=uuid.uuid4().hex)
+
+    def _closed_proposal(self, index, replies=1, reviews=1):
+        """A funded proposal with everything a card shows: an author, RSC and
+        USD contributors, reviews, replies, and an RFP it applied to."""
+        author = self._user(f"author{index}")
+        document = ResearchhubUnifiedDocument.objects.create(
+            document_type=PREREGISTRATION
+        )
+        post = ResearchhubPost.objects.create(
+            title=f"Proposal {index}",
+            created_by=author,
+            document_type=PREREGISTRATION,
+            renderable_text="Proposal",
+            slug=f"proposal-{index}",
+            unified_document=document,
+        )
+        post.authors.add(author.author_profile)
+        escrow = Escrow.objects.create(
+            amount_holding=0,
+            amount_paid=100,
+            hold_type=Escrow.FUNDRAISE,
+            created_by=author,
+            content_type=ContentType.objects.get_for_model(ResearchhubUnifiedDocument),
+            object_id=document.id,
+        )
+        fundraise = Fundraise.objects.create(
+            created_by=author,
+            unified_document=document,
+            escrow=escrow,
+            status=Fundraise.COMPLETED,
+            goal_amount=100,
+        )
+        for contributor in self.contributors[:2]:
+            Purchase.objects.create(
+                user=contributor,
+                item=fundraise,
+                purchase_type=Purchase.FUNDRAISE_CONTRIBUTION,
+                purchase_method=Purchase.OFF_CHAIN,
+                amount="10",
+            )
+        UsdFundraiseContribution.objects.create(
+            user=self.contributors[2],
+            fundraise=fundraise,
+            amount_cents=1000,
+            fee_cents=90,
+            origin_fund_id="fund",
+            destination_org_id="org",
+        )
+        for _ in range(replies):
+            self._comment(post, author, GENERIC_COMMENT)
+        for score in range(reviews):
+            Review.objects.create(
+                created_by=self.reviewer,
+                content_type=ContentType.objects.get_for_model(RhCommentModel),
+                object_id=self._comment(post, self.reviewer, PEER_REVIEW).id,
+                unified_document=document,
+                score=score + 5,
+                is_assessed=True,
+            )
+        GrantApplication.objects.create(
+            grant=self.grant, preregistration_post=post, applicant=author
+        )
+        return post
+
+    @staticmethod
+    def _comment(post, user, comment_type):
+        thread = RhCommentThreadModel.objects.create(
+            created_by=user,
+            content_type=ContentType.objects.get_for_model(ResearchhubPost),
+            object_id=post.id,
+            thread_type=comment_type,
+        )
+        return RhCommentModel.objects.create(
+            created_by=user,
+            thread=thread,
+            comment_type=comment_type,
+            comment_content_json={"ops": [{"insert": "Comment."}]},
+            comment_content_type=QUILL_EDITOR,
+        )
+
+    def _get_uncached_page(self, page_size):
+        cache.clear()
+        with CaptureQueriesContext(connection) as queries:
+            response = APIClient().get(
+                reverse("funding_feed-list"),
+                {**self.UNCACHED_CLOSED_PAGE, "page_size": page_size},
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response, len(queries.captured_queries)
+
+    def test_uncached_page_queries_do_not_grow_with_page_size(self):
+        # Arrange
+        for index in range(5):
+            self._closed_proposal(index)
+        self._get_uncached_page(1)  # warm per-process caches (content types)
+
+        # Act
+        one_card, one_card_queries = self._get_uncached_page(1)
+        five_cards, five_card_queries = self._get_uncached_page(5)
+
+        # Assert
+        self.assertEqual(len(one_card.data["results"]), 1)
+        self.assertEqual(len(five_cards.data["results"]), 5)
+        self.assertEqual(five_card_queries, one_card_queries)
+
+    def test_metrics_are_each_cards_own(self):
+        # Arrange
+        quiet = self._closed_proposal(0, replies=0, reviews=0)
+        busy = self._closed_proposal(1, replies=3, reviews=2)
+
+        # Act
+        response, _ = self._get_uncached_page(20)
+
+        # Assert
+        metrics = {
+            entry["content_object"]["id"]: entry["metrics"]
+            for entry in response.data["results"]
+        }
+        self.assertEqual(metrics[quiet.id]["replies"], 0)
+        self.assertEqual(metrics[quiet.id]["review_metrics"], {"avg": 0, "count": 0})
+        self.assertEqual(metrics[busy.id]["replies"], 3)
+        self.assertEqual(metrics[busy.id]["review_metrics"], {"avg": 5.5, "count": 2})
+
+    def test_contributors_and_fundraiser_ship_with_their_profiles(self):
+        # Arrange
+        post = self._closed_proposal(0)
+
+        # Act
+        response, _ = self._get_uncached_page(20)
+
+        # Assert
+        fundraise = response.data["results"][0]["content_object"]["fundraise"]
+        self.assertEqual(fundraise["created_by"]["id"], post.created_by_id)
+        self.assertEqual(
+            fundraise["created_by"]["author_profile"]["id"],
+            post.created_by.author_profile.id,
+        )
+        self.assertEqual(fundraise["contributors"]["total"], 3)
+        self.assertEqual(
+            {contributor["id"] for contributor in fundraise["contributors"]["top"]},
+            {contributor.id for contributor in self.contributors},
+        )
+        for contributor in fundraise["contributors"]["top"]:
+            self.assertEqual(
+                set(contributor), {"id", "author_profile", "first_name", "last_name"}
+            )
+            self.assertFalse(contributor["author_profile"]["is_verified"])
+
+    def test_page_size_is_capped(self):
+        # Arrange
+        request = Request(
+            APIRequestFactory().get("/api/funding_feed/", {"page_size": 1000})
+        )
+
+        # Act
+        page_size = FundingFeedViewSet.pagination_class().get_page_size(request)
+
+        # Assert
+        self.assertEqual(page_size, 100)

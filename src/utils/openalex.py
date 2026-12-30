@@ -1,6 +1,6 @@
-import math
 import re
 from dataclasses import dataclass, field
+from itertools import islice
 from unicodedata import normalize
 
 from dateutil import parser
@@ -69,6 +69,37 @@ def author_institution_names(entity: dict) -> list[str]:
         if inst.get("display_name"):
             names.append(inst["display_name"])
     return names
+
+
+def _institution_names(record: dict) -> list[str]:
+    """Distinct institution display names for an author, most recent first."""
+    names: list[str] = []
+    for institution in author_institution_names(record):
+        name = institution.strip()
+        if name and name not in names:
+            names.append(name)
+        if len(names) >= 5:
+            break
+    return names
+
+
+def author_view(record: dict) -> dict:
+    """Compact projection of an OpenAlex author entity."""
+    topics = [
+        (topic.get("display_name") or "").strip()
+        for topic in (record.get("topics") or [])
+    ]
+    alternatives = record.get("display_name_alternatives") or []
+    return {
+        "openalex_author_id": record.get("id"),
+        "display_name": record.get("display_name"),
+        "display_name_alternatives": list(islice(alternatives, 5)),
+        "orcid": record.get("orcid"),
+        "institutions": _institution_names(record),
+        "top_topics": [t for t in topics if t][:8],
+        "works_count": record.get("works_count"),
+        "cited_by_count": record.get("cited_by_count"),
+    }
 
 
 def work_author_names(entity: dict) -> list[str]:
@@ -212,12 +243,15 @@ class Work:
 
     @staticmethod
     def _author_position(entity: dict, author_id: str | None) -> str | None:
-        target = normalize_openalex_id(author_id).lower()
-        if not target:
+        # ``author_id`` may be an OpenAlex OR filter value: ``A1|A2``.
+        targets = {
+            normalize_openalex_id(part).lower() for part in (author_id or "").split("|")
+        } - {""}
+        if not targets:
             return None
         for authorship in entity.get("authorships") or []:
             author = (authorship or {}).get("author") or {}
-            if normalize_openalex_id(author.get("id")).lower() == target:
+            if normalize_openalex_id(author.get("id")).lower() in targets:
                 return authorship.get("author_position") or None
         return None
 
@@ -281,22 +315,6 @@ class OpenAlex:
         response.raise_for_status()
         return response.json()
 
-    def _get_works_from_api_url(self, data):
-        if isinstance(data, list):
-            for result in data:
-                self._get_works_from_api_url(result)
-            return data
-        elif isinstance(data, dict):
-            works_api_url = data.get("works_api_url", None)
-            if works_api_url:
-                with retryable_requests_session() as session:
-                    response = session.get(
-                        works_api_url, headers=self.base_headers, timeout=self.timeout
-                    )
-                response.raise_for_status()
-                data["works"] = response.json().get("results", [])
-        return data
-
     def build_paper_from_openalex_work(self, work):
         doi = work.get("doi", work.get("ids", {}).get("doi", ""))
         if doi is None:
@@ -348,7 +366,6 @@ class OpenAlex:
             or source.get("name")
             or source.get("publisher"),
             "citations": work.get("cited_by_count", 0),
-            "open_alex_raw_json": work,
             "openalex_id": work.get("id", None),
             "work_type": work.get("type", None),
             "language": work.get("language", None),
@@ -371,41 +388,6 @@ class OpenAlex:
         if count == 0:
             raise DOINotFoundError(f"No OpenAlex works found for doi: {doi}")
         return results[0]
-
-    def get_data_from_id(self, openalex_id):
-        filters = {
-            "filter": f"author.id:{openalex_id}",
-            "per-page": self.per_page,
-            "page": 1,
-        }
-        works = self._get("works", filters)
-        meta = works["meta"]
-        count = meta["count"]
-        results = works["results"]
-
-        if count == 0:
-            raise DOINotFoundError(
-                f"No OpenAlex works found for OpenAlex Profile: {openalex_id}"
-            )
-        elif count > self.per_page:
-            pages = math.ceil(count / self.per_page)
-            for i in range(2, pages + 1):
-                filters["page"] = i
-                new_page_works = self._get("works", filters)
-                results.extend(new_page_works["results"])
-        return results
-
-    def get_data_from_source(self, source, date=None, cursor="*"):
-        oa_filter = f"locations.source.id:{source}"
-        if date:
-            oa_filter = f"locations.source.id:{source},from_created_date:{date}"
-        filters = {
-            "filter": oa_filter,
-            "per-page": self.per_page,
-            "cursor": cursor,
-        }
-        works = self._get("works", filters)
-        return works
 
     def get_author_via_orcid(self, orcid_id):
         orcid_lookup = f"https://orcid.org/{orcid_id}"
@@ -583,25 +565,6 @@ class OpenAlex:
         next_cursor = response.get("meta", {}).get("next_cursor")
         cursor = next_cursor if next_cursor != "*" else None
         return filtered_works, cursor
-
-    def get_works_typed(self, **kwargs) -> list[Work]:
-        """Typed variant of :meth:`get_works`: parsed ``Work`` objects for one page.
-
-        Forwards every keyword argument to ``get_works`` and maps each raw entity
-        to a ``Work``, dropping unusable ones (no title, or no DOI/OpenAlex URL).
-        ``author_position`` is attributed to ``openalex_author_id`` when given.
-
-        The pagination cursor is intentionally not returned: this is for
-        single-page, select-and-keep use, not full pagination.
-        """
-        author_id = kwargs.get("openalex_author_id")
-        results, _ = self.get_works(**kwargs)
-        works = []
-        for entity in results or []:
-            work = Work.from_openalex(entity, author_id=author_id)
-            if work is not None:
-                works.append(work)
-        return works
 
     def get_work_by_doi(self, doi):
         """

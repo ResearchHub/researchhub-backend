@@ -276,6 +276,7 @@ def _auto_track_user_activity_by_event_type(res, *args, **kwargs):
             "properties": lambda: {
                 "purchase_id": _get_purchase_id_from_response(res),
                 "amount": _get_amount_from_response(res) or request.data.get("amount"),
+                "amount_currency": request.data.get("amount_currency", "RSC"),
                 "content_type": "funding_pool",
                 "object_id": kwargs.get("pk"),
             },

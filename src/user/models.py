@@ -7,9 +7,9 @@ from .related_models.funding_activity_model import (
     FundingActivityRecipient,
 )
 from .related_models.gatekeeper_model import Gatekeeper
-from .related_models.leaderboard_model import Leaderboard
 from .related_models.organization_model import Organization
 from .related_models.profile_image_storage import ProfileImageStorage
+from .related_models.researcher_profile import ResearcherProfile
 from .related_models.risk_score_model import RiskScore, RiskScoreEvent
 from .related_models.school_model import Major, University
 from .related_models.user_model import User
@@ -24,9 +24,9 @@ migratables = (
     FundingActivity,
     FundingActivityRecipient,
     Gatekeeper,
-    Leaderboard,
     Major,
     ProfileImageStorage,
+    ResearcherProfile,
     RiskScore,
     RiskScoreEvent,
     University,

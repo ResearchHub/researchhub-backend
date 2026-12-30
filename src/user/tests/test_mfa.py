@@ -1,6 +1,7 @@
 import pyotp
 from allauth.account.models import EmailAddress
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
 
 from utils.test_helpers import generate_password
@@ -99,11 +100,13 @@ class MFAFlowTests(APITestCase):
         self.assertNotIn("key", response.data)
 
         # Act
+        # Each code works only once and activation used the current one.
+        next_code = pyotp.TOTP(secret).at(timezone.now(), counter_offset=1)
         verify_response = self.client.post(
             "/api/auth/mfa/verify/",
             {
                 "ephemeral_token": response.data["ephemeral_token"],
-                "code": pyotp.TOTP(secret).now(),
+                "code": next_code,
             },
             format="json",
         )
