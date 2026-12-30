@@ -2078,6 +2078,39 @@ class ViewTests(APITestCase):
         self.assertEqual(fundraise.status, Fundraise.OPEN)
         self.assertEqual(fundraise.escrow.amount_holding, original_holding)
 
+    def test_create_proposal_rejects_goal_too_large_to_store(self):
+        # Arrange
+        author = create_random_default_user("large_goal_owner")
+        make_user_verified(author)
+        self.client.force_authenticate(author)
+        payload = {
+            "document_type": "PREREGISTRATION",
+            "created_by": author.id,
+            "full_src": "body",
+            "is_public": True,
+            "renderable_text": self._long_body(),
+            "title": self._long_title(),
+        }
+
+        # Act
+        too_large_response = self.client.post(
+            "/api/researchhubpost/",
+            {**payload, "fundraise_goal_amount": 1_000_000_000},
+        )
+        largest_response = self.client.post(
+            "/api/researchhubpost/",
+            {**payload, "fundraise_goal_amount": "999999999.99"},
+        )
+
+        # Assert
+        self.assertEqual(too_large_response.status_code, 400)
+        self.assertIn("goal_amount", too_large_response.data["error"])
+        self.assertEqual(largest_response.status_code, 200)
+        self.assertEqual(
+            Fundraise.objects.get(created_by=author).goal_amount,
+            Decimal("999999999.99"),
+        )
+
     def test_hub_editor_can_update_another_users_grant_amount(self):
         # Arrange
         author = create_random_default_user("grant_owner", moderator=True)
