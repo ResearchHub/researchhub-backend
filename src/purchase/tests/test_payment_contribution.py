@@ -4,7 +4,7 @@ from unittest.mock import patch
 import stripe
 from django.contrib.contenttypes.models import ContentType
 from django.db import OperationalError
-from django.test import Client, TransactionTestCase
+from django.test import Client
 from django.urls import reverse
 
 from purchase.models import Balance, FundingPool, Grant, RscExchangeRate
@@ -20,10 +20,10 @@ from researchhub_document.related_models.constants.document_type import (
     PREREGISTRATION,
 )
 from user.tests.helpers import create_random_default_user, create_user
-from utils.test_helpers import run_concurrently
+from utils.test_helpers import AWSMockTransactionTestCase, run_concurrently
 
 
-class PaymentContributionTests(TransactionTestCase):
+class PaymentContributionTests(AWSMockTransactionTestCase):
     """
     Stripe may deliver ``payment_intent.succeeded`` more than once.
 
@@ -32,6 +32,7 @@ class PaymentContributionTests(TransactionTestCase):
     """
 
     def setUp(self):
+        super().setUp()
         RscPurchaseFee.objects.create(rh_pct=0.02, dao_pct=0)
         BountyFee.objects.create(rh_pct=0.07, dao_pct=0)
         RscExchangeRate.objects.create(rate=0.5, real_rate=0.5, target_currency=USD)
