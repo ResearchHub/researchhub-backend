@@ -467,15 +467,18 @@ class FundraiseService:
 
             # Track in Amplitude
             rh_fee_str = rh_fee.to_eng_string()
-            track_revenue_event.apply_async(
-                (
-                    user.id,
-                    "FUNDRAISE_CONTRIBUTION_FEE",
-                    rh_fee_str,
-                    None,
-                    "OFF_CHAIN",
+            transaction.on_commit(
+                lambda: track_revenue_event.apply_async(
+                    (
+                        user.id,
+                        "FUNDRAISE_CONTRIBUTION_FEE",
+                        rh_fee_str,
+                        None,
+                        "OFF_CHAIN",
+                    ),
+                    priority=1,
                 ),
-                priority=1,
+                robust=True,
             )
 
             # Update escrow object
@@ -642,15 +645,18 @@ class FundraiseService:
 
             # Track in Amplitude
             fee_dollars = fee_cents / 100.0
-            track_revenue_event.apply_async(
-                (
-                    user.id,
-                    "FUNDRAISE_CONTRIBUTION_FEE_USD",
-                    str(fee_dollars),
-                    None,
-                    "USD",
+            transaction.on_commit(
+                lambda: track_revenue_event.apply_async(
+                    (
+                        user.id,
+                        "FUNDRAISE_CONTRIBUTION_FEE_USD",
+                        str(fee_dollars),
+                        None,
+                        "USD",
+                    ),
+                    priority=1,
                 ),
-                priority=1,
+                robust=True,
             )
 
             transaction.on_commit(

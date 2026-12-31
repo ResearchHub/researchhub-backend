@@ -204,15 +204,18 @@ class FundingPoolService:
 
                 remaining_amount -= amount_used
 
-            track_revenue_event.apply_async(
-                (
-                    user.id,
-                    "FUNDING_POOL_CONTRIBUTION_FEE",
-                    rh_fee.to_eng_string(),
-                    None,
-                    "OFF_CHAIN",
+            transaction.on_commit(
+                lambda: track_revenue_event.apply_async(
+                    (
+                        user.id,
+                        "FUNDING_POOL_CONTRIBUTION_FEE",
+                        rh_fee.to_eng_string(),
+                        None,
+                        "OFF_CHAIN",
+                    ),
+                    priority=1,
                 ),
-                priority=1,
+                robust=True,
             )
 
             pool.amount_holding += amount

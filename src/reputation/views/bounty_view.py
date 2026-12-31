@@ -241,17 +241,20 @@ def _create_bounty(
     # Track in Amplitude
     if rh_fee is not None:
         rh_fee_str = rh_fee.to_eng_string()
-        track_revenue_event.apply_async(
-            (
-                user.id,
-                "BOUNTY_FEE",
-                rh_fee_str,
-                None,
-                "OFF_CHAIN",
-                content_type.model,
-                item_object_id,
+        transaction.on_commit(
+            lambda: track_revenue_event.apply_async(
+                (
+                    user.id,
+                    "BOUNTY_FEE",
+                    rh_fee_str,
+                    None,
+                    "OFF_CHAIN",
+                    content_type.model,
+                    item_object_id,
+                ),
+                priority=1,
             ),
-            priority=1,
+            robust=True,
         )
 
     return bounty
@@ -437,16 +440,19 @@ class BountyViewSet(viewsets.ModelViewSet):
                     "status",
                 ),
             )
-            create_contribution.apply_async(
-                (
-                    Contribution.BOUNTY_CREATED,
-                    {"app_label": "reputation", "model": "bounty"},
-                    user.id,
-                    unified_document.id,
-                    bounty.id,
+            transaction.on_commit(
+                lambda: create_contribution.apply_async(
+                    (
+                        Contribution.BOUNTY_CREATED,
+                        {"app_label": "reputation", "model": "bounty"},
+                        user.id,
+                        unified_document.id,
+                        bounty.id,
+                    ),
+                    priority=1,
+                    countdown=10,
                 ),
-                priority=1,
-                countdown=10,
+                robust=True,
             )
 
             unified_document.update_filters(

@@ -1,10 +1,11 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.contrib.contenttypes.models import ContentType
 from rest_framework.test import APIRequestFactory, APITestCase, force_authenticate
 
+from analytics.tasks import track_revenue_event
 from organizations.models import NonprofitFundraiseLink, NonprofitOrg
 from purchase.models import (
     Balance,
@@ -20,7 +21,7 @@ from purchase.services.fundraise_service import (
 from purchase.views import FundraiseViewSet
 from referral.models import ReferralSignup
 from referral.services.referral_bonus_service import ReferralBonusService
-from reputation.models import BountyFee, Distribution
+from reputation.models import BountyFee, Distribution, Escrow
 from researchhub_document.helpers import create_post
 from researchhub_document.related_models.constants.document_type import PREREGISTRATION
 from researchhub_document.related_models.researchhub_post_model import ResearchhubPost
@@ -173,6 +174,45 @@ class FundraiseViewTests(APITestCase):
             content_type=ContentType.objects.get_for_model(ResearchhubPost),
         )
         self.assertEqual(follow.count(), 1)
+
+    @patch.object(track_revenue_event, "apply_async")
+    def test_contribution_queues_its_revenue_once_after_commit(self, queue_revenue):
+        # Arrange
+        fundraise_id = self._create_fundraise(self.post.id).data["id"]
+        user = create_random_authenticated_user("fundraise_views")
+        self._give_user_balance(user, 1000)
+
+        # Act
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self._create_contribution(fundraise_id, user, use_credits=False)
+            queued_before_commit = queue_revenue.called
+
+        # Assert
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(queued_before_commit)
+        queue_revenue.assert_called_once_with(
+            (user.id, "FUNDRAISE_CONTRIBUTION_FEE", "7.00", None, "OFF_CHAIN"),
+            priority=1,
+        )
+
+    @patch.object(track_revenue_event, "apply_async")
+    def test_contribution_that_rolls_back_queues_no_revenue(self, queue_revenue):
+        # Arrange
+        fundraise_id = self._create_fundraise(self.post.id).data["id"]
+        user = create_random_authenticated_user("fundraise_views")
+        self._give_user_balance(user, 1000)
+
+        # Act
+        with (
+            self.captureOnCommitCallbacks(execute=True),
+            patch.object(Escrow, "save", side_effect=RuntimeError("database down")),
+            self.assertRaises(RuntimeError),
+        ):
+            self._create_contribution(fundraise_id, user, use_credits=False)
+
+        # Assert
+        queue_revenue.assert_not_called()
+        self.assertFalse(Purchase.objects.filter(user=user).exists())
 
     def test_create_contribution_already_contributed(self):
         fundraise = self._create_fundraise(self.post.id)
