@@ -1,11 +1,17 @@
 import contextlib
 
 from django.core.exceptions import ObjectDoesNotExist
+from django.db.models import Prefetch, prefetch_related_objects
 from rest_framework import serializers
 
 from ai_peer_review.serializers import ProposalKeyInsightSerializer
 from feed.services.proposal_ranking_service import ProposalRankingService
-from purchase.models import Grant
+from purchase.models import (
+    Grant,
+    GrantApplication,
+    Purchase,
+    UsdFundraiseContribution,
+)
 from purchase.related_models.rsc_exchange_rate_model import RscExchangeRate
 from purchase.serializers.funding_pool_serializer import (
     FUNDING_POOL_AMOUNT_FIELDS,
@@ -149,9 +155,9 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
         )
 
         review_by_ud = {r.unified_document_id: r for r in grant.proposal_reviews.all()}
-        applications = ProposalRankingService().sort_grant_applications(
-            grant.applications.all()
-        )
+        applications = list(grant.applications.all())
+        self._prefetch_applications(applications)
+        applications = ProposalRankingService().sort_grant_applications(applications)
         application_data = []
         for application in applications:
             author_profile = getattr(application.applicant, "author_profile", None)
@@ -198,6 +204,37 @@ class DynamicGrantSerializer(DynamicModelFieldSerializer):
             )
 
         return application_data
+
+    @staticmethod
+    def _prefetch_applications(applications: list[GrantApplication]) -> None:
+        """Load what every application shows in a fixed number of queries.
+
+        Relations a feed already prefetched are kept as they are.
+        """
+        fundraises = "preregistration_post__unified_document__fundraises"
+        contributor = ("user__author_profile",)
+        prefetch_related_objects(
+            applications,
+            "applicant__author_profile",
+            "applicant__userverification",
+            f"{fundraises}__nonprofit_links__nonprofit",
+            # The contributions Fundraise.get_contributors_summary reads.
+            Prefetch(
+                f"{fundraises}__purchases",
+                queryset=Purchase.objects.select_related(*contributor).order_by(
+                    "-created_date"
+                ),
+                to_attr="prefetched_purchases",
+            ),
+            Prefetch(
+                f"{fundraises}__usd_contributions",
+                queryset=UsdFundraiseContribution.objects.filter(is_refunded=False)
+                .select_related(*contributor)
+                .order_by("-created_date"),
+                to_attr="prefetched_usd_contributions",
+            ),
+            "preregistration_post__unified_document__reviews__created_by__author_profile",
+        )
 
     @classmethod
     def _serialize_application_key_insight(cls, application, review_by_ud):

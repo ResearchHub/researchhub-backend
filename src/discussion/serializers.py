@@ -185,12 +185,12 @@ class GenericReactionSerializerMixin:
     def get_user_flag(self, obj):
         flag = None
         user = get_user_from_request(self.context)
-        if user:
+        if user and user.is_authenticated:
             try:
                 flag_created_by = obj.flag_created_by
                 if len(flag_created_by) == 0:
                     return None
-                flag = FlagSerializer(flag_created_by).data
+                flag = FlagSerializer(flag_created_by[0]).data
             except AttributeError:
                 try:
                     flag = obj.flags.get(created_by=user.id)

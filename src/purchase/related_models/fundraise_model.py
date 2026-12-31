@@ -161,14 +161,16 @@ class Fundraise(DefaultModel):
         """
         rsc_contributions = getattr(self, "prefetched_purchases", None)
         if rsc_contributions is None:
-            rsc_contributions = self.purchases.select_related("user").order_by(
-                "-created_date"
-            )
+            rsc_contributions = self.purchases.select_related(
+                "user__author_profile", "user__userverification"
+            ).order_by("-created_date")
 
         usd_contributions = getattr(self, "prefetched_usd_contributions", None)
         if usd_contributions is None:
             usd_contributions = (
-                self.usd_contributions.select_related("user")
+                self.usd_contributions.select_related(
+                    "user__author_profile", "user__userverification"
+                )
                 .filter(is_refunded=False)
                 .order_by("-created_date")
             )
@@ -285,6 +287,9 @@ class Fundraise(DefaultModel):
             rsc_amount = self.escrow.amount_holding + self.escrow.amount_paid
 
         annotated_usd_cents = getattr(self, "annotated_usd_contributions_cents", None)
+        prefetched = getattr(self, "prefetched_usd_contributions", None)
+        if annotated_usd_cents is None and prefetched is not None:
+            annotated_usd_cents = sum(c.amount_cents for c in prefetched)
         if annotated_usd_cents is None:
             annotated_usd_cents = self.usd_contributions.filter(
                 is_refunded=False
