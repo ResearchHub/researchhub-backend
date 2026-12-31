@@ -20,7 +20,7 @@ class TestOpenAlexMapper(TestCase):
         self.mapper = OpenAlexMapper()
 
         # Load fixture files
-        fixtures_dir = Path(__file__).parent / "fixtures"
+        fixtures_dir = Path(__file__).parents[3] / "clients/enrichment/tests/fixtures"
 
         # Read the sample response JSON
         with open(fixtures_dir / "openalex_sample_get_by_doi_response.json") as f:

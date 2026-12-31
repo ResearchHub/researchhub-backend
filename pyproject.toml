@@ -69,6 +69,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "coverage>=7.6.1",
+    "import-linter>=2.18,<3",
     "pre-commit>=4.6.0",
     "requests-mock>=1.12.1,<2.0.0",
     "responses>=0.26.0",
@@ -113,6 +114,7 @@ extend-select = [
     "FURB",  # refurb
     "G201",  # logging-exc-info
     "I",     # isort
+    "INP",   # flake8-no-pep420: a folder without `__init__.py` is invisible to import-linter
     "LOG001",# direct-logger-instantiation
     "LOG014",# exc-info-outside-except-handler
     "LOG015",# root-logger-call
@@ -135,7 +137,7 @@ extend-select = [
     "S113",  # flake8-bandit: request-without-timeout
     "SIM",   # flake8-simplify
     "T20",   # flake8-print: forbid print statements
-    "TID",   # flake8-tidy-imports 
+    "TID",   # flake8-tidy-imports
     "TRY401",# verbose-log-message,
     "UP",    # pyupgrade
     "W",     # pycodestyle warnings
@@ -147,8 +149,82 @@ extend-select = [
     "B017", # assert-raises-exception
     "S",    # security issues
 ]
-# Allow `print`s in management commands:
-"**/management/commands/*.py" = ["T20"]
+# Allow `print`s in management commands, and Django finds them without `__init__.py`:
+"**/management/commands/*.py" = ["INP001", "T20"]
+# Copied over `src/config` in CI, never imported from here:
+"src/config/ci/*.py" = ["INP001"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "pytz".msg = "Use the standard library instead: `datetime.UTC` / `datetime.timezone.utc` for UTC, or `zoneinfo.ZoneInfo(...)` for named time zones."
+
+# The import rule: `./check imports`. Every package in src/ belongs in
+# root_packages; utils/tests/test_import_rule.py fails if one is missing.
+[tool.importlinter]
+root_packages = [
+    "ai_peer_review",
+    "analytics",
+    "discussion",
+    "ethereum",
+    "feed",
+    "hub",
+    "institution",
+    "invite",
+    "mailing_list",
+    "new_feature_release",
+    "note",
+    "notification",
+    "oauth",
+    "orcid",
+    "organizations",
+    "paper",
+    "purchase",
+    "referral",
+    "reputation",
+    "research_ai",
+    "researchhub",
+    "researchhub_access_group",
+    "researchhub_comment",
+    "researchhub_document",
+    "review",
+    "search",
+    "tag",
+    "topic",
+    "user",
+    "user_lists",
+    "utils",
+]
+
+[[tool.importlinter.contracts]]
+id = "no-views-below-views"
+name = "Services, models, tasks, signals, serializers and utils never import views"
+type = "forbidden"
+source_modules = [
+    "**.models",
+    "**.related_models",
+    "**.serializers",
+    "**.services",
+    "**.signals",
+    "**.tasks",
+    "**.utils",
+    "utils",
+]
+forbidden_modules = ["**.views"]
+allow_indirect_imports = true
+# Violations from before the rule. Fix one and delete its line: an entry that
+# matches nothing fails the check. Do not add to this list.
+ignored_imports = [
+    "ai_peer_review.services.auto_review_bounty -> reputation.views.bounty_view",
+    "ai_peer_review.services.proposal_review_service -> feed.views.funding_cache_mixin",
+    "ai_peer_review.services.rfp_summary_service -> feed.views.funding_cache_mixin",
+    "feed.services.featured_item_service -> feed.views.funding_cache_mixin",
+    "feed.services.featured_item_service -> feed.views.grant_cache_mixin",
+    "feed.tasks -> feed.views.activity_feed_view",
+    "feed.tasks -> feed.views.funding_feed_view",
+    "purchase.services.grant_service -> feed.views.grant_cache_mixin",
+    "researchhub_comment.related_models.rh_comment_model -> feed.views.funding_cache_mixin",
+    "researchhub_document.services.proposal_visibility_service -> feed.views.funding_cache_mixin",
+    "researchhub_document.services.proposal_visibility_service -> feed.views.grant_cache_mixin",
+    "user.tasks.tasks -> discussion.views",
+]
+unmatched_ignored_imports_alerting = "error"
+broken_contract_guidance = "Move the shared code out of the view into a service, and import it from there in both places."
