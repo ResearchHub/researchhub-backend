@@ -719,6 +719,13 @@ EMAIL_DOMAIN = (
 )
 DEFAULT_FROM_EMAIL = f"noreply@{EMAIL_DOMAIN}"
 EXPERT_FINDER_FROM_EMAIL = f"outreach@{EMAIL_DOMAIN}"
+# The site's feedback box posts to the Slack channel behind this incoming webhook (a
+# secret), and emails the address below without one or when Slack fails.
+FEEDBACK_SLACK_WEBHOOK_URL = os.environ.get("FEEDBACK_SLACK_WEBHOOK_URL", "")
+# Slack member id of an AI agent to mention on each one, so it looks into it. Slack
+# agents ignore an app's posts that don't mention them.
+FEEDBACK_SLACK_AGENT_ID = os.environ.get("FEEDBACK_SLACK_AGENT_ID", "")
+FEEDBACK_EMAIL = os.environ.get("FEEDBACK_EMAIL", "hello@researchhub.com")
 
 # Storage
 STORAGES = {

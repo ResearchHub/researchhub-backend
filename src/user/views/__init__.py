@@ -4,6 +4,7 @@ from user.views.editor_views import (
     get_editors_by_contributions,
     get_hub_active_contributors,
 )
+from user.views.feedback_view import FeedbackView
 from user.views.gatekeeper_view import GatekeeperViewSet
 from user.views.moderator_view import ModeratorView
 from user.views.organization_view import OrganizationViewSet
@@ -13,6 +14,7 @@ from user.views.user_views import MajorViewSet, UniversityViewSet, UserViewSet
 __all__ = [
     "AuditViewSet",
     "AuthorViewSet",
+    "FeedbackView",
     "GatekeeperViewSet",
     "MajorViewSet",
     "ModeratorView",
