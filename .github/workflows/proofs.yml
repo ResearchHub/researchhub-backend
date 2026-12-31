@@ -1,0 +1,42 @@
+name: Proofs
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "proofs/**"
+      - "src/reputation/services/bounty_refund_service.py"
+      - "src/reputation/tests/data/bounty_refund_vectors.json"
+      - ".github/workflows/proofs.yml"
+  pull_request:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  proofs:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # --wfail because an unfinished proof (`sorry`) is only a warning
+      - name: Check proofs
+        uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          lake-package-directory: proofs
+          build-args: "--wfail"
+
+      - name: Check that the backend's test cases come from the proven model
+        working-directory: ./proofs
+        run: |
+          lake exe bounty_refund_vectors > "$RUNNER_TEMP/vectors.json"
+          diff "$RUNNER_TEMP/vectors.json" ../src/reputation/tests/data/bounty_refund_vectors.json
