@@ -98,7 +98,9 @@ class PaymentIntentView(APIView):
         Check if a payment intent has been processed and balance credited.
 
         Returns:
-            {"status": "completed"} if payment was processed
+            {"status": "completed", "contribution_status": ...} if payment was
+            processed. The contribution is PENDING, COMPLETED or FAILED, or null
+            when the payment was not made for a fundraise or funding pool.
             {"status": "pending"} if still waiting for webhook
         """
         payment = Payment.objects.filter(
@@ -107,6 +109,11 @@ class PaymentIntentView(APIView):
         ).first()
 
         if payment:
-            return Response({"status": "completed"})
+            return Response(
+                {
+                    "status": "completed",
+                    "contribution_status": payment.contribution_status,
+                }
+            )
 
         return Response({"status": "pending"})

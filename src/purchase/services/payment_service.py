@@ -7,6 +7,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from mailing_list.services import EmailService
 from paper.related_models.paper_model import Paper
 from purchase.events import one_off_pass_paid
 from purchase.related_models.balance_model import Balance
@@ -39,6 +40,9 @@ STRIPE_FEE_FIXED_CENTS = 30  # $0.30
 
 class PaymentService:
     """Service for handling payment-related business logic."""
+
+    def __init__(self, email_service: EmailService | None = None) -> None:
+        self._emails = email_service or EmailService()
 
     def _get_or_create_payment(
         self, external_payment_id: str, defaults: dict
@@ -401,6 +405,7 @@ class PaymentService:
 
         If a fundraise_id or funding_pool_id is present in the payment intent metadata,
         the purchased RSC will be automatically contributed in a separate transaction.
+        Stripe can report the same payment more than once; it is contributed once.
 
         Args:
             payment_intent_id: ID of the confirmed payment intent
@@ -410,10 +415,6 @@ class PaymentService:
             contribution was created, otherwise None. Both are None for a payment
             intent this service did not create.
         """
-        # Import here to avoid circular imports
-        from purchase.services.funding_pool_service import FundingPoolService
-        from purchase.services.fundraise_service import FundraiseService
-
         try:
             payment_intent = stripe.PaymentIntent.retrieve(payment_intent_id)
 
@@ -454,22 +455,13 @@ class PaymentService:
             # Handle auto-contribution in a separate transaction
             # This ensures payment succeeds even if contribution fails
             contribution = None
-            fundraise_id_str = payment_intent.metadata.get("fundraise_id")
-            funding_pool_id_str = payment_intent.metadata.get("funding_pool_id")
-
-            if fundraise_id_str:
-                contribution = self._process_fundraise_contribution(
-                    fundraise_id_str=fundraise_id_str,
+            if payment.contribution_status == Payment.ContributionStatus.PENDING:
+                payment, contribution = self._process_contribution(
+                    payment_id=payment.id,
                     user_id=user_id,
                     rsc_amount=rsc_amount,
-                    fundraise_service=FundraiseService(),
-                )
-            elif funding_pool_id_str:
-                contribution = self._process_funding_pool_contribution(
-                    funding_pool_id_str=funding_pool_id_str,
-                    user_id=user_id,
-                    rsc_amount=rsc_amount,
-                    funding_pool_service=FundingPoolService(),
+                    fundraise_id_str=payment_intent.metadata.get("fundraise_id"),
+                    funding_pool_id_str=payment_intent.metadata.get("funding_pool_id"),
                 )
 
             return payment, contribution
@@ -506,6 +498,12 @@ class PaymentService:
                 "user_id": user_id,
                 "object_id": user_id,
                 "content_type": ContentType.objects.get(app_label="user", model="user"),
+                "contribution_status": (
+                    Payment.ContributionStatus.PENDING
+                    if payment_intent.metadata.get("fundraise_id")
+                    or payment_intent.metadata.get("funding_pool_id")
+                    else None
+                ),
             },
         )
 
@@ -581,6 +579,79 @@ class PaymentService:
 
         return payment, rsc_amount
 
+    @transaction.atomic
+    def _process_contribution(
+        self,
+        payment_id: int,
+        user_id: int,
+        rsc_amount: Decimal,
+        fundraise_id_str: str | None,
+        funding_pool_id_str: str | None,
+    ) -> tuple[Payment, Purchase | None]:
+        """
+        Contribute a payment to its target and record the outcome with it.
+
+        The payment row is locked, so concurrent reports of one payment cannot
+        both contribute. An unexpected error leaves it PENDING for Stripe's retry.
+        """
+        # Import here to avoid circular imports
+        from purchase.services.funding_pool_service import FundingPoolService
+        from purchase.services.fundraise_service import FundraiseService
+
+        payment = Payment.objects.select_for_update().get(id=payment_id)
+        if payment.contribution_status != Payment.ContributionStatus.PENDING:
+            return payment, None
+
+        if fundraise_id_str:
+            contribution = self._process_fundraise_contribution(
+                fundraise_id_str=fundraise_id_str,
+                user_id=user_id,
+                rsc_amount=rsc_amount,
+                fundraise_service=FundraiseService(),
+            )
+        else:
+            contribution = self._process_funding_pool_contribution(
+                funding_pool_id_str=funding_pool_id_str,
+                user_id=user_id,
+                rsc_amount=rsc_amount,
+                funding_pool_service=FundingPoolService(),
+            )
+
+        payment.contribution_status = (
+            Payment.ContributionStatus.COMPLETED
+            if contribution
+            else Payment.ContributionStatus.FAILED
+        )
+        payment.save(update_fields=["contribution_status", "updated_date"])
+
+        if contribution is None:
+            logger.warning("Payment %s could not be contributed", payment.id)
+            transaction.on_commit(
+                lambda: self._send_failed_contribution_email(payment), robust=True
+            )
+
+        return payment, contribution
+
+    def _send_failed_contribution_email(self, payment: Payment) -> None:
+        """Tell the payer their money is in their account, not where they sent it."""
+        if payment.user is None:
+            return
+        subject = "Your contribution didn't go through"
+        self._emails.send_transactional_email(
+            [payment.user.email],
+            subject,
+            {
+                "subject": subject,
+                "body": (
+                    "Your card was charged, but we couldn't add your contribution. "
+                    "The amount you chose to give is in your account as funding "
+                    "credits, which you can use to fund other research on "
+                    "ResearchHub."
+                ),
+            },
+            template="general_branded_email",
+        )
+
     def _process_fundraise_contribution(
         self,
         fundraise_id_str: str,
@@ -589,7 +660,7 @@ class PaymentService:
         fundraise_service,
     ) -> Purchase | None:
         """
-        Process fundraise contribution in a separate transaction.
+        Process fundraise contribution.
         Failures here do not affect the payment processing.
 
         Returns:
@@ -620,7 +691,7 @@ class PaymentService:
         funding_pool_service,
     ) -> Purchase | None:
         """
-        Process funding pool contribution in a separate transaction.
+        Process funding pool contribution.
         Failures here do not affect the payment processing.
 
         Returns:
