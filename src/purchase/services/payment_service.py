@@ -4,7 +4,7 @@ from typing import Any
 
 import stripe
 from django.contrib.contenttypes.models import ContentType
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from django.utils import timezone
 
 from paper.related_models.paper_model import Paper
@@ -50,22 +50,9 @@ class PaymentService:
         webhooks concurrently.
         """
         with transaction.atomic():
-            payment = (
-                Payment.objects.select_for_update()
-                .filter(external_payment_id=external_payment_id)
-                .first()
+            return Payment.objects.select_for_update().get_or_create(
+                external_payment_id=external_payment_id, defaults=defaults
             )
-            if payment:
-                return payment, False
-
-            try:
-                payment = Payment.objects.create(
-                    external_payment_id=external_payment_id, **defaults
-                )
-                return payment, True
-            except IntegrityError:
-                payment = Payment.objects.get(external_payment_id=external_payment_id)
-                return payment, False
 
     def create_checkout_session(
         self,
@@ -116,7 +103,7 @@ class PaymentService:
                     "user_id": str(user_id),
                     "purpose": purpose,
                 },
-            )
+            ).to_dict()
 
             return {
                 "id": session.get("id"),
@@ -128,13 +115,13 @@ class PaymentService:
 
     @transaction.atomic
     def _process_rsc_purchase(
-        self, checkout_session: stripe.checkout.Session, user_id: int
+        self, checkout_session: dict[str, Any], user_id: int
     ) -> Payment:
         """
         Process an RSC purchase payment.
 
         Args:
-            checkout_session: Stripe checkout session object
+            checkout_session: Stripe checkout session, as a dict
             user_id: ID of the user making the purchase
 
         Returns:
@@ -188,7 +175,7 @@ class PaymentService:
         return payment
 
     def record_invoice_payment(
-        self, invoice: stripe.Invoice, user_id: int, purpose: str
+        self, invoice: dict[str, Any], user_id: int, purpose: str
     ) -> tuple[Payment, bool]:
         """
         Record the payment of a subscription's invoice.
@@ -216,7 +203,7 @@ class PaymentService:
 
     @transaction.atomic
     def _record_one_off_pass(
-        self, checkout_session: stripe.checkout.Session, user_id: int
+        self, checkout_session: dict[str, Any], user_id: int
     ) -> Payment:
         """
         Record a pass checkout from before passes were subscriptions, and tell it once.
@@ -246,13 +233,13 @@ class PaymentService:
         return payment
 
     def insert_payment_from_checkout_session(
-        self, checkout_session: stripe.checkout.Session
+        self, checkout_session: dict[str, Any]
     ) -> Payment:
         """
         Create a Payment record from a Stripe checkout session.
 
         Args:
-            checkout_session: Stripe checkout session object
+            checkout_session: Stripe checkout session, as a dict
 
         Returns:
             Created Payment instance
@@ -401,19 +388,16 @@ class PaymentService:
 
         If a fundraise_id or funding_pool_id is present in the payment intent metadata,
         the purchased RSC will be automatically contributed in a separate transaction.
+        Repeated calls contribute once, and make a contribution that failed before.
 
         Args:
             payment_intent_id: ID of the confirmed payment intent
 
         Returns:
-            Tuple of (Payment, Purchase or None). Purchase is returned if a
-            contribution was created, otherwise None. Both are None for a payment
+            Tuple of (Payment, Purchase or None). Purchase is the contribution made
+            from this payment, now or by an earlier call. Both are None for a payment
             intent this service did not create.
         """
-        # Import here to avoid circular imports
-        from purchase.services.funding_pool_service import FundingPoolService
-        from purchase.services.fundraise_service import FundraiseService
-
         try:
             payment_intent = stripe.PaymentIntent.retrieve(payment_intent_id)
 
@@ -423,25 +407,22 @@ class PaymentService:
             # Stripe also reports the PaymentIntents behind Checkout and behind
             # subscription invoices. Those carry none of our metadata, and are
             # fulfilled by their own events.
-            if not payment_intent.metadata.get("user_id"):
+            metadata = payment_intent.metadata.to_dict()
+            if not metadata.get("user_id"):
                 logger.info(
                     "Payment intent %s is not one we created, skipping",
                     payment_intent_id,
                 )
                 return None, None
 
-            user_id = int(payment_intent.metadata.get("user_id"))
-            purpose = payment_intent.metadata.get(
-                "purpose", PaymentPurpose.RSC_PURCHASE
-            )
+            user_id = int(metadata.get("user_id"))
+            purpose = metadata.get("purpose", PaymentPurpose.RSC_PURCHASE)
 
             if purpose != PaymentPurpose.RSC_PURCHASE:
                 raise ValueError(f"Unexpected payment purpose: {purpose}")
 
             # Get the locked RSC amount from metadata
-            locked_rsc_amount = Decimal(
-                payment_intent.metadata.get("locked_rsc_amount", "0")
-            )
+            locked_rsc_amount = Decimal(metadata.get("locked_rsc_amount", "0"))
 
             # Process payment and credit balance in its own atomic transaction
             payment, rsc_amount = self._create_payment_and_credit_balance(
@@ -453,24 +434,13 @@ class PaymentService:
 
             # Handle auto-contribution in a separate transaction
             # This ensures payment succeeds even if contribution fails
-            contribution = None
-            fundraise_id_str = payment_intent.metadata.get("fundraise_id")
-            funding_pool_id_str = payment_intent.metadata.get("funding_pool_id")
-
-            if fundraise_id_str:
-                contribution = self._process_fundraise_contribution(
-                    fundraise_id_str=fundraise_id_str,
-                    user_id=user_id,
-                    rsc_amount=rsc_amount,
-                    fundraise_service=FundraiseService(),
-                )
-            elif funding_pool_id_str:
-                contribution = self._process_funding_pool_contribution(
-                    funding_pool_id_str=funding_pool_id_str,
-                    user_id=user_id,
-                    rsc_amount=rsc_amount,
-                    funding_pool_service=FundingPoolService(),
-                )
+            contribution = self._contribute_once(
+                payment=payment,
+                user_id=user_id,
+                rsc_amount=rsc_amount,
+                fundraise_id_str=metadata.get("fundraise_id"),
+                funding_pool_id_str=metadata.get("funding_pool_id"),
+            )
 
             return payment, contribution
 
@@ -580,6 +550,58 @@ class PaymentService:
         )
 
         return payment, rsc_amount
+
+    @transaction.atomic
+    def _contribute_once(
+        self,
+        payment: Payment,
+        user_id: int,
+        rsc_amount: Decimal,
+        fundraise_id_str: str | None,
+        funding_pool_id_str: str | None,
+    ) -> Purchase | None:
+        """
+        Contribute the RSC a payment bought, unless that was already done.
+
+        The contribution is linked to its payment in the same transaction, so a
+        failed one leaves no link and is made by the next delivery.
+
+        Returns:
+            The payment's contribution, None if it has none
+        """
+        # Import here to avoid circular imports
+        from purchase.services.funding_pool_service import FundingPoolService
+        from purchase.services.fundraise_service import FundraiseService
+
+        # The lock makes a second delivery wait, then see the first's contribution.
+        Payment.objects.select_for_update().get(id=payment.id)
+        contribution = Purchase.objects.filter(payment=payment).first()
+        if contribution:
+            logger.info(
+                "Stripe payment %s already contributed, skipping contribution",
+                payment.external_payment_id,
+            )
+            return contribution
+
+        if fundraise_id_str:
+            contribution = self._process_fundraise_contribution(
+                fundraise_id_str=fundraise_id_str,
+                user_id=user_id,
+                rsc_amount=rsc_amount,
+                fundraise_service=FundraiseService(),
+            )
+        elif funding_pool_id_str:
+            contribution = self._process_funding_pool_contribution(
+                funding_pool_id_str=funding_pool_id_str,
+                user_id=user_id,
+                rsc_amount=rsc_amount,
+                funding_pool_service=FundingPoolService(),
+            )
+
+        if contribution:
+            # An update, as saving again would refresh the feed a second time.
+            Purchase.objects.filter(id=contribution.id).update(payment=payment)
+        return contribution
 
     def _process_fundraise_contribution(
         self,

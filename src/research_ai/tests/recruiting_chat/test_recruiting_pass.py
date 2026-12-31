@@ -2,6 +2,7 @@ from datetime import timedelta
 from unittest import TestCase as PlainTestCase
 from unittest.mock import Mock, patch
 
+import stripe
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -17,7 +18,7 @@ from purchase.services.subscription_service import (
     NoStripeCustomerError,
     SubscriptionService,
 )
-from purchase.tests.fake_stripe import FakeStripe
+from purchase.tests.fake_stripe import FakeStripe, stripe_object
 from research_ai.models import RecruitingPass
 from research_ai.models.recruiting import RENEWAL_GRACE
 from research_ai.services.recruiting_chat.pass_service import (
@@ -672,7 +673,9 @@ class OneOffPassTests(TestCase):
                 "purpose": "RECRUITING_PASS",
             },
         }
-        event = {"type": "checkout.session.completed", "data": {"object": session}}
+        event = stripe_object(
+            stripe.Event, type="checkout.session.completed", data={"object": session}
+        )
         with patch("stripe.Webhook.construct_event", return_value=event):
             return self.client.post(
                 reverse("stripe_webhook"), data="{}", content_type="application/json"

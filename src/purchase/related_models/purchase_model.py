@@ -10,6 +10,7 @@ from django.db.models.functions import Cast, Coalesce
 
 from purchase.related_models.aggregate_purchase_model import AggregatePurchase
 from purchase.related_models.fundraise_model import Fundraise
+from purchase.related_models.payment_model import Payment
 from utils.models import PaidStatusModelMixin
 
 DECIMAL_FIELD = DecimalField(max_digits=19, decimal_places=10)
@@ -105,6 +106,14 @@ class Purchase(PaidStatusModelMixin):
         null=True,
         blank=True,
         help_text="RSC-to-USD exchange rate at the time of purchase.",
+    )
+    payment = models.OneToOneField(
+        Payment,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="contribution",
+        db_comment="Card payment that bought the RSC for this contribution",
     )
 
     created_date = models.DateTimeField(auto_now_add=True)

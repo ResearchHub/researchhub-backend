@@ -51,7 +51,7 @@ class StripeWebhookView(APIView):
         try:
             event = stripe.Webhook.construct_event(
                 payload, request_signature, webhook_secret
-            )
+            ).to_dict()
         except ValueError as e:
             logger.warning("Failed to parse event: %s", e)
             return Response(

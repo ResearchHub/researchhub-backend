@@ -1,4 +1,3 @@
-import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
@@ -278,7 +277,7 @@ class WebhookTests(SubscriptionServiceTestCase):
         self.received.append((payment.external_payment_id, period_start, period_end))
 
     def deliver(self, kind, **fields):
-        event = {"type": kind, "data": {"object": fields}}
+        event = stripe_object(stripe.Event, type=kind, data={"object": fields})
         with (
             patch("stripe.Webhook.construct_event", return_value=event),
             patch(
@@ -288,7 +287,7 @@ class WebhookTests(SubscriptionServiceTestCase):
         ):
             response = self.client.post(
                 reverse("stripe_webhook"),
-                data=json.dumps(event),
+                data=str(event),
                 content_type="application/json",
                 headers={"Stripe-Signature": "signature"},
             )
