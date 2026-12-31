@@ -112,7 +112,7 @@ jobs:
 
       - name: Render task definition with the image to deploy
         id: render
-        uses: aws-actions/amazon-ecs-render-task-definition@8d79160660ad39c402a16e5fc7cd2a32e8f7d6b7 # v1.9.1
+        uses: aws-actions/amazon-ecs-render-task-definition@312c0ac6c469114106a46ec75c89d84f232c0ddc # v1.9.2
         with:
           task-definition-family: ${{ steps.config.outputs.family }}
           container-name: ${{ steps.config.outputs.container }}
